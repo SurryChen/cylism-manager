@@ -65,6 +65,7 @@ import ResourcePagination from '../../components/ResourcePagination.vue'
 import { useListPage } from '../../composables/useListPage.js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { deploymentReturnPath } from './deployment-navigation.js'
 import PageBackLink from '../../components/PageBackLink.vue'
 import { getProjects } from '../../api/applications.js'
 import { adoptCloudDomain, createManagedDomain, cutoverManagedDomain, deleteManagedDomain, getAdoptableCloudDomains, getClusterDomainOptions, getDomainOptions, importManagedDomainCertificate, restoreManagedDomain, retryManagedDomainCertificate, updateManagedDomain } from '../../api/domains.js'
@@ -113,7 +114,8 @@ async function backToWorkspace(){
   const applicationID = Number(route.query.application_id)
   if (Number.isSafeInteger(applicationID) && applicationID > 0) {
     const tab = route.query.return_tab === 'config' ? 'config' : 'access'
-    await router.push({ path: `/applications/${applicationID}`, query: { tab } })
+    const source = deploymentReturnPath(route.query.return_to)
+    await router.push({ path: `/applications/${applicationID}`, query: { tab, ...(source ? { return_to: source } : {}) } })
     return
   }
   await router.push({ path: '/applications', query: { project_id: route.query.project_id, environment_id: route.query.environment_id } })
@@ -126,10 +128,11 @@ async function performRestore(){ if (!confirmRestore.value) return; saving.value
 async function retryDNS(domain){ actionError.value = ''; try { await retryManagedDomainDNS(domain.id); await load() } catch(e) { actionError.value = e.message || '同步域名解析失败' } }
 async function retry(domain){ actionError.value = ''; try { await retryManagedDomainCertificate(domain.id); await load() } catch(e) { actionError.value = e.message || '重新申请证书失败' } }
 function openOperations(domain){
+  const source = deploymentReturnPath(route.query.return_to)
   router.push({ path: `/applications/domains/${domain.id}/operations`, query: {
     project_id: route.query.project_id,
     environment_id: route.query.environment_id,
-    ...(route.query.application_id ? { application_id: route.query.application_id, return_tab: route.query.return_tab } : {}),
+    ...(route.query.application_id ? { application_id: route.query.application_id, return_tab: route.query.return_tab, ...(source ? { return_to: source } : {}) } : {}),
     hostname: domain.hostname,
   } })
 }

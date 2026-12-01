@@ -1,33 +1,42 @@
 <template>
-  <div v-if="connections.length" class="wechat-overview">
-    <MetricTrendChart title="微信运营数据" date-only :span-gaps="false" :series="series" :unit="metric.unit" :loading="analytics.loading.value && !analytics.data.value">
-      <template #actions>
-        <button type="button" class="icon-button" title="刷新微信运营数据" aria-label="刷新微信运营数据" :disabled="analytics.loading.value" @click="load(true)"><RefreshCw :size="15" /></button>
-      </template>
-      <template #toolbar>
-        <div class="wechat-overview-toolbar">
-          <SelectMenu v-if="connections.length > 1" v-model="channelID" aria-label="运营数据渠道">
-            <option v-for="item in connections" :key="item.channel_id" :value="item.channel_id">{{ channelLabel(item.channel_id) }}</option>
-          </SelectMenu>
-          <SelectMenu v-model="metricID" aria-label="微信运营指标">
-            <option v-for="item in metrics" :key="item.id" :value="item.id">{{ item.label }}</option>
-          </SelectMenu>
-          <SelectMenu v-model="days" aria-label="微信数据时间范围">
-            <option :value="7">近 7 天</option>
-            <option :value="30">近 30 天</option>
-          </SelectMenu>
-          <span v-if="dataThrough" class="cell-secondary">数据截至 {{ dataThrough }}</span>
-          <span v-if="analytics.data.value?.synced_at" class="cell-secondary">最近查询 {{ formatSyncTime(analytics.data.value.synced_at) }}</span>
-          <span v-if="metricError" class="cell-secondary" role="status">{{ metricError }}</span>
-        </div>
-      </template>
-    </MetricTrendChart>
-  </div>
+  <MetricTrendChart v-if="connections.length" class="wechat-overview" title="微信运营数据" date-only :span-gaps="false" :series="series" :unit="metric.unit" :loading="analytics.loading.value && !analytics.data.value">
+    <template #actions>
+      <div class="wechat-filters">
+        <SelectMenu v-if="connections.length > 1" v-model="channelID" class="wechat-channel" aria-label="运营数据渠道">
+          <option v-for="item in connections" :key="item.channel_id" :value="item.channel_id">{{ channelLabel(item.channel_id) }}</option>
+        </SelectMenu>
+        <SelectMenu v-model="metricID" class="wechat-metric" aria-label="微信运营指标">
+          <option v-for="item in metrics" :key="item.id" :value="item.id">{{ item.label }}</option>
+        </SelectMenu>
+        <SelectMenu v-model="days" class="wechat-period" aria-label="微信数据时间范围">
+          <option :value="7">近 7 天</option>
+          <option :value="30">近 30 天</option>
+        </SelectMenu>
+      </div>
+      <button type="button" class="icon-button wechat-refresh" title="刷新微信运营数据" aria-label="刷新微信运营数据" :disabled="analytics.loading.value" @click="load(true)">
+        <RefreshCw :size="15" aria-hidden="true" />
+      </button>
+    </template>
+    <template #loading>
+      <EmptyState class="wechat-empty" variant="loading" message="正在读取微信运营数据…" role="status" />
+    </template>
+    <template #empty>
+      <EmptyState class="wechat-empty" :message="emptyMessage" role="status" />
+    </template>
+    <template #footer>
+      <div v-if="dataThrough || syncedAt" class="wechat-meta cell-secondary">
+        <span v-if="dataThrough">数据截至 <time :datetime="dataThrough">{{ dataThrough }}</time></span>
+        <span v-if="syncedAt">最近查询 <time :datetime="syncedAt">{{ formatSyncTime(syncedAt) }}</time></span>
+        <span v-if="dataThrough && metricError" role="status">{{ metricError }}</span>
+      </div>
+    </template>
+  </MetricTrendChart>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { RefreshCw } from 'lucide-vue-next'
+import EmptyState from '../../components/EmptyState.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 import MetricTrendChart from '../monitoring/MetricTrendChart.vue'
 import { getWeChatAnalytics, getWeChatSettings, weChatChannels } from '../../api/wechat.js'
@@ -57,6 +66,8 @@ const metric = computed(() => metrics.value.find(item => item.id === metricID.va
 const samples = computed(() => (analytics.data.value?.samples || []).filter(item => item.metric === metric.value.id))
 const dataThrough = computed(() => samples.value.findLast(item => item.value != null)?.day)
 const metricError = computed(() => analytics.data.value?.metric_errors?.[metric.value.id])
+const syncedAt = computed(() => analytics.data.value?.synced_at)
+const emptyMessage = computed(() => metricError.value || analytics.data.value?.error || analytics.error.value?.message || `近 ${days.value} 天暂无${metric.value.label}数据`)
 const dayTimestamp = day => Date.parse(`${day}T00:00:00+08:00`) / 1000
 const points = computed(() => {
   const data = analytics.data.value
@@ -103,6 +114,31 @@ async function load(refresh) {
 </script>
 
 <style scoped>
-.wechat-overview { margin-top: var(--space-16); }
-.wechat-overview-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
+.wechat-overview :deep(.surface-card-header) { align-items: center; }
+.wechat-overview :deep(.metric-trend-header-actions) { gap: var(--space-8); }
+.wechat-filters { display: flex; gap: var(--space-8); }
+.wechat-channel { width: 9rem; }
+.wechat-metric { width: 10rem; }
+.wechat-period { width: 6.5rem; }
+.wechat-overview .wechat-empty {
+  min-height: 88px;
+  padding: var(--space-12);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-control);
+  background: var(--surface-input);
+}
+.wechat-meta { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-16); margin-top: var(--space-8); }
+@media (max-width: 760px) {
+  .wechat-overview :deep(.surface-card-header) { position: relative; flex-direction: column; align-items: stretch; }
+  .wechat-overview :deep(.surface-card-header-main) {
+    display: flex;
+    align-items: center;
+    min-height: var(--button-height);
+    padding-right: var(--space-40);
+  }
+  .wechat-overview :deep(.surface-card-actions), .wechat-overview :deep(.metric-trend-header-actions) { display: block; }
+  .wechat-filters { flex-direction: column; }
+  .wechat-filters .select-menu { width: 100%; }
+  .wechat-refresh { position: absolute; top: 0; right: 0; }
+}
 </style>

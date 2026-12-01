@@ -27,7 +27,7 @@ function statusClass(status) { return String(status).toLowerCase() === 'valid' |
 const operationKey = computed(() => route.params.domainID ? `domain/${route.params.domainID}` : `${route.params.clusterID || ''}/${route.params.namespace || ''}/${route.params.name || ''}`)
 function goBack() {
   if (route.params.domainID) {
-    const query = Object.fromEntries(['project_id', 'environment_id', 'application_id', 'return_tab'].filter(key => route.query?.[key]).map(key => [key, route.query[key]]))
+    const query = Object.fromEntries(['project_id', 'environment_id', 'application_id', 'return_tab', 'return_to'].filter(key => route.query?.[key]).map(key => [key, route.query[key]]))
     router.push({ path: '/applications/domains', query })
     return
   }

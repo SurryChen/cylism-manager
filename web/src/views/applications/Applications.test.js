@@ -12,8 +12,7 @@ vi.mock('vue-router', () => ({ useRouter: () => ({ push }), useRoute: () => rout
 
 beforeEach(async () => {
   const { api } = await import('../../api/index.js')
-  route.query.project_id = '1'
-  route.query.environment_id = '2'
+  route.query = { project_id: '1', environment_id: '2' }
   push.mockClear()
   api.get.mockReset()
   api.get.mockResolvedValue([])
@@ -68,6 +67,8 @@ describe('Applications view', () => {
     await flushPromises()
     expect(wrapper.findAll('[data-testid="workspace-list"]')).toHaveLength(1)
     expect(wrapper.text()).toContain('生产模板')
+    await wrapper.findAll('button').find(button => button.text() === '管理配置').trigger('click')
+    expect(push).toHaveBeenLastCalledWith({ path: '/applications/3', query: { tab: 'config', return_to: '/applications?project_id=1&environment_id=2&tab=config' } })
     await wrapper.get('[data-testid="workspace-tab-access"]').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('[data-testid="workspace-list"]')).toHaveLength(1)

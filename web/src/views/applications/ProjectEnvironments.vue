@@ -8,9 +8,8 @@
     <div v-if="namespaceConflicts.length" class="k8s-banner k8s-banner-warn section-gap"><strong>命名空间迁移待处理</strong><span v-for="conflict in namespaceConflicts" :key="`${conflict.cluster_id}/${conflict.namespace}`">{{ clusterName(conflict.cluster_id) }} / {{ conflict.namespace }}：{{ conflict.environments.map(item => `项目 ${item.project_id} / ${item.name}`).join('、') }}</span></div>
     <SurfaceCard as="div" class="product-table-card" padding="none">
       <div class="product-toolbar">
-        <span class="cell-secondary" aria-live="polite">{{ listPage.total.value }} 个环境</span>
         <div class="environment-toolbar-actions">
-          <router-link v-if="project?.transferred_environments?.length" class="btn" :to="{ path: '/applications', query: { project_id: props.projectID, environment_id: project.transferred_environments[0].id } }">查看迁入应用</router-link>
+          <router-link v-if="project?.transferred_environments?.length" class="btn" :to="workspaceLink(props.projectID, project.transferred_environments[0].id)">查看迁入应用</router-link>
           <button class="icon-button" title="部署设置" aria-label="部署设置" :disabled="!project" @click="openProjectSettings"><Settings :size="16" aria-hidden="true" /></button>
           <button class="btn btn-primary" :disabled="!project" @click="openCreateEnvironment">新建环境</button>
         </div>
@@ -33,7 +32,7 @@
             <tr v-for="environment in environments" :key="environment.id">
               <td>
                 <div class="environment-name">
-                  <router-link class="environment-link" :aria-label="'查看 ' + environment.name + ' 的应用与部署'" :to="{ path: '/applications', query: { project_id: props.projectID, environment_id: environment.id } }">{{ environment.name }}</router-link>
+                  <router-link class="environment-link" :aria-label="'查看 ' + environment.name + ' 的应用与部署'" :to="workspaceLink(props.projectID, environment.id)">{{ environment.name }}</router-link>
                   <span class="badge badge-offline">{{ environmentKindLabel(environment.kind) }}</span>
                 </div>
               </td>
@@ -62,6 +61,7 @@
           </tbody>
         </DataTable>
       </div>
+      <div v-if="environmentCountOnly && showEnvironmentList && !listPage.loading.value && !readError" class="product-list-count cell-secondary" aria-live="polite">共 {{ listPage.total.value }} 条</div>
       <ResourcePagination :resource="listPage" label="项目环境分页" :hide-single-page="environmentCountOnly" />
     </SurfaceCard>
 
@@ -73,9 +73,9 @@
           <tbody>
             <tr v-for="app in transferredApplications" :key="app.id">
               <td class="cell-primary">{{ app.name }}</td>
-              <td><router-link :to="{ path: '/applications', query: { project_id: app.deployment_project_id, environment_id: app.environment_id } }">{{ app.deployment_project }} / {{ app.environment }}</router-link><div class="cell-secondary">{{ app.namespace }}</div></td>
-              <td><router-link v-if="app.active_release_id" :to="`/applications/${app.id}/releases/${app.active_release_id}`">{{ app.active_version || `#${app.active_release_id}` }}</router-link><span v-else>—</span></td>
-              <TableActionCell><router-link class="btn btn-sm" :to="`/applications/${app.id}`">查看运行</router-link></TableActionCell>
+              <td><router-link :to="workspaceLink(app.deployment_project_id, app.environment_id)">{{ app.deployment_project }} / {{ app.environment }}</router-link><div class="cell-secondary">{{ app.namespace }}</div></td>
+              <td><router-link v-if="app.active_release_id" :to="{ path: `/applications/${app.id}/releases/${app.active_release_id}`, query: returnQuery }">{{ app.active_version || `#${app.active_release_id}` }}</router-link><span v-else>—</span></td>
+              <TableActionCell><router-link class="btn btn-sm" :to="{ path: `/applications/${app.id}`, query: returnQuery }">查看运行</router-link></TableActionCell>
             </tr>
           </tbody>
         </DataTable>
@@ -121,7 +121,11 @@ import SurfaceCard from '../../components/SurfaceCard.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 
-const props = defineProps({ embedded: Boolean, projectID: { type: String, required: true }, transferredApplications: { type: Array, default: () => [] } })
+const props = defineProps({ embedded: Boolean, projectID: { type: String, required: true }, transferredApplications: { type: Array, default: () => [] }, returnTo: String })
+const returnQuery = computed(() => props.returnTo ? { return_to: props.returnTo } : {})
+function workspaceLink(projectID, environmentID) {
+  return { path: '/applications', query: { project_id: projectID, environment_id: environmentID, ...returnQuery.value } }
+}
 const emit = defineEmits(['changed'])
 const settingsOpen = ref(false), settingsForm = ref({}), registries = ref([])
 const projects = ref([])
@@ -229,6 +233,8 @@ watch(() => props.projectID, () => { listPage.reset(); environments.value = []; 
 .environment-namespace { overflow-wrap: anywhere; }
 .environment-table { padding-bottom: var(--space-12); }
 .environment-delete { margin-inline-end: auto; }
+#project-deployment-settings > .form-group { display: block; }
+#project-deployment-settings > .form-group:last-child { margin-bottom: 0; }
 .page-header { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--space-16); }
 .page-subtitle { margin:var(--space-4) 0 0; color:var(--text-secondary); font-size:13px; }
 .confirm-copy { margin:0; color:var(--text-secondary); font-size:13px; }

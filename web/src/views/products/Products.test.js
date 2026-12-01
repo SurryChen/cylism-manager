@@ -11,8 +11,8 @@ vi.mock('../../api/products.js', () => ({ getProducts: mocks.list, getProductPag
 vi.mock('../../api/product-lifecycle.js', () => ({ getProductWorkbench: mocks.workbench, getLifecyclePage: mocks.lifecyclePage }))
 vi.mock('../../api/list-pages.js', async importOriginal => ({ ...await importOriginal(), getWorkspacePage: mocks.runtimePage }))
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push: mocks.push, replace: mocks.replace }) }))
-const route = reactive({ params: { id: '7' }, query: {} })
-const mountPage = (component, props = {}) => mount(component, { props, global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' }, BaseModal: { props: ['open', 'title'], template: '<section v-if="open" class="base-modal"><h2>{{ title }}</h2><slot /><slot name="actions" /></section>' }, ProjectEnvironments: { name: 'ProjectEnvironments', props: { projectID: String, embedded: Boolean }, emits: ['changed'], template: '<div class="environments-stub" />' }, ProductLifecycle: { name: 'ProductLifecycle', props: ['kind'], emits: ['show-channels'], template: '<div class="lifecycle-stub" :data-kind="kind"><button v-if="kind === \'distributions\'" @click="$emit(\'show-channels\')">发行渠道</button></div>' }, Teleport: true } } })
+const route = reactive({ params: { id: '7' }, query: {}, fullPath: '/projects/12?tab=overview' })
+const mountPage = (component, props = {}) => mount(component, { props, global: { stubs: { RouterLink: { name: 'RouterLink', props: ['to'], template: '<a :href="to"><slot /></a>' }, BaseModal: { props: ['open', 'title'], template: '<section v-if="open" class="base-modal"><h2>{{ title }}</h2><slot /><slot name="actions" /></section>' }, ProjectEnvironments: { name: 'ProjectEnvironments', props: { projectID: String, embedded: Boolean }, emits: ['changed'], template: '<div class="environments-stub" />' }, ProductLifecycle: { name: 'ProductLifecycle', props: ['kind'], emits: ['show-channels'], template: '<div class="lifecycle-stub" :data-kind="kind"><button v-if="kind === \'distributions\'" @click="$emit(\'show-channels\')">发行渠道</button></div>' }, Teleport: true } } })
 beforeEach(() => {
   vi.clearAllMocks()
   route.params.id = '7'
@@ -444,11 +444,11 @@ describe('project workspace workflows', () => {
       removeAttribute() {}
     })
     const editor = mountPage(ProductEditor, { open: true, projectMode: true, product: { id: 7, name: '用户中心' } })
-    const button = text => editor.findAll('button').find(item => item.text() === text)
+    const lookupButton = '[aria-label="从网址获取"]'
     try {
       const input = editor.get('.icon-input-row input')
       expect(loads).toHaveLength(0)
-      await button('从网址获取').trigger('click')
+      await editor.get(lookupButton).trigger('click')
       expect(editor.findAll('.icon-input-row input')).toHaveLength(1)
       expect(editor.get('.icon-input-row input').element).toBe(input.element)
       expect(input.attributes('type')).toBe('text')
@@ -465,7 +465,7 @@ describe('project workspace workflows', () => {
       await flushPromises()
       expect(input.attributes('type')).toBe('url')
       expect(input.element.value).toBe(icon.url)
-      expect(button('从网址获取')).toBeDefined()
+      expect(editor.find(lookupButton).exists()).toBe(true)
       expect(editor.emitted('save')).toBeUndefined()
       await editor.get('form').trigger('submit')
       expect(editor.emitted('save')[0][0]).toMatchObject({ icon_url: icon.url })
@@ -486,7 +486,7 @@ describe('project workspace workflows', () => {
     const button = text => editor.findAll('button').find(item => item.text() === text)
     try {
       const input = editor.get('.icon-input-row input')
-      await button('从网址获取').trigger('click')
+      await editor.get('[aria-label="从网址获取"]').trigger('click')
       await input.setValue('https://example.com')
       await button('获取图标').trigger('click')
       loads.forEach(image => image.onerror())
@@ -603,6 +603,12 @@ describe('project workspace workflows', () => {
     expect(page.get('[aria-label="实际部署"]').text()).toContain('testing')
     expect(page.get('[aria-label="实际部署"]').text()).toContain('v1.13.18')
     expect(page.get('[aria-label="实际部署"]').text()).toContain('legacy-app')
+    expect(page.findAllComponents({ name: 'RouterLink' }).find(link => link.text() === 'testing').props('to')).toEqual({
+      path: '/applications', query: { project_id: 12, environment_id: 11, return_to: '/projects/12?tab=overview' },
+    })
+    expect(page.findAllComponents({ name: 'RouterLink' }).find(link => link.text() === 'vless-reality').props('to')).toEqual({
+      path: '/applications/18', query: { return_to: '/projects/12?tab=overview' },
+    })
     expect(page.get('.overview-links').text()).toContain('管理台源码')
     expect(page.get('.overview-tasks').text()).toContain('验证新版')
     expect(page.text()).not.toContain('已关闭事项')

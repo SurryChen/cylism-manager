@@ -30,12 +30,12 @@
         <div v-for="group in runtimeGroups" :key="group.id" class="overview-runtime-group">
           <div class="overview-environment">
             <Layers :size="14" aria-hidden="true" />
-            <RouterLink :to="{ path: '/applications', query: { project_id: product.project_id, environment_id: group.id } }">{{ group.name }}</RouterLink>
+            <RouterLink :to="{ path: '/applications', query: { project_id: product.project_id, environment_id: group.id, return_to: returnTo } }">{{ group.name }}</RouterLink>
             <span class="product-muted">{{ group.total }} 个组件</span>
           </div>
           <ul class="overview-runtime-list">
             <li v-for="app in group.items" :key="app.id">
-              <RouterLink :to="'/applications/' + app.id" class="overview-app-link">{{ app.name }}</RouterLink>
+              <RouterLink :to="{ path: `/applications/${app.id}`, query: { return_to: returnTo } }" class="overview-app-link">{{ app.name }}</RouterLink>
               <code v-if="app.active_release?.version" :title="app.active_release.version">{{ shortVersion(app.active_release.version) }}</code>
               <span v-else class="product-muted">—</span>
               <span class="badge" :class="runtimeBadge(app.runtime?.status)">{{ runtimeLabel(app.runtime?.status) }}</span>
@@ -93,7 +93,7 @@ import { runtimeBadge, runtimeLabel } from '../applications/runtime-utils.js'
 import { labelFor } from './product-utils.js'
 import { lifecycleClass, taskStatuses, versionLabel } from './lifecycle-utils.js'
 
-const props = defineProps({ product: { type: Object, required: true }, busy: Boolean })
+const props = defineProps({ product: { type: Object, required: true }, busy: Boolean, returnTo: String })
 const emit = defineEmits(['select-tab', 'manage-links', 'error'])
 
 const versions = useAsyncResource(({ signal }, id) => getLifecyclePage(id, 'versions', { limit: 1 }, { signal }))

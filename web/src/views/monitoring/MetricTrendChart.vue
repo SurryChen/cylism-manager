@@ -11,9 +11,10 @@
         <span v-if="Number.isFinite(threshold)" class="metric-trend-threshold">阈值 {{ threshold }}{{ unit }}</span>
     </div></template>
     <div v-if="$slots.toolbar" class="metric-trend-toolbar"><slot name="toolbar" /></div>
-    <div v-if="loading" class="metric-trend-empty">正在读取历史指标...</div>
-    <div v-else-if="!hasData" class="metric-trend-empty">该时间范围内暂无指标</div>
+    <slot v-if="loading" name="loading"><div class="metric-trend-empty">正在读取历史指标...</div></slot>
+    <slot v-else-if="!hasData" name="empty"><div class="metric-trend-empty">该时间范围内暂无指标</div></slot>
     <div v-else class="metric-trend-canvas"><Line :data="chartData" :options="chartOptions" /></div>
+    <slot name="footer" />
   </SurfaceCard>
 </template>
 

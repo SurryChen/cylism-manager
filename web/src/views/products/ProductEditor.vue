@@ -10,19 +10,23 @@
           <div class="form-group product-full-width">
             <label :for="iconInputID" class="form-label">{{ iconLookupOpen ? '网站地址' : iconFile ? '图标文件' : '图标地址（可选）' }}</label>
             <div class="icon-input-row" :aria-busy="iconLookup.loading.value">
-              <img v-if="iconPreview && !iconLookupOpen" :src="iconPreview" alt="图标预览" class="icon-preview" referrerpolicy="no-referrer" />
-              <input :id="iconInputID" ref="iconInput" v-model.trim="iconInputValue" class="form-input" :type="iconLookupOpen || iconFile ? 'text' : 'url'" inputmode="url" :placeholder="iconLookupOpen ? '例如 example.com' : 'https://'" :readonly="Boolean(iconFile)" :disabled="iconLookup.loading.value" @keydown.enter="onIconInputEnter" />
-              <template v-if="iconLookupOpen">
-                <button type="button" class="btn" :disabled="!websiteAddress || iconLookup.loading.value" @click="fetchIcon">{{ iconLookup.loading.value ? '获取中…' : '获取图标' }}</button>
-                <button type="button" class="icon-button" title="取消获取图标" aria-label="取消获取图标" @click="setIconLookupMode(false)"><X :size="15" aria-hidden="true" /></button>
-              </template>
-              <template v-else>
-                <input ref="fileInput" type="file" accept="image/png,image/jpeg" hidden @change="selectIcon" />
-                <button v-if="!iconFile" type="button" class="icon-button" title="从网址获取" aria-label="从网址获取" @click="setIconLookupMode(true)"><Globe :size="15" aria-hidden="true" /><span class="sr-only">从网址获取</span></button>
-                <button type="button" class="icon-button" title="上传图标" aria-label="上传图标" @click="fileInput?.click()"><Upload :size="15" aria-hidden="true" /></button>
-                <button v-if="!iconFile && iconURL" type="button" class="icon-button" title="复制直链" aria-label="复制直链" @click="copyIconURL"><Copy :size="15" aria-hidden="true" /></button>
-                <button v-if="iconFile || form.icon_url" type="button" class="icon-button" :title="iconFile ? '取消选图' : '移除图标'" :aria-label="iconFile ? '取消选图' : '移除图标'" @click="clearIcon"><X :size="15" aria-hidden="true" /></button>
-              </template>
+              <div class="icon-address">
+                <img v-if="iconPreview && !iconLookupOpen" :src="iconPreview" alt="图标预览" class="icon-preview" referrerpolicy="no-referrer" />
+                <input :id="iconInputID" ref="iconInput" v-model.trim="iconInputValue" class="form-input" :type="iconLookupOpen || iconFile ? 'text' : 'url'" inputmode="url" :placeholder="iconLookupOpen ? '例如 example.com' : 'https://'" :readonly="Boolean(iconFile)" :disabled="iconLookup.loading.value" @keydown.enter="onIconInputEnter" />
+              </div>
+              <div class="icon-actions">
+                <template v-if="iconLookupOpen">
+                  <button type="button" class="btn" :disabled="!websiteAddress || iconLookup.loading.value" @click="fetchIcon">{{ iconLookup.loading.value ? '获取中…' : '获取图标' }}</button>
+                  <button type="button" class="icon-button" title="取消获取图标" aria-label="取消获取图标" @click="setIconLookupMode(false)"><X :size="15" aria-hidden="true" /></button>
+                </template>
+                <template v-else>
+                  <input ref="fileInput" type="file" accept="image/png,image/jpeg" hidden @change="selectIcon" />
+                  <button v-if="!iconFile" type="button" class="icon-button" title="从网址获取" aria-label="从网址获取" @click="setIconLookupMode(true)"><Globe :size="15" aria-hidden="true" /></button>
+                  <button type="button" class="icon-button" title="上传图标" aria-label="上传图标" @click="fileInput?.click()"><Upload :size="15" aria-hidden="true" /></button>
+                  <button v-if="!iconFile && iconURL" type="button" class="icon-button" title="复制直链" aria-label="复制直链" @click="copyIconURL"><Copy :size="15" aria-hidden="true" /></button>
+                  <button v-if="iconFile || form.icon_url" type="button" class="icon-button" :title="iconFile ? '取消选图' : '移除图标'" :aria-label="iconFile ? '取消选图' : '移除图标'" @click="clearIcon"><X :size="15" aria-hidden="true" /></button>
+                </template>
+              </div>
             </div>
             <p v-if="iconFile && !iconLookupOpen" class="icon-note product-muted">支持 2 MiB 以内的 PNG 或 JPEG，宽高各不超过 1024 像素。保存后可通过直链公开访问。</p>
           </div>
@@ -218,9 +222,11 @@ function projectName(id) { return props.options.projects.find(item => item.id ==
 
 <style scoped>
 .product-editor-fields { min-width: 0; padding: 0; border: 0; margin: 0; }
-.icon-input-row { display: flex; align-items: center; gap: var(--space-8); }
-.icon-input-row .form-input { min-width: 0; }
-.icon-input-row .btn, .icon-input-row .icon-button { flex: none; white-space: nowrap; }
+.icon-input-row, .icon-address, .icon-actions { display: flex; align-items: center; gap: var(--space-8); }
+.icon-input-row { flex-wrap: wrap; }
+.icon-address { flex: 1 1 12rem; min-width: 0; }
+.icon-address .form-input { min-width: 0; }
+.icon-actions { flex: none; margin-inline-start: auto; white-space: nowrap; }
 .icon-preview { flex: none; width: 34px; height: 34px; border-radius: var(--radius-control); object-fit: contain; }
 .icon-note { margin: var(--space-4) 0 0; font-size: 12px; }
 .channel-intro { margin: 0 0 var(--space-16); }

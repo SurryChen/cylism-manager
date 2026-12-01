@@ -1,6 +1,6 @@
 <template>
   <div>
-    <PageBackLink :to="`/applications/${applicationID}`">返回 {{ application?.name || '应用详情' }}</PageBackLink>
+    <PageBackLink :to="backPath">{{ backLabel }}</PageBackLink>
     <div class="page-header"><div><h1 class="page-title">{{ release ? `Release #${release.sequence}` : '发布详情' }}</h1><p class="page-subtitle">{{ release?.image || '-' }}</p></div><div v-if="release" class="btn-group"><span class="badge" :class="operationBadge(release.status === 'succeeded' ? 'success' : release.status)">{{ releaseStatusLabel }}</span><button v-if="release.status === 'failed'" class="btn" @click="retryRelease">重试</button><button class="btn" @click="rollbackRelease">回滚</button></div></div>
     <div v-if="readError" data-testid="release-read-error" class="k8s-banner k8s-banner-warn section-gap">⚠ {{ readError }}</div>
     <ErrorNoticeModal :open="Boolean(mutationError)" :message="mutationError" teleport @close="mutationError = ''" />
@@ -14,7 +14,8 @@
 import DataTable from '../../components/DataTable.vue'
 import { releaseStepLabels } from './migration.js'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { deploymentReturnPath } from './deployment-navigation.js'
 import PageBackLink from '../../components/PageBackLink.vue'
 import { getApplication, getApplicationRelease, retryRelease as retryReleaseRequest, rollbackRelease as rollbackReleaseRequest } from '../../api/applications.js'
 import { useAsyncResource } from '../../composables/useAsyncResource.js'
@@ -25,8 +26,16 @@ import { formatDateTime as formatTime } from '../../utils/formatters.js'
 
 const props = defineProps({ applicationID: { type: String, required: true }, releaseID: { type: String, required: true } })
 const router = useRouter()
+const route = useRoute()
 const application = ref(null)
 const release = ref(null)
+const sourcePath = computed(() => deploymentReturnPath(route?.query?.return_to))
+const backPath = computed(() => sourcePath.value || `/applications/${props.applicationID}`)
+const backLabel = computed(() => {
+  if (backPath.value.startsWith('/projects/')) return '返回项目'
+  if (backPath.value.split(/[?#]/, 1)[0] === '/applications') return '返回工作台'
+  return `返回 ${application.value?.name || '应用详情'}`
+})
 const releaseStatusLabel = computed(() => ({ draft: '等待执行', validating: '发布前检查', migrating: '数据库迁移中', applying: '更新应用中', waiting_ready: '等待应用就绪', succeeded: '发布成功', failed: '发布失败', rolled_back: '已回滚' })[release.value?.status] || '发布中')
 const migration = computed(() => { try { return JSON.parse(release.value?.desired_spec || '{}').migration } catch { return null } })
 const readError = ref('')
@@ -47,8 +56,11 @@ function runtimeLabel(runtime) { if (runtime.tracking === 'legacy_untracked') re
 function stopPolling() { releasePolling.stop() }
 function startPolling() { if (!release.value) return; releasePolling.stop(); releasePolling.start({ interval: ['succeeded', 'failed', 'rolled_back'].includes(release.value.status) ? 5000 : 2000 }) }
 async function loadRelease() { readError.value = ''; const result = await releaseResource.refresh(); if (result) { application.value = result.applicationResult.application; release.value = result.releaseResult; startPolling() } else if (releaseResource.error.value) { readError.value = releaseResource.error.value.message || '加载发布详情失败'; stopPolling() } }
-async function retryRelease() { mutationError.value = ''; try { const next = await retryReleaseRequest(props.applicationID, props.releaseID); await router.push(`/applications/${props.applicationID}/releases/${next.id}`) } catch (e) { mutationError.value = e.message || '重试失败' } }
-async function rollbackRelease() { mutationError.value = ''; try { const next = await rollbackReleaseRequest(props.applicationID, props.releaseID); await router.push(`/applications/${props.applicationID}/releases/${next.id}`) } catch (e) { mutationError.value = e.message || '回滚失败' } }
+function openRelease(id) {
+  return router.push({ path: `/applications/${props.applicationID}/releases/${id}`, query: sourcePath.value ? { return_to: sourcePath.value } : {} })
+}
+async function retryRelease() { mutationError.value = ''; try { const next = await retryReleaseRequest(props.applicationID, props.releaseID); await openRelease(next.id) } catch (e) { mutationError.value = e.message || '重试失败' } }
+async function rollbackRelease() { mutationError.value = ''; try { const next = await rollbackReleaseRequest(props.applicationID, props.releaseID); await openRelease(next.id) } catch (e) { mutationError.value = e.message || '回滚失败' } }
 
 watch(() => [props.applicationID, props.releaseID], loadRelease, { immediate: true })
 onBeforeUnmount(stopPolling)

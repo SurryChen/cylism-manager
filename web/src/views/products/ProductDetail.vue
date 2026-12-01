@@ -38,14 +38,14 @@
         <p v-if="product.summary" class="product-overview-summary">{{ product.summary }}</p>
         <div v-if="!product.links?.length" class="product-actions product-section-gap"><button class="btn btn-sm" :disabled="busy" @click="openEditor('links')">添加资料链接</button></div>
       </SurfaceCard>
-      <ProjectOverview v-if="projectMode" :product="product" :busy="busy" @select-tab="selectTab" @manage-links="openEditor('links')" @error="error = $event" />
+      <ProjectOverview v-if="projectMode" :product="product" :busy="busy" :return-to="route.fullPath" @select-tab="selectTab" @manage-links="openEditor('links')" @error="error = $event" />
       <SurfaceCard v-else-if="product.links?.length">
         <div class="product-section-heading"><h2 class="product-section-title">资料链接</h2><button class="btn btn-sm" :disabled="busy" @click="openEditor('links')">管理链接</button></div>
         <div v-for="(link, index) in product.links" :key="index" class="product-detail-row"><span class="badge badge-offline">{{ labelFor(linkKinds, link.kind) }}</span> <a :href="link.url" target="_blank" rel="noopener noreferrer">{{ link.label || link.url }}</a></div>
       </SurfaceCard>
     </div>
-    <ProjectEnvironments v-else-if="tab === 'environments' && product.project_id" :project-i-d="String(product.project_id)" :transferred-applications="product.transferred_applications" embedded @changed="refreshProduct" />
-    <ProductLifecycle v-else-if="['tasks', 'versions', 'distributions'].includes(tab)" :key="product.id + '-' + tab" :product="product" :kind="tab" :initial-version-id="lifecycleVersionID" @changed="refreshProduct" @select-version="id => showVersionRecords('tasks', id)" @select-distributions="id => showVersionRecords('distributions', id)" @show-channels="openEditor('channels')" @update-release-units="updateReleaseUnits" />
+    <ProjectEnvironments v-else-if="tab === 'environments' && product.project_id" :project-i-d="String(product.project_id)" :transferred-applications="product.transferred_applications" :return-to="route.fullPath" embedded @changed="refreshProduct" />
+    <ProductLifecycle v-else-if="['tasks', 'versions', 'distributions'].includes(tab)" :key="product.id + '-' + tab" :product="product" :kind="tab" :initial-version-id="lifecycleVersionID" :return-to="projectMode ? route.fullPath : undefined" @changed="refreshProduct" @select-version="id => showVersionRecords('tasks', id)" @select-distributions="id => showVersionRecords('distributions', id)" @show-channels="openEditor('channels')" @update-release-units="updateReleaseUnits" />
     <ProductEditor :project-mode="projectMode" :open="editorOpen && Boolean(product)" :initial-tab="editorTab" :product="product" :busy="busy" @close="editorOpen = false" @save="save" />
     <ConfirmDialog teleport :open="archiveOpen" :title="projectMode ? '归档项目' : '归档产品'" :message="projectMode ? '归档后项目将移入已归档列表，并退出活跃项目和行动汇总。已有部署资源不会被修改。可通过编辑基本信息恢复阶段。' : '归档后产品将移入已归档列表，并退出活跃产品和行动汇总。已有部署资源不会被修改。可通过编辑产品恢复阶段。'" confirm-text="归档" :busy="busy" @cancel="archiveOpen = false" @confirm="archive" />
     <ProductDeleteDialog :project-mode="projectMode" :open="Boolean(deleteTarget)" :product="deleteTarget" :busy="busy" @cancel="deleteTarget = null" @confirm="remove" />

@@ -1,6 +1,13 @@
 <template>
   <div @click="closeWorkspacePicker" @keydown.esc="closeWorkspacePicker">
-    <SectionTabsHeader v-if="section === 'workspace'" title="应用部署" :tabs="workspaceTabs" :active-tab="activeWorkspaceTab" test-id-prefix="workspace-tab" @select="selectWorkspaceTab" />
+    <SectionTabsHeader v-if="section === 'workspace'" title="应用部署" :tabs="workspaceTabs" :active-tab="activeWorkspaceTab" test-id-prefix="workspace-tab" @select="selectWorkspaceTab">
+      <template v-if="sourceProjectPath" #title>
+        <div class="workspace-heading">
+          <PageBackLink :to="sourceProjectPath">返回项目</PageBackLink>
+          <h1 class="page-title">应用部署</h1>
+        </div>
+      </template>
+    </SectionTabsHeader>
     <PageHeader v-else :title="pageMeta.title" :description="pageMeta.subtitle" sticky><template #actions><button class="btn btn-primary" @click="showProjectModal = true">+ 新建项目</button></template></PageHeader>
     <FeedbackBanner v-if="readError && !showRegistries" data-testid="applications-read-error" tone="warning" :message="readError" />
 
@@ -167,6 +174,8 @@ import ResourcePagination from '../../components/ResourcePagination.vue'
 import { useListPage } from '../../composables/useListPage.js'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import PageBackLink from '../../components/PageBackLink.vue'
+import { deploymentReturnPath } from './deployment-navigation.js'
 import { getClusters } from '../../api/clusters.js'
 import {
   createApplication as createApplicationRequest,
@@ -249,6 +258,15 @@ const pageMeta = computed(() => ({
 
 const workspaceProjectID = computed(() => Number(route.query.project_id) || 0)
 const workspaceEnvironmentID = computed(() => Number(route.query.environment_id) || 0)
+const sourceProjectPath = computed(() => {
+  const path = deploymentReturnPath(route.query.return_to)
+  return path.startsWith('/projects/') ? path : ''
+})
+const workspaceReturnPath = computed(() => {
+  const query = new URLSearchParams({ project_id: workspaceProjectID.value, environment_id: workspaceEnvironmentID.value, tab: activeWorkspaceTab.value })
+  if (sourceProjectPath.value) query.set('return_to', sourceProjectPath.value)
+  return `/applications?${query}`
+})
 const workspaceProject = computed(() => projects.value.find(item => item.id === workspaceProjectID.value) || null)
 const transferredEnvironments = computed(() => workspaceProject.value?.transferred_environments || [])
 const workspaceUsesTransferredEnvironment = computed(() => transferredEnvironments.value.some(item => item.id === workspaceEnvironmentID.value))
@@ -448,7 +466,7 @@ async function deleteProject() { if (!projectDeleteTarget.value) return; submitt
 async function openProjectEnvironments(project) {
   await router.push({ path: `/projects/${project.id}`, query: { tab: 'environments' } })
 }
-async function updateWorkspace(projectID, environmentID) { const query = {}; if (projectID) query.project_id = String(projectID); if (environmentID) query.environment_id = String(environmentID); if (projectID && environmentID) localStorage.setItem('cylism.application-workspace', JSON.stringify({ project_id: projectID, environment_id: environmentID })); await router.push({ path: '/applications', query }) }
+async function updateWorkspace(projectID, environmentID) { const query = {}; if (projectID) query.project_id = String(projectID); if (environmentID) query.environment_id = String(environmentID); if (sourceProjectPath.value) query.return_to = sourceProjectPath.value; if (projectID && environmentID) localStorage.setItem('cylism.application-workspace', JSON.stringify({ project_id: projectID, environment_id: environmentID })); await router.push({ path: '/applications', query }) }
 async function selectWorkspaceProject(value) {
   const projectID = Number(value) || 0
   const project = projects.value.find(item => item.id === projectID)
@@ -471,11 +489,11 @@ async function openRelease(app) {
   releaseApp.value = app
 }
 async function checkRelease() { if (!releaseApp.value || !releaseForm.value.template_id) return; const appID = releaseApp.value.id; const payload = releasePayload(releaseForm.value, selectedReleaseTemplate.value); preflightLoading.value = true; mutationError.value = ''; releasePreflight.value = null; try { const result = await preflightRelease(appID, payload); if (releaseApp.value?.id === appID && payload.template_id === releaseForm.value.template_id && payload.version === releaseForm.value.version && (payload.migration?.target || '') === (selectedReleaseTemplate.value?.spec?.migration?.enabled ? releaseForm.value.migration_target : '')) releasePreflight.value = result } catch (e) { mutationError.value = e.message || '检查发布配置失败' } finally { preflightLoading.value = false } }
-async function createRelease() { mutationError.value = ''; if (!releasePreflight.value?.ready) { mutationError.value = '请先检查并修复发布配置'; return } if (!releaseForm.value.template_id || (!releaseForm.value.version && !selectedReleaseTemplate.value?.default_version)) { mutationError.value = '请选择上线模板并填写版本号，或设置模板默认版本号'; return } submitting.value = true; try { const applicationID = releaseApp.value.id; const release = await createReleaseRequest(applicationID, releasePayload(releaseForm.value, selectedReleaseTemplate.value)); releaseApp.value = null; await router.push(`/applications/${applicationID}/releases/${release.id}`); fetchWorkspace() } catch (e) { mutationError.value = e.message || '创建发布失败' } finally { submitting.value = false } }
-async function openTemplateManagement(app) { releaseApp.value = null; await router.push(`/applications/${app.id}`) }
-async function openDetails(app) { await router.push(`/applications/${app.id}`) }
-async function openApplicationTab(app, tab) { await router.push({ path: `/applications/${app.id}`, query: { tab } }) }
-async function openReleaseDetails(release) { await router.push(`/applications/${release.application_id}/releases/${release.id}`) }
+async function createRelease() { mutationError.value = ''; if (!releasePreflight.value?.ready) { mutationError.value = '请先检查并修复发布配置'; return } if (!releaseForm.value.template_id || (!releaseForm.value.version && !selectedReleaseTemplate.value?.default_version)) { mutationError.value = '请选择上线模板并填写版本号，或设置模板默认版本号'; return } submitting.value = true; try { const applicationID = releaseApp.value.id; const release = await createReleaseRequest(applicationID, releasePayload(releaseForm.value, selectedReleaseTemplate.value)); releaseApp.value = null; await openReleaseDetails({ application_id: applicationID, id: release.id }); fetchWorkspace() } catch (e) { mutationError.value = e.message || '创建发布失败' } finally { submitting.value = false } }
+async function openTemplateManagement(app) { releaseApp.value = null; await openDetails(app) }
+async function openDetails(app) { await openApplicationTab(app, 'runtime') }
+async function openApplicationTab(app, tab) { await router.push({ path: `/applications/${app.id}`, query: { tab, return_to: workspaceReturnPath.value } }) }
+async function openReleaseDetails(release) { await router.push({ path: `/applications/${release.application_id}/releases/${release.id}`, query: { return_to: workspaceReturnPath.value } }) }
 
 watch(() => [props.section, route.query.project_id, route.query.environment_id, route.query.tab], ([, , , tab], previous) => {
   if (!previous?.length || tab !== previous[3]) activeWorkspaceTab.value = workspaceTabs.some(item => item.id === tab) ? tab : 'runtime'
@@ -495,6 +513,9 @@ watch(() => [releaseForm.value.template_id, releaseForm.value.version, releaseFo
 </script>
 
 <style scoped>
+.workspace-heading { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; margin-bottom: 23px; }
+.workspace-heading .page-title { margin: 0; font-size: var(--tabbed-page-header-title-size); }
+@media (max-width: 640px) { .workspace-heading { width: 100%; margin-bottom: 0; } }
 .workspace-applications-table-wrap{padding:0 20px 12px}.workspace-applications-table{min-width:760px}.workspace-applications-table th:first-child,.workspace-applications-table td:first-child{min-width:200px;overflow-wrap:anywhere}.workspace-applications-table th:nth-child(2),.workspace-applications-table td:nth-child(2){min-width:120px;white-space:nowrap}.page-header { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--space-16); }
 .page-subtitle { margin:var(--space-4) 0 0; color:var(--text-secondary); font-size:13px; }
 .release-modal { width:min(680px, calc(100vw - 32px)); }.template-summary{display:grid;gap:4px;margin-bottom:var(--space-16);padding:12px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}.template-summary span,.template-summary small,.template-intro{color:var(--text-secondary);font-size:12px}.template-summary strong{overflow-wrap:anywhere;font-size:13px}.template-intro{margin:0 0 var(--space-16)}

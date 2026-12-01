@@ -105,7 +105,7 @@
           </tbody>
         </DataTable>
       </div>
-      <div v-if="recordCountOnly && resource.total.value" class="lifecycle-list-count cell-secondary" :class="{ 'version-list-count': kind === 'versions' }" aria-live="polite">共 {{ resource.total.value }} 条</div>
+      <div v-if="recordCountOnly && resource.total.value" class="product-list-count lifecycle-list-count cell-secondary" :class="{ 'version-list-count': kind === 'versions' }" aria-live="polite">共 {{ resource.total.value }} 条</div>
       <ResourcePagination :resource="resource" :label="`${noun}分页`" :hide-single-page="kind === 'tasks' || recordCountOnly" />
     </SurfaceCard>
     <LifecycleEditor :open="editorOpen" :busy="busy" :kind="kind" :record="editing" :product-id="product.id" :versions="versions" :channels="product.channels || []" :release-units="releaseUnits" :environments="environments" :groups="taskGroups || []" :expand-deployments="editDeployments" @close="editorOpen = false" @save="save" @remove="confirmTaskRemoval" @error="error = $event" />
@@ -151,7 +151,7 @@
     <BaseModal teleport :open="Boolean(deploymentVersion)" title="关联部署记录" size="large" @close="closeDeployments">
       <EmptyState v-if="deploymentRows.loading.value" variant="loading" message="正在读取部署..." />
       <EmptyState v-else-if="deploymentRows.error.value" message="部署读取失败"><template #action><button class="btn btn-sm" @click="deploymentRows.refresh()">重试</button></template></EmptyState>
-      <div v-else class="table-wrap"><DataTable><thead><tr><th>组件 / 环境</th><th>版本</th><th>状态</th><th>入口</th></tr></thead><tbody><tr v-for="row in deploymentRows.items.value" :key="(row.source || 'application') + '-' + row.id"><td>{{ row.application_name }} · {{ row.environment_name || '—' }}（{{ environmentKindLabel(row.environment_kind) }}）</td><td>{{ row.version || `#${row.id}` }}</td><td>{{ row.status }}</td><td><router-link :to="deploymentPath(row)">{{ row.source === 'platform' ? '平台发布与更新' : '查看部署记录' }}</router-link></td></tr></tbody></DataTable></div>
+      <div v-else class="table-wrap"><DataTable><thead><tr><th>组件 / 环境</th><th>版本</th><th>状态</th><th>入口</th></tr></thead><tbody><tr v-for="row in deploymentRows.items.value" :key="(row.source || 'application') + '-' + row.id"><td>{{ row.application_name }} · {{ row.environment_name || '—' }}（{{ environmentKindLabel(row.environment_kind) }}）</td><td>{{ row.version || `#${row.id}` }}</td><td>{{ row.status }}</td><td><router-link :to="deploymentPath(row, returnTo)">{{ row.source === 'platform' ? '平台发布与更新' : '查看部署记录' }}</router-link></td></tr></tbody></DataTable></div>
       <ResourcePagination :resource="deploymentRows" label="关联部署分页" />
       <template #actions>
         <button type="button" class="btn" :disabled="busy" @click="editLinkedDeployments">编辑关联</button>
@@ -188,7 +188,7 @@ import { PAGE_SIZE_OPTIONS } from '../../composables/usePagination.js'
 import { labelFor, platforms, dateOnly } from './product-utils.js'
 import { taskStatuses, versionStatuses, distributionStatuses, lifecycleClass, deploymentCount, deploymentPath, releaseUnitName, versionLabel } from './lifecycle-utils.js'
 import { formatShortDateTime as formatTime } from '../../utils/formatters.js'
-const props = defineProps({ product: { type: Object, required: true }, kind: { type: String, required: true }, initialVersionId: { type: [Number, String], default: '' } })
+const props = defineProps({ product: { type: Object, required: true }, kind: { type: String, required: true }, initialVersionId: { type: [Number, String], default: '' }, returnTo: String })
 const emit = defineEmits(['changed', 'select-version', 'select-distributions', 'show-channels', 'update-release-units'])
 const audience = ref('')
 const unitID = ref('')
@@ -420,7 +420,6 @@ onBeforeUnmount(() => { optionsRequest++; resource.cancel(); history.cancel(); d
 .version-detail-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .version-detail-link:disabled { opacity: .5; cursor: default; }
 .version-detail-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-8); }
-.lifecycle-list-count { padding: var(--space-12) var(--space-20); }
 @media (max-width: 760px) {
   .distribution-list-card .product-search { flex-basis: 100%; max-width: none; }
   .distribution-filters { padding-inline: 14px; }
@@ -431,6 +430,5 @@ onBeforeUnmount(() => { optionsRequest++; resource.cancel(); history.cancel(); d
   .task-quick-add, .task-list-card > .task-empty { margin-inline: 14px; }
 }
 @media (max-width: 640px) {
-  .lifecycle-list-count { padding-inline: 14px; }
 }
 </style>

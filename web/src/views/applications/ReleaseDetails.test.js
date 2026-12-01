@@ -4,6 +4,9 @@ import { nextTick } from 'vue'
 import { api } from '../../api/index.js'
 import ReleaseDetails from './ReleaseDetails.vue'
 
+const route = vi.hoisted(() => ({ query: {} }))
+vi.mock('vue-router', () => ({ useRouter: () => ({}), useRoute: () => route }))
+
 vi.mock('../../api/index.js', () => ({
   api: {
     get: vi.fn().mockImplementation((path) => {
@@ -28,6 +31,21 @@ describe('ReleaseDetails view', () => {
     expect(wrapper.text()).toContain('当前运行状态')
     expect(wrapper.text()).toContain('CrashLoopBackOff')
     expect(wrapper.text()).toContain('worker-a')
+  })
+
+  it('returns to the originating application tab with its project context', () => {
+    const source = '/applications/1?tab=releases&return_to=%2Fprojects%2F4%3Ftab%3Doverview'
+    route.query = { return_to: source }
+    const wrapper = mount(ReleaseDetails, {
+      props: { applicationID: '1', releaseID: '3' },
+      global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } },
+    })
+    try {
+      expect(wrapper.get('a.back-link').attributes('href')).toBe(source)
+    } finally {
+      wrapper.unmount()
+      route.query = {}
+    }
   })
 
   it('does not let an older detail response overwrite a newer release selection', async () => {

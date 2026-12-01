@@ -4,7 +4,8 @@ import { nextTick } from 'vue'
 import ApplicationDetails from './ApplicationDetails.vue'
 
 const routerPush = vi.hoisted(() => vi.fn())
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }), useRoute: () => ({ query: {} }) }))
+const route = vi.hoisted(() => ({ query: {} }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }), useRoute: () => route }))
 
 vi.mock('../../api/index.js', () => ({
   api: {
@@ -24,6 +25,27 @@ vi.mock('../../api/index.js', () => ({
 }))
 
 describe('ApplicationDetails view', () => {
+  it.each([
+    ['/projects/4?tab=overview', '返回项目', '/projects/4?tab=overview'],
+    ['/applications?project_id=4&environment_id=3&tab=config', '返回工作台', '/applications?project_id=4&environment_id=3&tab=config'],
+    ['//example.com', '返回工作台', '/applications'],
+  ])('returns to the navigation source %s', async (returnTo, label, target) => {
+    route.query = { return_to: returnTo }
+    const wrapper = mount(ApplicationDetails, {
+      props: { applicationID: '1' },
+      global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' }, Teleport: true } },
+    })
+    try {
+      await flushPromises()
+      const backLink = wrapper.get('a.back-link')
+      expect(backLink.text()).toBe(label)
+      expect(backLink.attributes('href')).toBe(target)
+    } finally {
+      wrapper.unmount()
+      route.query = {}
+    }
+  })
+
   it('previews the original deployment and transfers ownership to the selected project', async () => {
     const { api } = await import('../../api/index.js')
     const originalGet = api.get.getMockImplementation()

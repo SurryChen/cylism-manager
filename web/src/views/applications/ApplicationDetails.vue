@@ -1,7 +1,7 @@
 <template>
   <div>
     <SectionTabsHeader class="page-header detail-tabs-header" :title="application?.name || '应用详情'" :tabs="detailTabs" :active-tab="activeTab" @select="activeTab = $event">
-      <template #title><div class="detail-heading"><div class="detail-context"><PageBackLink :to="managementProjectPath || '/applications'">{{ managementProjectPath ? '返回项目' : '返回工作台' }}</PageBackLink></div><h1 v-if="application || readError" class="page-title">{{ application?.name || '应用详情' }}</h1><div v-else class="detail-title-placeholder" aria-hidden="true"></div></div></template>
+      <template #title><div class="detail-heading"><div class="detail-context"><PageBackLink :to="backPath">{{ backPath.startsWith('/projects/') ? '返回项目' : '返回工作台' }}</PageBackLink></div><h1 v-if="application || readError" class="page-title">{{ application?.name || '应用详情' }}</h1><div v-else class="detail-title-placeholder" aria-hidden="true"></div></div></template>
       <template #actions><div v-if="application" class="detail-heading-actions"><button class="btn btn-sm" @click="openProjectTransfer">迁移到其他项目</button><button v-if="application.environment?.cluster_id" class="btn btn-sm" @click="showNamespaceMove = true">迁移运行环境</button><button class="btn btn-sm" aria-label="应用设置" @click="openApplicationSettings"><Settings :size="14" />应用设置</button></div></template>
     </SectionTabsHeader>
     <div v-if="readError" data-testid="application-detail-read-error" class="k8s-banner k8s-banner-warn section-gap">{{ readError }}</div>
@@ -144,6 +144,7 @@ import MigrationConfigurationEditor from './MigrationConfigurationEditor.vue'
 import { migrationForm, migrationPayload } from './migration.js'
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { deploymentReturnPath } from './deployment-navigation.js'
 import { Copy, Pencil, RefreshCw, Settings, Trash2 } from 'lucide-vue-next'
 import PageBackLink from '../../components/PageBackLink.vue'
 import {
@@ -210,7 +211,12 @@ const activeTab = ref(detailTabs.some(tab => tab.id === route?.query?.tab) ? rou
 watch(() => route?.query?.tab, tab => { if (detailTabs.some(item => item.id === tab)) activeTab.value = tab })
 const application = ref(null)
 const activeRelease = ref(null)
-const managementProjectPath = computed(() => application.value?.management_project_id ? `/projects/${application.value.management_project_id}?tab=environments` : '')
+const sourcePath = computed(() => deploymentReturnPath(route?.query?.return_to))
+const backPath = computed(() => {
+  if (sourcePath.value.startsWith('/projects/') || sourcePath.value.split(/[?#]/, 1)[0] === '/applications') return sourcePath.value
+  const projectID = application.value?.management_project_id
+  return projectID ? `/projects/${projectID}?tab=environments` : '/applications'
+})
 const transferOptionsResource = useAsyncResource(({ signal }, id) => getApplicationProjectTransferOptions(id, { signal }), null)
 const transferOptions = transferOptionsResource.data
 const showProjectTransfer = ref(false)
@@ -481,7 +487,11 @@ async function loadStorageResources() {
     storageResourcesLoaded.value = true
   } finally { storageResourcesLoading.value = false }
 }
-async function openRelease(release) { await router.push(`/applications/${props.applicationID}/releases/${release.id}`) }
+async function openRelease(release) {
+  const query = new URLSearchParams({ tab: activeTab.value })
+  if (sourcePath.value) query.set('return_to', sourcePath.value)
+  await router.push({ path: `/applications/${props.applicationID}/releases/${release.id}`, query: { return_to: `/applications/${props.applicationID}?${query}` } })
+}
 function openTemplateEditor(template = null) { editingTemplate.value = template; templateForm.value = template ? formFromTemplate(template) : newTemplateForm(); activeTemplateSection.value = 'basic'; showTemplateEditor.value = true; loadStorageResources() }
 function selectTemplateSection(section) {
   activeTemplateSection.value = section
@@ -543,6 +553,7 @@ async function openCertificateManagement() {
     environment_id: application.value.environment_id,
     application_id: props.applicationID,
     return_tab: activeTab.value,
+    ...(sourcePath.value ? { return_to: sourcePath.value } : {}),
   } })
 }
 function addServicePort() { const ports = templateForm.value.service.ports; ports.push(newServicePort(ports.length + 1, templateForm.value.container_port)) }

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { dueState, workbenchSummary, editableProduct } from './product-utils.js'
+import { dueState, workbenchSummary, editableProduct, webURL } from './product-utils.js'
+
+describe('project icons', () => {
+  it('accepts direct web addresses and rejects credentials and non-web schemes', () => {
+    expect(webURL('https://assets.example.com/icons/account.svg')?.href).toBe('https://assets.example.com/icons/account.svg')
+    expect(webURL('https://user:secret@example.com')).toBeNull()
+    expect(webURL('javascript:alert(1)')).toBeNull()
+  })
+})
 
 describe('personal workbench rules', () => {
   const now = new Date(2026, 10, 8, 23, 59)
