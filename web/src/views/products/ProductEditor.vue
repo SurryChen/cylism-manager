@@ -118,25 +118,32 @@ import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import SectionTabsHeader from '../../components/SectionTabsHeader.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
+import { discoverWebsiteIcon } from '../../api/products.js'
 import { useAsyncResource } from '../../composables/useAsyncResource.js'
 import { editableProduct, webURL, stages, platforms, channelStatuses, channelClass, labelFor, linkKinds } from './product-utils.js'
-import { findWebsiteIcon } from './website-icon.js'
 
 const props = defineProps({ projectMode: Boolean, open: Boolean, busy: Boolean, initialTab: { type: String, default: 'basics' }, product: { type: Object, default: null }, options: { type: Object, default: () => ({ projects: [], applications: [] }) } })
 const emit = defineEmits(['close', 'save'])
 const formID = `product-form-${useId()}`
 const iconInputID = `${formID}-icon`
 const form = ref(editableProduct())
-const iconLookup = useAsyncResource(findWebsiteIcon)
+const iconLookup = useAsyncResource(async ({ signal }, address) => {
+  const site = webURL(address.includes('://') ? address : `https://${address}`)
+  if (!site || /[\s\\]/.test(address)) throw new Error('请输入有效的网站地址，例如 https://example.com')
+  site.hash = ''
+  const result = await discoverWebsiteIcon(site.href, { signal })
+  return result.url
+})
 const iconLookupOpen = ref(false)
 const websiteAddress = ref('')
+const discoveredIconURL = ref('')
 const iconInput = ref(null)
 const fileInput = ref(null)
 const iconFile = ref(null)
 const iconError = ref('')
 const localIconPreview = ref('')
 const iconURL = computed(() => webURL(form.value.icon_url)?.href)
-const iconPreview = computed(() => localIconPreview.value || (form.value.icon_url === props.product?.icon_url ? iconURL.value : ''))
+const iconPreview = computed(() => localIconPreview.value || ([props.product?.icon_url, discoveredIconURL.value].includes(form.value.icon_url) ? iconURL.value : ''))
 const iconInputValue = computed({
   get: () => {
     if (iconLookupOpen.value) return websiteAddress.value
@@ -162,6 +169,7 @@ watch(() => props.open, open => {
   iconFile.value = null
   iconLookupOpen.value = false
   websiteAddress.value = ''
+  discoveredIconURL.value = ''
   if (!open) return
   form.value = editableProduct(props.product || {})
   tab.value = tabs.some(item => item.id === props.initialTab) ? props.initialTab : 'basics'
@@ -207,6 +215,7 @@ async function fetchIcon() {
   const url = await iconLookup.refresh(websiteAddress.value)
   if (!url || !props.open || !iconLookupOpen.value) return
   form.value.icon_url = url
+  discoveredIconURL.value = url
   setIconLookupMode(false)
 }
 function addChannel() {

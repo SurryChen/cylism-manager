@@ -538,6 +538,7 @@ POST /api/products/:id/lifecycle/:kind
 POST /api/products/:id/wechat/:channelID/analytics
 POST /api/products/:id/wechat/:channelID/code
 POST /api/products/clear
+POST /api/products/website-icon
 POST /api/projects
 POST /api/projects/:projectID/environments
 POST /api/projects/:projectID/environments/:environmentID/sync-namespace

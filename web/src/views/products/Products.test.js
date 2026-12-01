@@ -6,8 +6,8 @@ import ProductCenter from './ProductCenter.vue'
 import ProductDetail from './ProductDetail.vue'
 import ProductEditor from './ProductEditor.vue'
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), page: vi.fn(), get: vi.fn(), workspace: vi.fn(), deleteWorkspace: vi.fn(), options: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), clear: vi.fn(), push: vi.fn(), replace: vi.fn(), workbench: vi.fn(), lifecyclePage: vi.fn(), runtimePage: vi.fn() }))
-vi.mock('../../api/products.js', () => ({ getProducts: mocks.list, getProductPage: mocks.page, getProduct: mocks.get, getProjectWorkspace: mocks.workspace, deleteProjectWorkspace: mocks.deleteWorkspace, getProductResourceOptions: mocks.options, createProduct: mocks.create, updateProduct: mocks.update, deleteProduct: mocks.remove, clearProducts: mocks.clear }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), page: vi.fn(), get: vi.fn(), workspace: vi.fn(), deleteWorkspace: vi.fn(), options: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), clear: vi.fn(), push: vi.fn(), replace: vi.fn(), workbench: vi.fn(), lifecyclePage: vi.fn(), runtimePage: vi.fn(), discoverIcon: vi.fn() }))
+vi.mock('../../api/products.js', () => ({ getProducts: mocks.list, getProductPage: mocks.page, getProduct: mocks.get, getProjectWorkspace: mocks.workspace, deleteProjectWorkspace: mocks.deleteWorkspace, getProductResourceOptions: mocks.options, createProduct: mocks.create, updateProduct: mocks.update, deleteProduct: mocks.remove, clearProducts: mocks.clear, discoverWebsiteIcon: mocks.discoverIcon }))
 vi.mock('../../api/product-lifecycle.js', () => ({ getProductWorkbench: mocks.workbench, getLifecyclePage: mocks.lifecyclePage }))
 vi.mock('../../api/list-pages.js', async importOriginal => ({ ...await importOriginal(), getWorkspacePage: mocks.runtimePage }))
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push: mocks.push, replace: mocks.replace }) }))
@@ -435,19 +435,13 @@ describe('project workspace workflows', () => {
   })
 
   it('fetches an icon only after the website address is submitted and includes it in the form save', async () => {
-    const loads = []
-    vi.stubGlobal('Image', class {
-      set src(url) {
-        this.url = url
-        loads.push(this)
-      }
-      removeAttribute() {}
-    })
+    const iconURL = 'https://account.example.com/assets/app-icon-mLh8xxAP.png'
+    mocks.discoverIcon.mockResolvedValueOnce({ url: iconURL })
     const editor = mountPage(ProductEditor, { open: true, projectMode: true, product: { id: 7, name: '用户中心' } })
     const lookupButton = '[aria-label="从网址获取"]'
     try {
       const input = editor.get('.icon-input-row input')
-      expect(loads).toHaveLength(0)
+      expect(mocks.discoverIcon).not.toHaveBeenCalled()
       await editor.get(lookupButton).trigger('click')
       expect(editor.findAll('.icon-input-row input')).toHaveLength(1)
       expect(editor.get('.icon-input-row input').element).toBe(input.element)
@@ -456,31 +450,24 @@ describe('project workspace workflows', () => {
       await input.setValue('account.example.com/login?from=portal')
       await editor.get('form').trigger('submit')
       expect(editor.emitted('save')).toBeUndefined()
-      expect(loads).toHaveLength(0)
+      expect(mocks.discoverIcon).not.toHaveBeenCalled()
       await input.trigger('keydown.enter')
-      expect(loads.map(image => image.url)).toContain('https://account.example.com/favicon.ico')
-      const icon = loads.find(image => image.url === 'https://account.example.com/assets/app-icon.svg')
-      icon.naturalWidth = 32
-      icon.onload()
+      expect(mocks.discoverIcon).toHaveBeenCalledExactlyOnceWith('https://account.example.com/login?from=portal', { signal: expect.any(AbortSignal) })
       await flushPromises()
       expect(input.attributes('type')).toBe('url')
-      expect(input.element.value).toBe(icon.url)
+      expect(input.element.value).toBe(iconURL)
+      expect(editor.get('.icon-preview').attributes('src')).toBe(iconURL)
       expect(editor.find(lookupButton).exists()).toBe(true)
       expect(editor.emitted('save')).toBeUndefined()
       await editor.get('form').trigger('submit')
-      expect(editor.emitted('save')[0][0]).toMatchObject({ icon_url: icon.url })
+      expect(editor.emitted('save')[0][0]).toMatchObject({ icon_url: iconURL })
     } finally {
       editor.unmount()
-      vi.unstubAllGlobals()
     }
   })
 
   it('preserves the manual icon when a website lookup fails', async () => {
-    const loads = []
-    vi.stubGlobal('Image', class {
-      set src(url) { loads.push(this) }
-      removeAttribute() {}
-    })
+    mocks.discoverIcon.mockRejectedValueOnce(new Error('未找到可用的网站图标'))
     const iconURL = 'https://example.com/manual.svg'
     const editor = mountPage(ProductEditor, { open: true, product: { id: 7, name: '用户中心', icon_url: iconURL } })
     const button = text => editor.findAll('button').find(item => item.text() === text)
@@ -489,7 +476,6 @@ describe('project workspace workflows', () => {
       await editor.get('[aria-label="从网址获取"]').trigger('click')
       await input.setValue('https://example.com')
       await button('获取图标').trigger('click')
-      loads.forEach(image => image.onerror())
       await flushPromises()
       expect(editor.get('.error-notice').text()).toContain('未找到可用的网站图标')
       expect(input.element.value).toBe('https://example.com')
@@ -499,7 +485,6 @@ describe('project workspace workflows', () => {
       expect(input.element.value).toBe(iconURL)
     } finally {
       editor.unmount()
-      vi.unstubAllGlobals()
     }
   })
 
