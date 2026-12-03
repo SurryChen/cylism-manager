@@ -28,6 +28,17 @@ func NewService(repository repository.ReleaseRepository, applier ResourceApplier
 }
 
 func (s *Service) CreateRelease(ctx context.Context, applicationID, userID uint, spec ReleaseSpec) (*model.Release, error) {
+	release, err := s.prepareRelease(applicationID, userID, spec)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repository.CreateRelease(release); err != nil {
+		return nil, fmt.Errorf("创建发布记录: %w", err)
+	}
+	return release, nil
+}
+
+func (s *Service) prepareRelease(applicationID, userID uint, spec ReleaseSpec) (*model.Release, error) {
 	if spec.Migration != nil && spec.Migration.Enabled && spec.Migration.Target == "" {
 		return nil, fmt.Errorf("请提供数据库迁移目标版本")
 	}
@@ -81,9 +92,6 @@ func (s *Service) CreateRelease(ctx context.Context, applicationID, userID uint,
 		Status:                model.ReleaseStatusDraft,
 		CreatedBy:             userID,
 	}
-	if err := s.repository.CreateRelease(release); err != nil {
-		return nil, fmt.Errorf("创建发布记录: %w", err)
-	}
 	return release, nil
 }
 
@@ -111,6 +119,13 @@ func (s *Service) executeRelease(ctx context.Context, releaseID uint, applicatio
 	release, err := s.repository.GetRelease(releaseID)
 	if err != nil {
 		return err
+	}
+	if release.AIOperationKey != nil &&
+		(current.ProjectID != application.ProjectID || current.OwningProjectID() != application.OwningProjectID() ||
+			current.Name != application.Name || current.WorkloadKind != application.WorkloadKind ||
+			current.Environment.ClusterID != application.Environment.ClusterID ||
+			current.Environment.Namespace != application.Environment.Namespace) {
+		return s.failRelease(releaseID, "preflight", model.ErrApprovedRestartStale)
 	}
 	applicationContext := applicationContext(application, release.Sequence)
 	resources, err := RenderResources(applicationContext, spec)

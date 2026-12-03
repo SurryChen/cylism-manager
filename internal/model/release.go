@@ -20,6 +20,9 @@ const (
 )
 
 type Release struct {
+	AIOperationKey        *string            `gorm:"size:64;uniqueIndex" json:"-"`
+	AIApprovalDigest      string             `gorm:"size:64" json:"-"`
+	AIApprovalAudit       string             `gorm:"type:text" json:"-"`
 	ExpectedEnvironmentID uint               `gorm:"-" json:"-"`
 	ID                    uint               `gorm:"primaryKey" json:"id"`
 	ApplicationID         uint               `gorm:"uniqueIndex:idx_application_sequence;not null" json:"application_id"`

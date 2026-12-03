@@ -97,23 +97,31 @@ func (w *ReleaseWorkflow) Restart(ctx context.Context, app *model.Application, u
 	if err != nil {
 		return nil, fmt.Errorf("应用尚无可重启的成功发布")
 	}
+	spec, err := w.restartSpec(app, template, active)
+	if err != nil {
+		return nil, err
+	}
+	return w.create(ctx, app, template, userID, spec)
+}
+
+func (w *ReleaseWorkflow) restartSpec(app *model.Application, template *model.ApplicationDeploymentTemplate, active *model.Release) (ReleaseSpec, error) {
 	var spec ReleaseSpec
 	if err := json.Unmarshal([]byte(template.Spec), &spec); err != nil {
-		return nil, fmt.Errorf("读取上线模板失败")
+		return ReleaseSpec{}, fmt.Errorf("读取上线模板失败")
 	}
 	secrets, err := w.activeTemplateSecrets(template, spec, app.Name)
 	if err != nil {
-		return nil, fmt.Errorf("读取模板 Secret 失败")
+		return ReleaseSpec{}, fmt.Errorf("读取模板 Secret 失败")
 	}
 	setActiveTemplateSecrets(&spec, secrets)
 	spec.Image, spec.Version = active.Image, active.Version
 	// Restart never runs schema changes.
 	spec.Migration = nil
 	if err := w.PrepareRuntimeSpec(app, &spec); err != nil {
-		return nil, err
+		return ReleaseSpec{}, err
 	}
 	spec.Endpoint = EndpointSpec{Exposure: ExposureCluster}
-	return w.create(ctx, app, template, userID, spec)
+	return spec, nil
 }
 
 func (w *ReleaseWorkflow) Retry(ctx context.Context, releaseID, userID uint) (*PreparedRelease, error) {

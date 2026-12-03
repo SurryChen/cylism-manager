@@ -16,6 +16,7 @@ import (
 	"time"
 
 	ai "github.com/SurryChen/cylism-ai-sdk-go"
+	"github.com/SurryChen/cylism-ai-sdk-go/approval"
 	"github.com/cylism/cylism-manager/internal/security"
 )
 
@@ -35,11 +36,13 @@ type Repository interface {
 }
 
 type Settings struct {
-	BaseURL        string `json:"base_url"`
-	Source         string `json:"source"`
-	ApplicationIDs []uint `json:"application_ids"`
-	Enabled        bool   `json:"enabled"`
-	Revision       uint   `json:"revision"`
+	RestartApplicationIDs []uint `json:"restart_application_ids"`
+	ApprovalPublicKey     string `json:"approval_public_key"`
+	BaseURL               string `json:"base_url"`
+	Source                string `json:"source"`
+	ApplicationIDs        []uint `json:"application_ids"`
+	Enabled               bool   `json:"enabled"`
+	Revision              uint   `json:"revision"`
 }
 
 type SettingsInput struct {
@@ -129,6 +132,22 @@ func (s *Service) Save(ctx context.Context, input SettingsInput) (SettingsView, 
 	}
 	slices.Sort(input.ApplicationIDs)
 	input.ApplicationIDs = slices.Compact(input.ApplicationIDs)
+	if len(input.RestartApplicationIDs) > len(input.ApplicationIDs) {
+		return SettingsView{}, InvalidInput("可重启的应用必须属于已授权查询的应用")
+	}
+	for _, id := range input.RestartApplicationIDs {
+		if !slices.Contains(input.ApplicationIDs, id) {
+			return SettingsView{}, InvalidInput("可重启的应用必须属于已授权查询的应用")
+		}
+	}
+	input.ApprovalPublicKey = strings.TrimSpace(input.ApprovalPublicKey)
+	if input.ApprovalPublicKey != "" || len(input.RestartApplicationIDs) > 0 {
+		if _, err := approval.ParsePublicKey(input.ApprovalPublicKey); err != nil {
+			return SettingsView{}, InvalidInput("请填写 Cylism AI 工具来源的 Ed25519 审批公钥")
+		}
+	}
+	slices.Sort(input.RestartApplicationIDs)
+	input.RestartApplicationIDs = slices.Compact(input.RestartApplicationIDs)
 
 	cfg, previous, err := s.load(ctx)
 	if err != nil {
@@ -181,25 +200,42 @@ func (s *Service) Save(ctx context.Context, input SettingsInput) (SettingsView, 
 	return s.view(cfg.Settings), nil
 }
 
-type Authorization struct{ settings storedSettings }
+type Authorization struct {
+	settings       storedSettings
+	settingsDigest string
+}
 
 func (s *Service) Authenticate(ctx context.Context, header string) (Authorization, bool, error) {
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || !validKey.MatchString(token) {
 		return Authorization{}, false, nil
 	}
-	cfg, _, err := s.load(ctx)
+	cfg, raw, err := s.load(ctx)
 	if err != nil {
 		return Authorization{}, false, err
 	}
 	if !cfg.Enabled || subtle.ConstantTimeCompare([]byte(hashKey(token)), []byte(cfg.InvokeHash)) != 1 {
 		return Authorization{}, false, nil
 	}
-	return Authorization{cfg}, true, nil
+	return Authorization{settings: cfg, settingsDigest: approval.Digest([]byte(raw))}, true, nil
 }
 
 func (a Authorization) Allows(id uint) bool {
 	return slices.Contains(a.settings.ApplicationIDs, id)
+}
+
+func (a Authorization) AllowsRestart(id uint) bool {
+	return a.Allows(id) && a.settings.ApprovalPublicKey != "" && slices.Contains(a.settings.RestartApplicationIDs, id)
+}
+
+func (a Authorization) SettingsDigest() string { return a.settingsDigest }
+
+func (a Authorization) VerifyApproval(token string, request approval.Request, body []byte) (approval.Claims, error) {
+	key, err := approval.ParsePublicKey(a.settings.ApprovalPublicKey)
+	if err != nil {
+		return approval.Claims{}, err
+	}
+	return approval.Verify(token, key, a.settings.BaseURL, a.settings.Source, request, body, time.Now())
 }
 
 func (s *Service) Run(ctx context.Context) {
@@ -246,7 +282,7 @@ func (s *Service) publish(ctx context.Context, cfg storedSettings) error {
 	if err != nil {
 		return err
 	}
-	tools, err := catalog(cfg.ApplicationIDs[0])
+	tools, err := catalog(cfg.Settings)
 	if err != nil {
 		return err
 	}

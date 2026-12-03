@@ -136,7 +136,7 @@ func RenderResources(context ApplicationContext, spec ReleaseSpec) (*RenderedRes
 				Template: podTemplate,
 			},
 		}
-		if spec.HostNetwork || len(spec.Volumes) > 0 {
+		if deploymentRequiresRecreate(spec) {
 			result.Deployment.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
 		}
 	}
@@ -371,4 +371,8 @@ func certificateResource(context ApplicationContext, domain, secretName, issuerR
 		"metadata": map[string]interface{}{"name": context.ApplicationName + "-tls", "namespace": context.Namespace, "labels": labels},
 		"spec":     map[string]interface{}{"secretName": secretName, "dnsNames": []interface{}{domain}, "issuerRef": map[string]interface{}{"name": issuerRef, "kind": issuerKind}},
 	}}
+}
+
+func deploymentRequiresRecreate(spec ReleaseSpec) bool {
+	return spec.HostNetwork || len(spec.Volumes) > 0
 }

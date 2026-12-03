@@ -29,7 +29,7 @@ func TestPublishSendsReadOnlyCatalog(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&manifest); err != nil {
 			t.Error(err)
 		}
-		expected := map[string]string{AppStatus: "应用运行状态", AppPods: "应用 Pod 查询", AppReleases: "应用发布记录"}
+		expected := map[string]string{AppStatus: "应用运行状态", AppPods: "应用 Pod 查询", AppReleases: "应用发布记录", ReleaseStatus: "查询发布状态"}
 		for _, tool := range manifest.Tools {
 			if expected[tool.Name] == "" || tool.Access != "read" || tool.Version != 1 {
 				t.Errorf("unexpected tool registration: %+v", tool)

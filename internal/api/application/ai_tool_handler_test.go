@@ -67,7 +67,7 @@ func TestAIToolHandlerLimitsApplicationAndResponse(t *testing.T) {
 	}
 	check(aitools.AppStatus, publishKey, app.ID, 401, "")
 	check(aitools.AppStatus, invokeKey, app.ID+1, 403, "")
-	check("application_restart", invokeKey, app.ID, 404, "")
+	check(aitools.AppRestart, invokeKey, app.ID, 403, "")
 	check(aitools.AppStatus, invokeKey, app.ID, 200, "fixture-v1")
 	check(aitools.AppPods, invokeKey, app.ID, 200, "managed-pod")
 	check(aitools.AppReleases, invokeKey, app.ID, 200, "fixture-v1")

@@ -13,12 +13,13 @@
       <EmptyState v-else-if="settings && !settings.revision" message="尚未接入 Cylism AI" />
       <div v-else-if="settings?.revision" class="cloud-provider-table">
         <DataTable aria-label="Cylism AI 工具配置">
-          <thead><tr><th>站点</th><th>来源</th><th>授权应用 ID</th><th>目录同步</th></tr></thead>
+          <thead><tr><th>站点</th><th>来源</th><th>可查询的应用</th><th>可滚动重启的应用</th><th>目录同步</th></tr></thead>
           <tbody>
             <tr>
               <td>{{ settings.base_url }}</td>
               <td>{{ settings.source }}</td>
               <td>{{ settings.application_ids.join('、') }}</td>
+              <td>{{ settings.restart_application_ids?.join('、') || '—' }}</td>
               <td><span class="badge" :class="{ 'badge-online': settings.sync_status === 'synced' }">{{ status[settings.sync_status] }}</span></td>
             </tr>
           </tbody>
@@ -39,6 +40,16 @@
           <span class="form-label">授权应用 ID</span>
           <input v-model.trim="applicationIDs" class="form-input" required placeholder="例如 19, 25" />
           <span class="form-hint">填写允许查询的 Manager 应用 ID，多个 ID 用逗号分隔。</span>
+        </label>
+        <label class="form-group">
+          <span class="form-label">允许滚动重启的应用 ID</span>
+          <input v-model.trim="restartApplicationIDs" class="form-input" placeholder="例如 19" />
+          <span class="form-hint">只能填写已授权查询的应用。留空关闭重启工具。</span>
+        </label>
+        <label class="form-group">
+          <span class="form-label">审批签名公钥</span>
+          <input v-model.trim="draft.approval_public_key" class="form-input" maxlength="43" :required="Boolean(restartApplicationIDs)" />
+          <span class="form-hint">从 Cylism AI 的接入服务详情复制。</span>
         </label>
         <label class="form-group">
           <span class="form-label">发布密钥{{ credentialsRequired ? '' : '（留空保留）' }}</span>
@@ -76,6 +87,7 @@ const status = { disabled: '已停用', pending: '等待同步', retrying: '同�
 const settings = ref(null)
 const draft = ref({})
 const applicationIDs = ref('')
+const restartApplicationIDs = ref('')
 const publishKey = ref('')
 const invokeKey = ref('')
 const error = ref('')
@@ -98,9 +110,11 @@ async function refresh() {
 }
 
 function edit() {
-  const { base_url, source, application_ids, enabled, revision } = settings.value
+  const { base_url, source, application_ids, restart_application_ids, approval_public_key, enabled, revision } = settings.value
   draft.value = revision ? { base_url, source, enabled, revision } : { base_url: '', source: 'manager', enabled: true, revision: 0 }
+  draft.value.approval_public_key = approval_public_key ?? ''
   applicationIDs.value = application_ids?.join(', ') ?? ''
+  restartApplicationIDs.value = restart_application_ids?.join(', ') ?? ''
   open.value = true
 }
 
@@ -111,13 +125,18 @@ function close() {
 }
 
 async function save() {
-  const ids = applicationIDs.value.split(/[,，]/).map(value => value.trim())
-  if (ids.some(value => !/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) {
+  const parseIDs = value => value ? value.split(/[,，]/).map(id => id.trim()) : []
+  const ids = parseIDs(applicationIDs.value)
+  const restartIDs = parseIDs(restartApplicationIDs.value)
+  if (!ids.length || [...ids, ...restartIDs].some(value => !/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) {
     error.value = '请输入有效的应用 ID，多个 ID 用逗号分隔'
     return
   }
   saving.value = true
-  const input = { ...draft.value, application_ids: ids.map(Number), publish_key: publishKey.value, invoke_key: invokeKey.value }
+  const input = {
+    ...draft.value, application_ids: ids.map(Number), restart_application_ids: restartIDs.map(Number),
+    publish_key: publishKey.value, invoke_key: invokeKey.value,
+  }
   publishKey.value = ''
   invokeKey.value = ''
   try {
