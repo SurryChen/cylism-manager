@@ -1,11 +1,13 @@
 package applicationapi
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"time"
 
 	apiShared "github.com/cylism/cylism-manager/internal/api/shared"
+	"github.com/cylism/cylism-manager/internal/model"
 	applicationservice "github.com/cylism/cylism-manager/internal/service/application"
 	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
@@ -40,12 +42,20 @@ func (h *ApplicationHandler) applicationPods(c *gin.Context) ([]corev1.Pod, stri
 		apiShared.NotFound(c, "应用不存在")
 		return nil, "", false
 	}
-	namespace := app.Environment.Namespace
-	selector := applicationservice.ManagedByLabel + "=" + applicationservice.ManagedByValue + "," + applicationservice.ApplicationNameLabel + "=" + app.Name
-	pods, err := h.kubernetes.ListRuntimePods(c.Request.Context(), namespace, selector)
+	pods, err := h.managedApplicationPods(c.Request.Context(), app)
 	if err != nil {
 		apiShared.K8sAPIError(c, "读取应用 Pod 失败: "+err.Error())
 		return nil, "", false
+	}
+	return pods, app.Environment.Namespace, true
+}
+
+func (h *ApplicationHandler) managedApplicationPods(ctx context.Context, app *model.Application) ([]corev1.Pod, error) {
+	namespace := app.Environment.Namespace
+	selector := applicationservice.ManagedByLabel + "=" + applicationservice.ManagedByValue + "," + applicationservice.ApplicationNameLabel + "=" + app.Name
+	pods, err := h.kubernetes.ListRuntimePods(ctx, namespace, selector)
+	if err != nil {
+		return nil, err
 	}
 	managed := make([]corev1.Pod, 0, len(pods))
 	for _, pod := range pods {
@@ -53,7 +63,7 @@ func (h *ApplicationHandler) applicationPods(c *gin.Context) ([]corev1.Pod, stri
 			managed = append(managed, pod)
 		}
 	}
-	return managed, namespace, true
+	return managed, nil
 }
 
 func (h *ApplicationHandler) ListApplicationPods(c *gin.Context) {
@@ -64,29 +74,34 @@ func (h *ApplicationHandler) ListApplicationPods(c *gin.Context) {
 	usage, metricsErr := h.kubernetes.ListRuntimePodMetrics(c.Request.Context(), namespace)
 	items := make([]applicationPodInfo, 0, len(pods))
 	for _, pod := range pods {
-		item := applicationPodInfo{
-			Name: pod.Name, Namespace: namespace, Phase: string(pod.Status.Phase), Node: pod.Spec.NodeName,
-			Ready:     pod.Status.Phase == corev1.PodRunning && len(pod.Status.ContainerStatuses) > 0,
-			CreatedAt: pod.CreationTimestamp.Time, Containers: make([]string, 0, len(pod.Spec.Containers)),
-		}
-		for _, container := range pod.Spec.Containers {
-			item.Containers = append(item.Containers, container.Name)
-		}
-		for _, status := range pod.Status.ContainerStatuses {
-			item.Restarts += status.RestartCount
-			item.Ready = item.Ready && status.Ready
-			if status.State.Waiting != nil {
-				item.Reason = status.State.Waiting.Reason
-			} else if status.State.Terminated != nil && item.Reason == "" {
-				item.Reason = status.State.Terminated.Reason
-			}
-		}
+		item := summarizeApplicationPod(pod, namespace)
 		if metric, found := usage[pod.Name]; found {
 			item.CPUMilli, item.MemoryBytes = &metric.CPUMilli, &metric.MemoryBytes
 		}
 		items = append(items, item)
 	}
 	apiShared.Success(c, gin.H{"pods": items, "metrics_available": metricsErr == nil})
+}
+
+func summarizeApplicationPod(pod corev1.Pod, namespace string) applicationPodInfo {
+	item := applicationPodInfo{
+		Name: pod.Name, Namespace: namespace, Phase: string(pod.Status.Phase), Node: pod.Spec.NodeName,
+		Ready:     pod.Status.Phase == corev1.PodRunning && len(pod.Status.ContainerStatuses) > 0,
+		CreatedAt: pod.CreationTimestamp.Time, Containers: make([]string, 0, len(pod.Spec.Containers)),
+	}
+	for _, container := range pod.Spec.Containers {
+		item.Containers = append(item.Containers, container.Name)
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		item.Restarts += status.RestartCount
+		item.Ready = item.Ready && status.Ready
+		if status.State.Waiting != nil {
+			item.Reason = status.State.Waiting.Reason
+		} else if status.State.Terminated != nil && item.Reason == "" {
+			item.Reason = status.State.Terminated.Reason
+		}
+	}
+	return item
 }
 
 func (h *ApplicationHandler) GetApplicationPodLogs(c *gin.Context) {

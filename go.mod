@@ -3,6 +3,7 @@ module github.com/cylism/cylism-manager
 go 1.25.0
 
 require (
+	github.com/SurryChen/cylism-ai-sdk-go v0.2.0
 	github.com/aliyun/alibaba-cloud-sdk-go v1.63.107
 	github.com/aliyun/aliyun-oss-go-sdk v3.0.2+incompatible
 	github.com/gin-gonic/gin v1.10.0

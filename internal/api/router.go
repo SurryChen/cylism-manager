@@ -14,6 +14,7 @@ import (
 	productapi "github.com/cylism/cylism-manager/internal/api/product"
 	runtimeapi "github.com/cylism/cylism-manager/internal/api/runtime"
 	systemapi "github.com/cylism/cylism-manager/internal/api/system"
+	"github.com/cylism/cylism-manager/internal/integration/aitools"
 	auditservice "github.com/cylism/cylism-manager/internal/service/audit"
 	"github.com/gin-gonic/gin"
 )
@@ -40,6 +41,7 @@ type AuthDependencies struct {
 
 type ApplicationDependencies struct {
 	Handler *applicationapi.ApplicationHandler
+	AITools *aitools.Config
 }
 
 type RuntimeAgentDependencies struct {
@@ -99,6 +101,9 @@ type SystemDependencies struct {
 func RegisterRoutes(r *gin.Engine, deps RouteDependencies) {
 	registerPublicRoutes(r, deps.RuntimeAgent.Artifact, deps.RuntimeAgent.Agent)
 	registerAuthRoutes(r, deps.Auth.Handler, deps.Auth.Config)
+	if deps.Application.AITools != nil {
+		r.POST(aitools.InvokePath, deps.Application.Handler.AIToolHandler(deps.Application.AITools))
+	}
 	if deps.Product != nil {
 		r.GET(productapi.GitHubManifestCallbackPath, deps.Product.GitHubManifestCallback)
 		r.GET(productapi.GitHubInstallationReturnPath, productapi.GitHubInstallationReturn)
