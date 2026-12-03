@@ -1,18 +1,26 @@
 package aitools
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	ai "github.com/SurryChen/cylism-ai-sdk-go"
+	"github.com/cylism/cylism-manager/internal/store"
 )
 
 func TestPublishSendsReadOnlyCatalog(t *testing.T) {
+	key := strings.Repeat("p", 44)
+	invoker := strings.Repeat("i", 44)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut || r.URL.Path != "/api/ai/v1/tool-sources/manager/catalog" ||
-			r.Header.Get("Authorization") != "Bearer fixture-publisher" {
+			r.Header.Get("Authorization") != "Bearer "+key {
 			t.Error("incorrect catalog request")
 		}
 		var manifest struct {
@@ -35,14 +43,55 @@ func TestPublishSendsReadOnlyCatalog(t *testing.T) {
 	}))
 	defer server.Close()
 
-	publisher, err := ai.NewToolPublisher(ai.ToolPublisherConfig{
-		BaseURL: server.URL, Source: "manager", PublishKey: "fixture-publisher", HTTPClient: server.Client(),
-	})
+	db, err := store.New(filepath.Join(t.TempDir(), "manager.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &Config{publisher: publisher}
-	if err := cfg.Publish(t.Context()); err != nil {
+	service := New(db, make([]byte, 32))
+	service.client = server.Client()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.Run(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	input := SettingsInput{
+		Settings:   Settings{BaseURL: server.URL, Source: "manager", ApplicationIDs: []uint{19}, Enabled: true},
+		PublishKey: key, InvokeKey: invoker,
+	}
+	if _, err := service.Save(ctx, input); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := service.Save(ctx, input); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected stale settings conflict, got %v", err)
+	}
+	raw, err := db.LoadAIToolSettings(ctx)
+	if err != nil || strings.Contains(raw, key) || strings.Contains(raw, invoker) {
+		t.Fatal("tool settings must persist credentials without plaintext")
+	}
+
+	timeout := time.NewTimer(3 * time.Second)
+	defer timeout.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		view, err := service.Settings(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view.SyncStatus == "synced" {
+			break
+		}
+		select {
+		case <-timeout.C:
+			t.Fatal("configuring a running service did not publish the catalog")
+		case <-ticker.C:
+		}
+	}
+	restarted := New(db, make([]byte, 32))
+	scope, allowed, err := restarted.Authenticate(ctx, "Bearer "+invoker)
+	if err != nil || !allowed || !scope.Allows(19) || scope.Allows(20) {
+		t.Fatal("restarted service did not load the authorized scope")
 	}
 }

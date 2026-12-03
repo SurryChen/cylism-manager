@@ -14,7 +14,6 @@ import (
 
 	productapi "github.com/cylism/cylism-manager/internal/api/product"
 	"github.com/cylism/cylism-manager/internal/bootstrap"
-	"github.com/cylism/cylism-manager/internal/integration/aitools"
 	"github.com/cylism/cylism-manager/internal/model"
 	"github.com/cylism/cylism-manager/internal/service/auth"
 	"github.com/cylism/cylism-manager/internal/store"
@@ -109,13 +108,8 @@ func main() {
 	jwtSecret := []byte(jwtSecretValue)
 	accessTTL := time.Duration(viper.GetInt("auth.access_token_ttl")) * time.Second
 	refreshTTL := time.Duration(viper.GetInt("auth.refresh_token_ttl")) * time.Second
-	aiTools, err := aitools.Load(os.Getenv("CYLISM_AI_TOOLS_FILE"))
-	if err != nil {
-		log.Fatalf("Invalid Cylism AI integration configuration: %v", err)
-	}
 	container, err := bootstrap.NewContainer(bootstrap.Config{
-		AITools: aiTools,
-		DBPath:  dbPath, EncryptionKey: encKey, JWTSecret: jwtSecret,
+		DBPath: dbPath, EncryptionKey: encKey, JWTSecret: jwtSecret,
 		AccessTokenTTL: accessTTL, RefreshTokenTTL: refreshTTL,
 		PlatformURL: viper.GetString("server.public_url"),
 	})

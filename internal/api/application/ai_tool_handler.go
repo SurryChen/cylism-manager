@@ -11,10 +11,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func (h *ApplicationHandler) AIToolHandler(config *aitools.Config) gin.HandlerFunc {
+func (h *ApplicationHandler) AIToolHandler(service *aitools.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		if !config.Authenticated(c.GetHeader("Authorization")) {
+		scope, allowed, err := service.Authenticate(c.Request.Context(), c.GetHeader("Authorization"))
+		if err != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		if !allowed {
 			c.Status(http.StatusUnauthorized)
 			return
 		}
@@ -34,7 +39,7 @@ func (h *ApplicationHandler) AIToolHandler(config *aitools.Config) gin.HandlerFu
 			return
 		}
 		id := request.Arguments.ApplicationID
-		if !config.Allows(id) {
+		if !scope.Allows(id) {
 			c.Status(http.StatusForbidden)
 			return
 		}

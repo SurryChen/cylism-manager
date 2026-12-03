@@ -72,6 +72,8 @@ func catalogedAuditAction(method, path string) (string, string, bool) {
 	}
 	resourceType := ""
 	switch {
+	case path == "/api/settings/cylism-ai-tools":
+		resourceType = "ai_tool_integration"
 	case strings.HasSuffix(path, "/wechat/:channelID"):
 		resourceType = "wechat_integration"
 	case path == "/api/settings/github" || path == "/api/settings/github/manifest" || strings.Contains(path, "/github/repositories"):

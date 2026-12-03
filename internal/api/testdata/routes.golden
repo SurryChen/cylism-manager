@@ -341,6 +341,7 @@ GET /api/servers/:id/terminal
 GET /api/servers/resource-stats
 GET /api/servers/speed-test/history
 GET /api/servers/tailscale
+GET /api/settings/cylism-ai-tools
 GET /api/settings/github
 GET /api/settings/github/install/return
 GET /api/settings/github/installations
@@ -484,6 +485,7 @@ POST /api/domains/import
 POST /api/image-registries
 POST /api/image-registries/:id/verify
 POST /api/integrations/applications/:id/restarts
+POST /api/integrations/cylism-ai/v1/invoke
 POST /api/integrations/sessions/delegation
 POST /api/integrations/sessions/exchange
 POST /api/k8s/configmaps
@@ -646,5 +648,6 @@ PUT /api/routes/:namespace/:name
 PUT /api/runtimes/:id
 PUT /api/runtimes/:id/agent-capability-grants
 PUT /api/servers/:id
+PUT /api/settings/cylism-ai-tools
 PUT /api/sites/:id
 PUT /api/system-components/:chart

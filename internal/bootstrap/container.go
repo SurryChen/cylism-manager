@@ -34,13 +34,12 @@ type Config struct {
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
 	PlatformURL     string
-	AITools         *aitools.Config
 }
 
 // Container is the application dependency container.
 type Container struct {
 	Store              *store.Store
-	aiTools            *aitools.Config
+	aiTools            *aitools.Service
 	wechat             *wechat.Service
 	Repositories       Repositories
 	K8s                *k8s.Client
@@ -102,7 +101,7 @@ func NewContainer(cfg Config) (*Container, error) {
 	repos := BuildRepositories(db)
 	container := &Container{
 		Store:        db,
-		aiTools:      cfg.AITools,
+		aiTools:      aitools.New(db, cfg.EncryptionKey),
 		Repositories: repos,
 		K8s:          client,
 		InCluster:    inClusterErr == nil,
@@ -171,23 +170,7 @@ func (c *Container) StartBackground(parent context.Context, config BackgroundCon
 	tasks := newBackgroundTasks(parent)
 	c.background = tasks
 	if c.aiTools != nil {
-		tasks.Go(func(ctx context.Context) {
-			ticker := time.NewTicker(time.Minute)
-			defer ticker.Stop()
-			for ctx.Err() == nil {
-				if err := c.aiTools.Publish(ctx); err == nil {
-					log.Println("Cylism AI tool catalog synchronized")
-					return
-				} else if ctx.Err() == nil {
-					log.Printf("Cylism AI tool catalog sync failed: %v", err)
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				}
-			}
-		})
+		tasks.Go(c.aiTools.Run)
 	}
 	if c.wechat != nil {
 		tasks.Go(func(ctx context.Context) { runPeriodic(ctx, 6*time.Hour, c.wechat.PollAnalytics) })

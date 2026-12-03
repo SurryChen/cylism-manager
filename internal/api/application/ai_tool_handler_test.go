@@ -1,10 +1,7 @@
 package applicationapi
 
 import (
-	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -42,54 +39,51 @@ func TestAIToolHandlerLimitsApplicationAndResponse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dir := t.TempDir()
 	publishKey, invokeKey := strings.Repeat("p", 32), strings.Repeat("i", 32)
-	publishFile, invokeFile := filepath.Join(dir, "publish"), filepath.Join(dir, "invoke")
-	for path, key := range map[string]string{publishFile: publishKey, invokeFile: invokeKey} {
-		if err := os.WriteFile(path, []byte(key), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	configPath := filepath.Join(dir, "config.json")
-	spec, err := json.Marshal(map[string]any{
-		"base_url": "https://ai.example.test", "source": "manager",
-		"publish_key_file": publishFile, "invoke_key_file": invokeFile, "application_ids": []uint{app.ID},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(configPath, spec, 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := aitools.Load(configPath)
-	if err != nil {
-		t.Fatal(err)
+	service := aitools.New(db, make([]byte, 32))
+	input := aitools.SettingsInput{
+		Settings:   aitools.Settings{BaseURL: "https://ai.example.test", Source: "manager", ApplicationIDs: []uint{app.ID}, Enabled: true},
+		PublishKey: publishKey, InvokeKey: invokeKey,
 	}
 	handler := newTestApplicationHandler(db, nil, NewKubernetesAdapter(&k8sclient.Client{Clientset: kube}))
 	router := gin.New()
-	router.POST(aitools.InvokePath, handler.AIToolHandler(cfg))
-	for _, tc := range []struct {
-		name, key string
-		id        uint
-		code      int
-		want      string
-	}{
-		{aitools.AppStatus, publishKey, app.ID, 401, ""},
-		{aitools.AppStatus, invokeKey, app.ID + 1, 403, ""},
-		{"application_restart", invokeKey, app.ID, 404, ""},
-		{aitools.AppStatus, invokeKey, app.ID, 200, "fixture-v1"},
-		{aitools.AppPods, invokeKey, app.ID, 200, "managed-pod"},
-		{aitools.AppReleases, invokeKey, app.ID, 200, "fixture-v1"},
-	} {
+	router.POST(aitools.InvokePath, handler.AIToolHandler(service))
+	check := func(name, key string, id uint, code int, want string) {
+		t.Helper()
 		req := newJSONRequest(http.MethodPost, aitools.InvokePath, map[string]any{
-			"name": tc.name, "version": aitools.Version, "arguments": map[string]uint{"application_id": tc.id},
+			"name": name, "version": aitools.Version, "arguments": map[string]uint{"application_id": id},
 		})
-		req.Header.Set("Authorization", "Bearer "+tc.key)
+		req.Header.Set("Authorization", "Bearer "+key)
 		response := serve(router, req)
 		body := response.Body.String()
-		if response.Code != tc.code || (tc.want != "" && !strings.Contains(body, tc.want)) ||
+		if response.Code != code || (want != "" && !strings.Contains(body, want)) ||
 			strings.Contains(body, "private-template") || strings.Contains(body, "unrelated-pod") {
-			t.Fatalf("%s: HTTP %d, %s", tc.name, response.Code, body)
+			t.Fatalf("%s: HTTP %d, %s", name, response.Code, body)
 		}
 	}
+	check(aitools.AppStatus, invokeKey, app.ID, 401, "")
+	if _, err := service.Save(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	check(aitools.AppStatus, publishKey, app.ID, 401, "")
+	check(aitools.AppStatus, invokeKey, app.ID+1, 403, "")
+	check("application_restart", invokeKey, app.ID, 404, "")
+	check(aitools.AppStatus, invokeKey, app.ID, 200, "fixture-v1")
+	check(aitools.AppPods, invokeKey, app.ID, 200, "managed-pod")
+	check(aitools.AppReleases, invokeKey, app.ID, 200, "fixture-v1")
+
+	input.Revision = 1
+	input.PublishKey, input.InvokeKey = "", strings.Repeat("n", 32)
+	if _, err := service.Save(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	check(aitools.AppStatus, invokeKey, app.ID, 401, "")
+	check(aitools.AppStatus, input.InvokeKey, app.ID, 200, "fixture-v1")
+
+	input.Revision = 2
+	input.Enabled = false
+	if _, err := service.Save(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	check(aitools.AppStatus, input.InvokeKey, app.ID, 401, "")
 }

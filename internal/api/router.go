@@ -41,7 +41,7 @@ type AuthDependencies struct {
 
 type ApplicationDependencies struct {
 	Handler *applicationapi.ApplicationHandler
-	AITools *aitools.Config
+	AITools *aitools.Service
 }
 
 type RuntimeAgentDependencies struct {
@@ -115,6 +115,9 @@ func RegisterRoutes(r *gin.Engine, deps RouteDependencies) {
 	}
 	if deps.Auth.Audit != nil {
 		apiGroup.Use(deps.Auth.Audit)
+	}
+	if deps.Application.AITools != nil {
+		registerAIToolSettingsRoutes(apiGroup, deps.Application.AITools)
 	}
 	registerProductRoutes(apiGroup, deps.Product)
 	registerRuntimeRoutes(apiGroup, deps.RuntimeAgent.Runtime, deps.RuntimeAgent.AgentOp, deps.RuntimeAgent.Components, deps.RuntimeAgent.Network)
