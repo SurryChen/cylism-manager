@@ -233,6 +233,9 @@ func (s *Service) sync(ctx context.Context) {
 }
 
 func (s *Service) publish(ctx context.Context, cfg storedSettings) error {
+	if len(cfg.ApplicationIDs) == 0 {
+		return errors.New("工具目录缺少授权应用")
+	}
 	key, err := security.Decrypt(s.key, cfg.PublishCipher)
 	if err != nil {
 		return err
@@ -243,5 +246,9 @@ func (s *Service) publish(ctx context.Context, cfg storedSettings) error {
 	if err != nil {
 		return err
 	}
-	return publisher.SyncTools(ctx, catalog())
+	tools, err := catalog(cfg.ApplicationIDs[0])
+	if err != nil {
+		return err
+	}
+	return publisher.SyncTools(ctx, tools)
 }

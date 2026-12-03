@@ -29,10 +29,23 @@ func TestPublishSendsReadOnlyCatalog(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&manifest); err != nil {
 			t.Error(err)
 		}
-		expected := map[string]bool{AppStatus: true, AppPods: true, AppReleases: true}
+		expected := map[string]string{AppStatus: "应用运行状态", AppPods: "应用 Pod 查询", AppReleases: "应用发布记录"}
 		for _, tool := range manifest.Tools {
-			if !expected[tool.Name] || tool.Access != "read" || tool.Version != 1 {
+			if expected[tool.Name] == "" || tool.Access != "read" || tool.Version != 1 {
 				t.Errorf("unexpected tool registration: %+v", tool)
+			}
+			var schema struct {
+				Title      string `json:"title"`
+				Properties map[string]struct {
+					Description string `json:"description"`
+				} `json:"properties"`
+				Examples []map[string]uint `json:"examples"`
+			}
+			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil ||
+				schema.Title != expected[tool.Name] ||
+				!strings.Contains(schema.Properties["application_id"].Description, "/applications/") ||
+				len(schema.Examples) != 1 || schema.Examples[0]["application_id"] != 27 {
+				t.Errorf("missing catalog documentation for %q", tool.Name)
 			}
 			delete(expected, tool.Name)
 		}
@@ -57,7 +70,7 @@ func TestPublishSendsReadOnlyCatalog(t *testing.T) {
 	}()
 	defer func() { cancel(); <-done }()
 	input := SettingsInput{
-		Settings:   Settings{BaseURL: server.URL, Source: "manager", ApplicationIDs: []uint{19}, Enabled: true},
+		Settings:   Settings{BaseURL: server.URL, Source: "manager", ApplicationIDs: []uint{27}, Enabled: true},
 		PublishKey: key, InvokeKey: invoker,
 	}
 	if _, err := service.Save(ctx, input); err != nil {
@@ -91,7 +104,7 @@ func TestPublishSendsReadOnlyCatalog(t *testing.T) {
 	}
 	restarted := New(db, make([]byte, 32))
 	scope, allowed, err := restarted.Authenticate(ctx, "Bearer "+invoker)
-	if err != nil || !allowed || !scope.Allows(19) || scope.Allows(20) {
+	if err != nil || !allowed || !scope.Allows(27) || scope.Allows(20) {
 		t.Fatal("restarted service did not load the authorized scope")
 	}
 }
