@@ -36,6 +36,7 @@ type OSSCredentialProvider interface {
 	ListCredentialKeys(context.Context, string) ([]model.OSSCredentialKey, error)
 	CreateCredentialKey(context.Context, string) (OSSIssuedKey, error)
 	DisableCredentialKey(context.Context, string, string) error
+	DeleteCredentialKey(context.Context, string, string) error
 }
 
 type OSSCredentialBucket struct{ Account, Region, ACL, Versioning string }
@@ -367,34 +368,49 @@ func reconcileCredentialKeys(ctx context.Context, o *credentialOperation, provid
 		return errors.New("上次签发结果尚未确定，请满一分钟后重试以核对 RAM 密钥")
 	}
 	if len(keys) >= 2 {
-		return errors.New("RAM 用户的两把 AccessKey 名额已用完。切换并验证后停用旧密钥，再到阿里云控制台删除停用的密钥")
+		return errors.New("RAM 用户的两把 AccessKey 名额已用完。切换并验证后停用旧密钥，再在 Manager 删除已停用的密钥")
 	}
 	return nil
 }
 
 func (s *OSSCredentialService) Disable(ctx context.Context, connection uint, bucket string, id uint, keyID string, actor audit.Actor, requestID string) error {
-	o, err := s.lease(connection, bucket, id, actor, requestID, "disable")
+	return s.changeKey(ctx, connection, bucket, id, keyID, actor, requestID, false)
+}
+
+func (s *OSSCredentialService) DeleteKey(ctx context.Context, connection uint, bucket string, id uint, keyID string, actor audit.Actor, requestID string) error {
+	return s.changeKey(ctx, connection, bucket, id, keyID, actor, requestID, true)
+}
+
+func (s *OSSCredentialService) changeKey(ctx context.Context, connection uint, bucket string, id uint, keyID string, actor audit.Actor, requestID string, remove bool) error {
+	action, label := "disable", "停用"
+	if remove {
+		action, label = "delete", "删除"
+	}
+	o, err := s.lease(connection, bucket, id, actor, requestID, action)
 	if err != nil {
 		return err
 	}
 	defer o.finish()
 	for i := range o.item.Keys {
-		if o.item.Keys[i].ID != keyID {
+		key := &o.item.Keys[i]
+		if key.ID != keyID {
 			continue
 		}
-		if err := o.record(model.AuditOutcomeAccepted, "开始停用应用访问密钥", keyID); err != nil {
+		if err := o.record(model.AuditOutcomeAccepted, "开始"+label+"应用访问密钥", keyID); err != nil {
 			return err
 		}
-		if err := s.disable(ctx, o.item, &o.item.Keys[i]); err != nil {
+		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		if err := s.updateCloudKey(ctx, o.item, key, remove); err != nil {
 			return o.fail(err)
 		}
 		o.item.LastError = ""
-		return o.record(model.AuditOutcomeSucceeded, "已核对应用访问密钥停用状态", keyID)
+		return o.record(model.AuditOutcomeSucceeded, "已核对应用访问密钥"+label+"状态", keyID)
 	}
 	return errors.New("此密钥不属于该应用凭据")
 }
 
-func (s *OSSCredentialService) disable(ctx context.Context, item *model.OSSApplicationCredential, key *model.OSSCredentialKey) error {
+func (s *OSSCredentialService) updateCloudKey(ctx context.Context, item *model.OSSApplicationCredential, key *model.OSSCredentialKey, remove bool) error {
 	provider, err := s.provider(item.ConnectionID)
 	if err != nil {
 		return err
@@ -405,6 +421,9 @@ func (s *OSSCredentialService) disable(ctx context.Context, item *model.OSSAppli
 	}
 	if account != item.AccountID {
 		return errors.New("云连接的阿里云账号已变化")
+	}
+	if item.RAMUserID == "" {
+		return errors.New("无法核对已登记的 RAM 用户身份")
 	}
 	id, err := provider.EnsureCredentialUser(ctx, item.RAMName, "Managed by Cylism Manager: "+item.RAMName, item.RAMUserID)
 	if err != nil {
@@ -421,6 +440,16 @@ func (s *OSSCredentialService) disable(ctx context.Context, item *model.OSSAppli
 		if current.ID != key.ID {
 			continue
 		}
+		if remove {
+			if current.Status != "inactive" {
+				key.Status = current.Status
+				return errors.New("只能删除已停用的密钥，请先完成切换和停用")
+			}
+			if err := provider.DeleteCredentialKey(ctx, item.RAMName, key.ID); err != nil {
+				return err
+			}
+			break
+		}
 		if current.Status != "inactive" {
 			if err := provider.DisableCredentialKey(ctx, item.RAMName, key.ID); err != nil {
 				return err
@@ -431,6 +460,19 @@ func (s *OSSCredentialService) disable(ctx context.Context, item *model.OSSAppli
 	}
 	key.Status = "deleted"
 	return nil
+}
+
+func (s *OSSCredentialService) SetRotationReminder(connection uint, bucket string, id uint, days int, actor audit.Actor, requestID string) error {
+	if days < 0 || days > 3650 {
+		return errors.New("轮换提醒周期须为 0–3650 天，0 表示关闭")
+	}
+	o, err := s.lease(connection, bucket, id, actor, requestID, "rotation_reminder")
+	if err != nil {
+		return err
+	}
+	defer o.finish()
+	o.item.RotationDays = days
+	return o.record(model.AuditOutcomeSucceeded, fmt.Sprintf("设置应用访问密钥轮换提醒周期为 %d 天", days), "")
 }
 
 func credentialAudit(item *model.OSSApplicationCredential, actor audit.Actor, requestID, action, outcome, summary, key string) *model.AuditLog {

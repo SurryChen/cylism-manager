@@ -51,7 +51,7 @@ func (s *Store) LeaseOSSCredential(connectionID uint, bucket string, id uint, le
 
 func (s *Store) SaveOSSCredential(item *model.OSSApplicationCredential, lease string, audit *model.AuditLog) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(item).Where("lease = ?", lease).Select("ram_user_id", "steps", "keys", "pending_issue", "unresolved_key_id", "last_error", "updated_at").Updates(item)
+		result := tx.Model(item).Where("lease = ?", lease).Select("ram_user_id", "steps", "keys", "pending_issue", "unresolved_key_id", "last_error", "rotation_days", "updated_at").Updates(item)
 		if result.Error != nil {
 			return result.Error
 		}

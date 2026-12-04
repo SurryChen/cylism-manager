@@ -38,3 +38,5 @@ export function previewOSSApplicationCredential(connection, bucket, region, body
 export function createOSSApplicationCredential(connection, bucket, region, body) { return post(regionalPath(credentialPath(connection, bucket), region), body) }
 export function issueOSSApplicationKey(connection, bucket, credential) { return post(path(credentialPath(connection, bucket), id(credential), 'issue'), {}) }
 export function disableOSSApplicationKey(connection, bucket, credential, key) { return post(path(credentialPath(connection, bucket), id(credential), 'keys', id(key), 'disable'), { confirm: true }) }
+export function deleteOSSApplicationKey(connection, bucket, credential, key) { return api.delete(path(credentialPath(connection, bucket), id(credential), 'keys', id(key)), { confirm: true }) }
+export function setOSSRotationReminder(connection, bucket, credential, days) { return api.patch(path(credentialPath(connection, bucket), id(credential), 'rotation-reminder'), { rotation_days: days }) }

@@ -120,6 +120,8 @@ func registerDeliveryRoutes(r *gin.Engine, apiGroup *gin.RouterGroup, h delivery
 	credentials.POST("", h.cloud.CreateOSSCredential)
 	credentials.POST("/:credentialID/issue", h.cloud.IssueOSSCredential)
 	credentials.POST("/:credentialID/keys/:keyID/disable", h.cloud.DisableOSSCredential)
+	credentials.DELETE("/:credentialID/keys/:keyID", h.cloud.DeleteOSSCredentialKey)
+	credentials.PATCH("/:credentialID/rotation-reminder", h.cloud.SetOSSCredentialRotationReminder)
 	connections.PUT("/:id/object-storage/containers/:container/public-access", h.cloud.SetBucketPublicAccess)
 	connections.PUT("/:id/object-storage/containers/:container/cors", h.cloud.SetContainerCORS)
 	connections.DELETE("/:id/object-storage/containers/:container", h.cloud.DeleteContainer)

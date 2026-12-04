@@ -21,6 +21,8 @@ const cloud = vi.hoisted(() => ({
   createOSSApplicationCredential: vi.fn(),
   issueOSSApplicationKey: vi.fn(),
   disableOSSApplicationKey: vi.fn(),
+  deleteOSSApplicationKey: vi.fn(),
+  setOSSRotationReminder: vi.fn(),
 }))
 
 vi.mock('../../api/cloud-resources.js', () => cloud)
@@ -70,6 +72,40 @@ describe('ObjectStorage', () => {
     await click('完成')
     await flushPromises()
     expect(wrapper.findAll('input[readonly]')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('requires confirmation to remove a disabled key and shows due rotation reminders', async () => {
+    const item = {
+      id: 1, application: 'Cylism AI', prefix: 'cylism-ai/', rotation_days: 0, steps: { attached: true },
+      keys: [
+        { id: 'key-old', status: 'inactive' },
+        { id: 'key-current', status: 'active', created_at: '2024-01-01T00:00:00Z' },
+      ],
+    }
+    cloud.getOSSApplicationCredentials.mockResolvedValue([item])
+    cloud.deleteOSSApplicationKey.mockImplementation(async () => { item.keys[0].status = 'deleted' })
+    cloud.setOSSRotationReminder.mockImplementation(async (_connection, _bucket, _id, days) => { item.rotation_days = days })
+    const wrapper = mount(ObjectStorage)
+    const click = label => wrapper.findAll('[role="dialog"] button').find(button => button.text() === label).trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="container-credentials-assets"]').trigger('click')
+    await flushPromises()
+    await click('删除')
+    expect(wrapper.text()).toContain('AccessKey ID key-old')
+    expect(cloud.deleteOSSApplicationKey).not.toHaveBeenCalled()
+    await click('确认删除')
+    await flushPromises()
+    expect(cloud.deleteOSSApplicationKey).toHaveBeenCalledExactlyOnceWith(8, 'assets', 1, 'key-old')
+    expect(wrapper.text()).toContain('已删除')
+    expect(wrapper.text()).not.toContain('已到轮换时间')
+
+    await click('轮换提醒')
+    await wrapper.get('#oss-rotation-reminder-form input').setValue('90')
+    await wrapper.get('#oss-rotation-reminder-form').trigger('submit')
+    await flushPromises()
+    expect(cloud.setOSSRotationReminder).toHaveBeenCalledExactlyOnceWith(8, 'assets', 1, 90)
+    expect(wrapper.text()).toContain('已到轮换时间')
     wrapper.unmount()
   })
 

@@ -13,6 +13,7 @@ DELETE /api/chart-repositories/:id
 DELETE /api/cloud/connections/:id
 DELETE /api/cloud/connections/:id/dns/records/:recordID
 DELETE /api/cloud/connections/:id/object-storage/containers/:container
+DELETE /api/cloud/connections/:id/object-storage/containers/:container/application-credentials/:credentialID/keys/:keyID
 DELETE /api/cloud/connections/:id/object-storage/containers/:container/object
 DELETE /api/cloud/databases/:id
 DELETE /api/cloud/databases/:id/bindings/:bindingID
@@ -357,6 +358,7 @@ GET /api/workspace/releases
 GET /health
 GET /internal/runtime-tools/v1/cylism-cli/linux-amd64
 GET /internal/runtime-tools/v1/cylism-cli/linux-amd64/manifest
+PATCH /api/cloud/connections/:id/object-storage/containers/:container/application-credentials/:credentialID/rotation-reminder
 PATCH /api/clusters/:id/k8s/deployments/:namespace/:name/image
 PATCH /api/clusters/:id/k8s/deployments/:namespace/:name/scale
 PATCH /api/clusters/:id/k8s/statefulsets/:namespace/:name/scale

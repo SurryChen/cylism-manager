@@ -25,22 +25,35 @@
                 <div v-for="key in item.keys || []" :key="key.id" class="credential-key">
                   <code>{{ key.id }}</code>
                   <span class="badge" :class="key.status === 'active' ? 'badge-online' : 'badge-offline'">{{ keyLabels[key.status] || key.status }}</span>
-                  <button v-if="key.status === 'active'" class="btn btn-sm" type="button" :disabled="busy" @click="confirm = { item, key }">停用</button>
+                  <button v-if="key.status === 'active'" class="btn btn-sm" type="button" :disabled="busy" @click="confirm = { item, key, action: 'disable' }">停用</button>
+                  <button v-if="key.status === 'inactive'" class="btn btn-sm btn-danger" type="button" :disabled="busy" @click="confirm = { item, key, action: 'delete' }">删除</button>
+                  <span v-if="rotationDeadline(item, key)" class="cell-secondary credential-deadline">
+                    <span v-if="rotationDeadline(item, key) <= now" class="badge badge-warn">已到轮换时间</span>
+                    <span v-else>轮换提醒 {{ formatDeadline(rotationDeadline(item, key)) }}</span>
+                  </span>
                 </div>
                 <span v-if="!item.keys?.length" class="cell-secondary">—</span>
               </td>
               <TableActionCell>
-                <button class="btn btn-sm" type="button" :disabled="busy" @click="confirm = { item }">{{ issueLabel(item) }}</button>
+                <button class="btn btn-sm" type="button" :disabled="busy" @click="confirm = { item, action: 'issue' }">{{ issueLabel(item) }}</button>
+                <button class="btn btn-sm" type="button" :disabled="busy" @click="editReminder(item)">轮换提醒</button>
               </TableActionCell>
             </tr>
           </tbody>
         </DataTable>
       </div>
-      <p v-if="items.length" class="cell-secondary credential-note">轮换时先在应用中验证新密钥，再停用旧密钥。停用的密钥仍占用 RAM 名额，可在阿里云控制台删除。</p>
+      <p v-if="items.length" class="cell-secondary credential-note">轮换时先在应用中验证新密钥，再停用旧密钥。确认应用运行正常后，可删除已停用的密钥，释放 RAM 名额。</p>
     </div>
     <form v-else-if="mode === 'form'" id="oss-credential-form" class="credential-layout" @submit.prevent="preview">
       <label class="form-group"><span class="form-label">应用名称</span><input v-model.trim="application" class="form-input" required maxlength="128" placeholder="例如 Cylism AI" :disabled="busy"></label>
       <label class="form-group"><span class="form-label">对象前缀</span><input v-model.trim="prefix" class="form-input" required maxlength="512" placeholder="例如 cylism-ai/" :disabled="busy"></label>
+    </form>
+    <form v-else-if="mode === 'reminder'" id="oss-rotation-reminder-form" class="credential-layout" @submit.prevent="saveReminder">
+      <label class="form-group">
+        <span class="form-label">{{ reminderItem.application }}的轮换提醒周期（天）</span>
+        <input v-model.number="reminderDays" class="form-input" type="number" min="0" max="3650" step="1" :disabled="busy" required>
+      </label>
+      <p class="cell-secondary credential-note">从每把启用密钥的签发时间起算，到期后在凭据列表显示提醒。填写 0 关闭提醒。</p>
     </form>
     <div v-else-if="mode === 'preview'" class="credential-layout">
       <dl class="credential-details">
@@ -66,25 +79,25 @@
       <button v-if="mode !== 'issued'" class="btn" type="button" :disabled="busy" @click="goBack">{{ mode === 'list' ? '关闭' : '返回' }}</button>
       <button v-if="mode === 'form'" class="btn btn-primary" type="submit" form="oss-credential-form" :disabled="busy">预览权限</button>
       <button v-if="mode === 'preview'" class="btn btn-primary" type="button" :disabled="busy" @click="create">{{ busy ? '签发中…' : '确认签发' }}</button>
+      <button v-if="mode === 'reminder'" class="btn btn-primary" type="submit" form="oss-rotation-reminder-form" :disabled="busy">保存提醒</button>
       <button v-if="mode === 'issued'" class="btn btn-primary" type="button" @click="clearIssued">完成</button>
     </template>
   </BaseModal>
-  <ConfirmDialog :open="Boolean(confirm)" :title="confirm?.key ? '停用密钥' : '签发访问密钥'"
-    :message="confirm?.key ? '请先确认应用已停止使用此密钥。停用后，使用它的请求将失败。' : '签发完成后请保存新密钥。轮换时，应用验证新密钥后再停用旧密钥。'"
-    :confirm-text="confirm?.key ? '确认停用' : '确认签发'" :confirm-tone="confirm?.key ? 'danger' : 'primary'" :busy="busy"
+  <ConfirmDialog :open="Boolean(confirm)" :title="confirmCopy.title" :message="confirmCopy.message"
+    :confirm-text="confirmCopy.button" :confirm-tone="confirm?.key ? 'danger' : 'primary'" :busy="busy"
     @cancel="confirm = null" @confirm="applyKeyAction" />
   <ErrorNoticeModal :open="Boolean(error)" :message="error" teleport @close="error = ''" />
 </template>
 
 <script setup>
-import { onMounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import BaseModal from '../../components/BaseModal.vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import DataTable from '../../components/DataTable.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import TableActionCell from '../../components/TableActionCell.vue'
-import { createOSSApplicationCredential, disableOSSApplicationKey, getOSSApplicationCredentials, issueOSSApplicationKey, previewOSSApplicationCredential } from '../../api/cloud-resources.js'
+import { createOSSApplicationCredential, deleteOSSApplicationKey, disableOSSApplicationKey, getOSSApplicationCredentials, issueOSSApplicationKey, previewOSSApplicationCredential, setOSSRotationReminder } from '../../api/cloud-resources.js'
 
 const props = defineProps({ bucket: { type: Object, required: true } })
 const emit = defineEmits(['close'])
@@ -99,6 +112,50 @@ const scope = ref(null)
 const issued = shallowRef(null)
 const confirm = ref(null)
 const error = ref('')
+const reminderItem = ref(null)
+const reminderDays = ref(0)
+const now = ref(Date.now())
+const dayMs = 86400000
+const deadlineFormatter = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
+const actionCopy = {
+  issue: { title: '签发访问密钥', button: '确认签发', message: '轮换时，应用验证新密钥后再停用旧密钥。' },
+  disable: { title: '停用密钥', button: '确认停用', message: '请先确认应用已停止使用此密钥。停用后，使用它的请求将失败。' },
+  delete: { title: '删除已停用密钥', button: '确认删除', message: '删除后密钥无法恢复，并会释放一个 RAM 密钥名额。请确认应用已切换。' },
+}
+const confirmCopy = computed(() => {
+  const copy = actionCopy[confirm.value?.action ?? 'issue']
+  return { ...copy, message: confirm.value?.key ? 'AccessKey ID ' + confirm.value.key.id + '。' + copy.message : copy.message }
+})
+
+function rotationDeadline(item, key) {
+  if (!item.rotation_days || key.status !== 'active') return 0
+  return Date.parse(key.created_at) + item.rotation_days * dayMs
+}
+
+function formatDeadline(deadline) {
+  return deadlineFormatter.format(deadline)
+}
+
+function editReminder(item) {
+  reminderItem.value = item
+  reminderDays.value = item.rotation_days || 0
+  mode.value = 'reminder'
+}
+
+async function saveReminder() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    await setOSSRotationReminder(connection, name, reminderItem.value.id, reminderDays.value)
+    mode.value = 'list'
+    await load()
+  } catch (cause) {
+    error.value = cause.message
+  } finally {
+    busy.value = false
+  }
+}
+
 const keyLabels = { active: '启用', inactive: '停用', deleted: '已删除' }
 
 function stepLabel(item) {
@@ -165,10 +222,12 @@ async function create() {
 async function applyKeyAction() {
   if (busy.value || !confirm.value) return
   busy.value = true
-  const { item, key } = confirm.value
+  const { item, key, action } = confirm.value
   let shouldReload = true
   try {
-    if (key) {
+    if (action === 'delete') {
+      await deleteOSSApplicationKey(connection, name, item.id, key.id)
+    } else if (action === 'disable') {
       await disableOSSApplicationKey(connection, name, item.id, key.id)
     } else {
       showIssued(await issueOSSApplicationKey(connection, name, item.id), item)
@@ -192,17 +251,23 @@ function clearIssued() {
 function goBack() {
   if (busy.value || error.value || confirm.value || mode.value === 'issued') return
   if (mode.value === 'preview') mode.value = 'form'
-  else if (mode.value === 'form') mode.value = 'list'
+  else if (mode.value === 'form' || mode.value === 'reminder') mode.value = 'list'
   else emit('close')
 }
 
-onMounted(load)
+let reminderTimer
+onMounted(() => {
+  load()
+  reminderTimer = setInterval(() => { now.value = Date.now() }, 60000)
+})
+onUnmounted(() => clearInterval(reminderTimer))
 </script>
 
 <style scoped>
 .credential-layout { display: grid; gap: var(--space-16); }
 .credential-toolbar, .credential-key { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8); }
 .credential-toolbar { justify-content: space-between; }
+.credential-deadline { flex-basis: 100%; }
 .credential-key + .credential-key { margin-top: var(--space-8); }
 .credential-wrap, .credential-note { overflow-wrap: anywhere; white-space: normal; }
 .credential-note { margin: 0; font-size: 12px; }

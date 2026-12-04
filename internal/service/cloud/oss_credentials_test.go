@@ -70,6 +70,16 @@ func (p *credentialProviderStub) DisableCredentialKey(_ context.Context, _, key 
 	return errors.New("key not found")
 }
 
+func (p *credentialProviderStub) DeleteCredentialKey(_ context.Context, _, id string) error {
+	for i, key := range p.keys {
+		if key.ID == id {
+			p.keys = append(p.keys[:i], p.keys[i+1:]...)
+			return nil
+		}
+	}
+	return errors.New("key not found")
+}
+
 const credentialTestBucket = "private-assets"
 
 func setupOSSCredentialTest(t *testing.T) (*OSSCredentialService, *store.Store, *credentialProviderStub, uint, OSSCredentialInput) {
@@ -136,13 +146,36 @@ func TestOSSCredentialScopeAndRotation(t *testing.T) {
 	if _, err := service.Issue(ctx, conn, credentialTestBucket, item.ID, actor, "full"); err == nil || !strings.Contains(err.Error(), "名额") {
 		t.Fatalf("expected quota error: %v", err)
 	}
-	ram.keys = ram.keys[1:] // Administrator deletes the disabled key from RAM.
+	if err := service.DeleteKey(ctx, conn, credentialTestBucket, item.ID, second.ID, actor, "reject-active"); err == nil || len(ram.keys) != 2 {
+		t.Fatalf("active key deletion must fail: %v", err)
+	}
+	if err := service.DeleteKey(ctx, conn, credentialTestBucket, item.ID, "unknown-key", actor, "reject-unknown"); err == nil || len(ram.keys) != 2 {
+		t.Fatalf("unregistered key deletion must fail: %v", err)
+	}
+	if err := service.DeleteKey(ctx, conn, credentialTestBucket, item.ID, first.ID, actor, "delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DeleteKey(ctx, conn, credentialTestBucket, item.ID, first.ID, actor, "retry-delete"); err != nil || len(ram.keys) != 1 || ram.keys[0].ID != second.ID {
+		t.Fatalf("deletion retry changed another key: %v", err)
+	}
 	if _, err := service.Issue(ctx, conn, credentialTestBucket, item.ID, actor, "rotate-again"); err != nil {
 		t.Fatal(err)
 	}
 	item = credentialRecord(t, service, conn)
 	if item.PendingIssue != nil || item.UnresolvedKeyID != "" || item.Keys[0].Status != "deleted" || item.Keys[1].Status != "active" || item.Keys[2].Status != "active" {
 		t.Fatalf("incorrect reconciled state: %+v", item)
+	}
+	if err := service.SetRotationReminder(conn, item.Bucket, item.ID, 90, actor, "set-reminder"); err != nil {
+		t.Fatal(err)
+	}
+	if got := credentialRecord(t, service, conn).RotationDays; got != 90 {
+		t.Fatalf("rotation days = %d, want 90", got)
+	}
+	if err := service.SetRotationReminder(conn, item.Bucket, item.ID, 0, actor, "clear-reminder"); err != nil {
+		t.Fatal(err)
+	}
+	if got := credentialRecord(t, service, conn).RotationDays; got != 0 {
+		t.Fatalf("rotation reminders did not turn off: %d", got)
 	}
 	var events []model.AuditLog
 	if err := repo.DB().Where("resource_type = ?", "oss_application_credential").Find(&events).Error; err != nil || len(events) == 0 {

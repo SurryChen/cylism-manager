@@ -117,6 +117,14 @@ func (h *Handler) IssueOSSCredential(c *gin.Context) {
 }
 
 func (h *Handler) DisableOSSCredential(c *gin.Context) {
+	h.changeOSSCredentialKey(c, false)
+}
+
+func (h *Handler) DeleteOSSCredentialKey(c *gin.Context) {
+	h.changeOSSCredentialKey(c, true)
+}
+
+func (h *Handler) changeOSSCredentialKey(c *gin.Context, remove bool) {
 	connection, id, ok := h.credentialIDs(c)
 	if !ok {
 		return
@@ -128,11 +136,37 @@ func (h *Handler) DisableOSSCredential(c *gin.Context) {
 		return
 	}
 	if !input.Confirm {
-		shared.BadRequest(c, "请确认停用此密钥")
+		shared.BadRequest(c, "请确认密钥操作")
 		return
 	}
-	err := h.ossCredentials.Disable(c.Request.Context(), connection, c.Param("container"), id, c.Param("keyID"), shared.ActorFromContext(c), shared.RequestID(c))
+	change := h.ossCredentials.Disable
+	if remove {
+		change = h.ossCredentials.DeleteKey
+	}
+	err := change(c.Request.Context(), connection, c.Param("container"), id, c.Param("keyID"), shared.ActorFromContext(c), shared.RequestID(c))
 	if err != nil {
+		ossCredentialError(c, err)
+		return
+	}
+	shared.Success(c, gin.H{"updated": true})
+}
+
+func (h *Handler) SetOSSCredentialRotationReminder(c *gin.Context) {
+	connection, id, ok := h.credentialIDs(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		Days *int `json:"rotation_days"`
+	}
+	if !readCredentialInput(c, &input) {
+		return
+	}
+	if input.Days == nil {
+		shared.BadRequest(c, "请填写轮换提醒周期")
+		return
+	}
+	if err := h.ossCredentials.SetRotationReminder(connection, c.Param("container"), id, *input.Days, shared.ActorFromContext(c), shared.RequestID(c)); err != nil {
 		ossCredentialError(c, err)
 		return
 	}

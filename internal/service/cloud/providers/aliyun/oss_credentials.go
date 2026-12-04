@@ -27,6 +27,7 @@ type credentialRAMClient interface {
 	ListAccessKeys(*ram.ListAccessKeysRequest) (*ram.ListAccessKeysResponse, error)
 	CreateAccessKey(*ram.CreateAccessKeyRequest) (*ram.CreateAccessKeyResponse, error)
 	UpdateAccessKey(*ram.UpdateAccessKeyRequest) (*ram.UpdateAccessKeyResponse, error)
+	DeleteAccessKey(*ram.DeleteAccessKeyRequest) (*ram.DeleteAccessKeyResponse, error)
 }
 
 // The SDK returns raw provider messages and may include request data. Only emit known operations and identifier-shaped diagnostics.
@@ -242,5 +243,13 @@ func (p *aliyunProvider) DisableCredentialKey(ctx context.Context, name, id stri
 	req := ram.CreateUpdateAccessKeyRequest()
 	req.UserName, req.UserAccessKeyId, req.Status = name, id, "Inactive"
 	_, err := credentialRAMCall(ctx, req, "ram:UpdateAccessKey", func() (*ram.UpdateAccessKeyResponse, error) { return c.UpdateAccessKey(req) })
+	return err
+}
+
+func (p *aliyunProvider) DeleteCredentialKey(ctx context.Context, name, id string) error {
+	c := p.ram.(credentialRAMClient)
+	req := ram.CreateDeleteAccessKeyRequest()
+	req.UserName, req.UserAccessKeyId = name, id
+	_, err := credentialRAMCall(ctx, req, "ram:DeleteAccessKey", func() (*ram.DeleteAccessKeyResponse, error) { return c.DeleteAccessKey(req) })
 	return err
 }

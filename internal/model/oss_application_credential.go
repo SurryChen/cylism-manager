@@ -20,6 +20,7 @@ type OSSApplicationCredential struct {
 	Steps           OSSCredentialSteps `gorm:"serializer:json;type:text" json:"steps"`
 	Keys            []OSSCredentialKey `gorm:"serializer:json;type:text" json:"keys"`
 	Versioned       bool               `json:"versioned"`
+	RotationDays    int                `gorm:"not null;default:0" json:"rotation_days"`
 	LastError       string             `json:"last_error,omitempty"`
 	PendingIssue    *time.Time         `json:"pending_issue,omitempty"`
 	UnresolvedKeyID string             `json:"unresolved_key_id,omitempty"`
