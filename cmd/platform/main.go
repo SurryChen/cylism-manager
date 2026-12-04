@@ -109,7 +109,8 @@ func main() {
 	accessTTL := time.Duration(viper.GetInt("auth.access_token_ttl")) * time.Second
 	refreshTTL := time.Duration(viper.GetInt("auth.refresh_token_ttl")) * time.Second
 	container, err := bootstrap.NewContainer(bootstrap.Config{
-		DBPath: dbPath, EncryptionKey: encKey, JWTSecret: jwtSecret,
+		AdminUsername: viper.GetString("auth.admin_user"),
+		DBPath:        dbPath, EncryptionKey: encKey, JWTSecret: jwtSecret,
 		AccessTokenTTL: accessTTL, RefreshTokenTTL: refreshTTL,
 		PlatformURL: viper.GetString("server.public_url"),
 	})

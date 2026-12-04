@@ -19,9 +19,11 @@ import (
 )
 
 type Handler struct {
-	staticAssets *cloudservice.StaticAssetService
-	service      *cloudservice.Service
-	audit        auditservice.Repository
+	ossCredentials  *cloudservice.OSSCredentialService
+	credentialAdmin string
+	staticAssets    *cloudservice.StaticAssetService
+	service         *cloudservice.Service
+	audit           auditservice.Repository
 }
 
 func NewHandler(service *cloudservice.Service, audit auditservice.Repository) *Handler {

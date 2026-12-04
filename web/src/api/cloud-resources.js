@@ -31,3 +31,10 @@ export function downloadCloudObjectURL(connectionID, bucket, key, region) { cons
 export function deleteCloudObject(connectionID, bucket, body, region, options) { return api.delete(regionalPath(path(base, id(connectionID), 'object-storage/containers', id(bucket), 'object'), region), body, options) }
 
 export function getCloudConnectionPage(query, options) { return api.get(base + '?' + new URLSearchParams(query), options) }
+
+const credentialPath = (connection, bucket) => path(base, id(connection), 'object-storage/containers', id(bucket), 'application-credentials')
+export function getOSSApplicationCredentials(connection, bucket) { return api.get(credentialPath(connection, bucket)) }
+export function previewOSSApplicationCredential(connection, bucket, region, body) { return post(regionalPath(path(credentialPath(connection, bucket), 'preview'), region), body) }
+export function createOSSApplicationCredential(connection, bucket, region, body) { return post(regionalPath(credentialPath(connection, bucket), region), body) }
+export function issueOSSApplicationKey(connection, bucket, credential) { return post(path(credentialPath(connection, bucket), id(credential), 'issue'), {}) }
+export function disableOSSApplicationKey(connection, bucket, credential, key) { return post(path(credentialPath(connection, bucket), id(credential), 'keys', id(key), 'disable'), { confirm: true }) }

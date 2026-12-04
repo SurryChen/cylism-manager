@@ -16,6 +16,11 @@ const cloud = vi.hoisted(() => ({
   setCloudBucketPublicAccess: vi.fn(),
   uploadCloudObject: vi.fn(),
   downloadCloudObjectURL: vi.fn(),
+  getOSSApplicationCredentials: vi.fn(),
+  previewOSSApplicationCredential: vi.fn(),
+  createOSSApplicationCredential: vi.fn(),
+  issueOSSApplicationKey: vi.fn(),
+  disableOSSApplicationKey: vi.fn(),
 }))
 
 vi.mock('../../api/cloud-resources.js', () => cloud)
@@ -34,6 +39,40 @@ beforeEach(() => {
 })
 
 describe('ObjectStorage', () => {
+  it('previews an OSS grant before issuing a secret and clears it after delivery', async () => {
+    cloud.getOSSApplicationCredentials.mockResolvedValue([])
+    cloud.previewOSSApplicationCredential.mockResolvedValue({
+      application: 'Cylism AI', bucket: 'assets', region: 'cn-hangzhou', prefix: 'cylism-ai/',
+      account_id: '12345', versioned: true, actions: ['oss:PutObject', 'oss:DeleteObjectVersion'],
+      resource: 'acs:oss:*:12345:assets/cylism-ai/*',
+    })
+    cloud.createOSSApplicationCredential.mockResolvedValue({ access_key_id: 'key-1', access_key_secret: 'test-secret' })
+    const wrapper = mount(ObjectStorage)
+    const click = label => wrapper.findAll('button').find(button => button.text() === label).trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="container-credentials-assets"]').trigger('click')
+    await flushPromises()
+    await click('新增凭据')
+    await wrapper.get('input[placeholder="例如 Cylism AI"]').setValue('Cylism AI')
+    await wrapper.get('input[placeholder="例如 cylism-ai/"]').setValue('cylism-ai')
+    await wrapper.get('#oss-credential-form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('assets/cylism-ai/*')
+    expect(wrapper.text()).toContain('oss:DeleteObjectVersion')
+    expect(cloud.createOSSApplicationCredential).not.toHaveBeenCalled()
+
+    await click('确认签发')
+    await flushPromises()
+    expect(cloud.createOSSApplicationCredential).toHaveBeenCalledExactlyOnceWith(8, 'assets', 'cn-hangzhou', {
+      application: 'Cylism AI', prefix: 'cylism-ai/', account_id: '12345', versioned: true,
+    })
+    expect(wrapper.findAll('input[readonly]').map(field => field.element.value)).toEqual(['key-1', 'test-secret'])
+    await click('完成')
+    await flushPromises()
+    expect(wrapper.findAll('input[readonly]')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
   it('reads and updates public access on the selected bucket and region', async () => {
     cloud.getCloudBucketPublicAccess.mockResolvedValue({ block_public_access: true })
     cloud.setCloudBucketPublicAccess.mockResolvedValue({ block_public_access: false })

@@ -28,6 +28,7 @@ import (
 // Config contains process-level dependencies and authentication settings.
 // Database and Kubernetes clients are created by NewContainer.
 type Config struct {
+	AdminUsername   string
 	DBPath          string
 	EncryptionKey   []byte
 	JWTSecret       []byte
@@ -38,6 +39,7 @@ type Config struct {
 
 // Container is the application dependency container.
 type Container struct {
+	adminUsername      string
 	Store              *store.Store
 	aiTools            *aitools.Service
 	wechat             *wechat.Service
@@ -100,13 +102,14 @@ func NewContainer(cfg Config) (*Container, error) {
 	}
 	repos := BuildRepositories(db)
 	container := &Container{
-		Store:        db,
-		aiTools:      aitools.New(db, cfg.EncryptionKey),
-		Repositories: repos,
-		K8s:          client,
-		InCluster:    inClusterErr == nil,
-		Adapters:     BuildKubernetesAdapters(client),
-		encKey:       append([]byte(nil), cfg.EncryptionKey...),
+		adminUsername: cfg.AdminUsername,
+		Store:         db,
+		aiTools:       aitools.New(db, cfg.EncryptionKey),
+		Repositories:  repos,
+		K8s:           client,
+		InCluster:     inClusterErr == nil,
+		Adapters:      BuildKubernetesAdapters(client),
+		encKey:        append([]byte(nil), cfg.EncryptionKey...),
 		Auth: &authapi.AuthConfig{
 			JWTSecret:       append([]byte(nil), cfg.JWTSecret...),
 			AccessTokenTTL:  cfg.AccessTokenTTL,

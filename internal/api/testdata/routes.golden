@@ -127,6 +127,7 @@ GET /api/cloud/connections
 GET /api/cloud/connections/:id/dns/records
 GET /api/cloud/connections/:id/dns/zones
 GET /api/cloud/connections/:id/object-storage/containers
+GET /api/cloud/connections/:id/object-storage/containers/:container/application-credentials
 GET /api/cloud/connections/:id/object-storage/containers/:container/cors
 GET /api/cloud/connections/:id/object-storage/containers/:container/object
 GET /api/cloud/connections/:id/object-storage/containers/:container/objects
@@ -409,6 +410,10 @@ POST /api/chart-repositories/:id/verify
 POST /api/cloud/connections
 POST /api/cloud/connections/:id/dns/records
 POST /api/cloud/connections/:id/object-storage/containers
+POST /api/cloud/connections/:id/object-storage/containers/:container/application-credentials
+POST /api/cloud/connections/:id/object-storage/containers/:container/application-credentials/:credentialID/issue
+POST /api/cloud/connections/:id/object-storage/containers/:container/application-credentials/:credentialID/keys/:keyID/disable
+POST /api/cloud/connections/:id/object-storage/containers/:container/application-credentials/preview
 POST /api/cloud/connections/:id/object-storage/containers/:container/objects
 POST /api/cloud/databases
 POST /api/cloud/databases/:id/bindings

@@ -34,7 +34,15 @@
                 <td class="cell-primary"><button class="link-button" :data-testid="'open-container-' + item.name" type="button" @click="openObjects(item)">{{ item.name }}</button></td>
                 <td class="cell-secondary">{{ item.region || '-' }}</td>
                 <td><span class="badge badge-offline">{{ item.storage_class || '-' }}</span></td>
-                <TableActionCell><div class="btn-group"><button class="btn btn-sm" type="button" @click="openContainer(item)"><Pencil :size="14" />编辑</button><button class="btn btn-sm" :data-testid="'container-cors-' + item.name" type="button" @click="openCORS(item)"><Globe2 :size="14" />跨域</button><button v-if="selectedCloudIsAliyun" class="btn btn-sm" :data-testid="'container-public-access-' + item.name" type="button" @click="openPublicAccess(item)"><Shield :size="14" />公共访问</button><button class="btn btn-sm btn-danger" type="button" @click="requestDeleteContainer(item)"><Trash2 :size="14" />删除</button></div></TableActionCell>
+                <TableActionCell>
+                  <div class="btn-group">
+                    <button class="btn btn-sm" type="button" @click="openContainer(item)"><Pencil :size="14" />编辑</button>
+                    <button class="btn btn-sm" :data-testid="'container-cors-' + item.name" type="button" @click="openCORS(item)"><Globe2 :size="14" />跨域</button>
+                    <button v-if="selectedCloudIsAliyun" class="btn btn-sm" :data-testid="'container-public-access-' + item.name" type="button" @click="openPublicAccess(item)"><Shield :size="14" />公共访问</button>
+                    <button v-if="selectedCloudIsAliyun" class="btn btn-sm" :data-testid="'container-credentials-' + item.name" type="button" @click="credentialBucket = { ...item, connection: connectionID }">应用访问凭据</button>
+                    <button class="btn btn-sm btn-danger" type="button" @click="requestDeleteContainer(item)"><Trash2 :size="14" />删除</button>
+                  </div>
+                </TableActionCell>
               </tr>
             </tbody>
           </DataTable>
@@ -121,6 +129,7 @@
       </div>
     </BaseModal>
 
+    <OSSApplicationCredentials v-if="credentialBucket" :bucket="credentialBucket" @close="credentialBucket = null" />
     <ConfirmDialog :open="Boolean(confirmTarget)" :title="confirmTarget?.type === 'container' ? '删除存储容器' : '删除对象'" :message="confirmMessage" confirm-text="删除" :busy="deleting" busy-text="删除中..." @cancel="confirmTarget = null" @close="confirmTarget = null" @confirm="confirmDelete" />
     <ErrorNoticeModal :open="Boolean(actionError)" :message="actionError" teleport @close="actionError = ''" />
   </section>
@@ -141,6 +150,7 @@ import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import FeedbackBanner from '../../components/FeedbackBanner.vue'
+import OSSApplicationCredentials from './OSSApplicationCredentials.vue'
 import SectionTabsHeader from '../../components/SectionTabsHeader.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 import SurfaceCard from '../../components/SurfaceCard.vue'
@@ -162,6 +172,7 @@ let corsRequest = 0; let nextCORSRuleKey = 0
 const newContainer = () => ({ name: '', region: '', acl: 'private', versioning: '' }); const containerForm = reactive(newContainer())
 const connectionOptions = computed(() => connections.value.map(item => ({ value: item.id, label: item.name === providerNames[item.provider] ? providerNames[item.provider] : `${item.name} · ${providerNames[item.provider] || item.provider}` })))
 const selectedCloudIsAliyun = computed(() => connections.value.some(item => item.id === connectionID.value && item.provider === 'aliyun'))
+const credentialBucket = ref(null)
 const publicAccess = ref(null)
 const blockPublicAccess = ref(true)
 const publicAccessLoading = ref(false)
