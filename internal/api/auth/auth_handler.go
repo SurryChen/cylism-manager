@@ -108,21 +108,27 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 
 	// 验证 refresh token
 	claims, err := authservice.ParseToken(h.jwtSecret, req.RefreshToken)
-	if err != nil {
+	if err != nil || claims.UserID == 0 || claims.Username != "" {
 		h.record(c, "auth.token.refresh", 0, "", model.AuditOutcomeDenied, "刷新令牌被拒绝", nil)
 		apiShared.Unauthorized(c, "refresh token 无效或已过期")
 		return
 	}
 
-	accessToken, err := authservice.GenerateAccessToken(h.jwtSecret, claims.UserID, claims.Username, h.accessTokenTTL)
+	user, err := h.users.GetUserByID(claims.UserID)
 	if err != nil {
-		h.record(c, "auth.token.refresh", claims.UserID, claims.Username, model.AuditOutcomeFailed, "签发访问令牌失败", nil)
+		h.record(c, "auth.token.refresh", claims.UserID, "", model.AuditOutcomeDenied, "无法确认刷新令牌对应的账号", nil)
+		apiShared.Unauthorized(c, "无法确认登录账号，请重新登录")
+		return
+	}
+	accessToken, err := authservice.GenerateAccessToken(h.jwtSecret, user.ID, user.Username, h.accessTokenTTL)
+	if err != nil {
+		h.record(c, "auth.token.refresh", user.ID, user.Username, model.AuditOutcomeFailed, "签发访问令牌失败", nil)
 		apiShared.InternalError(c, "生成 token 失败")
 		return
 	}
-	refreshToken, err := authservice.GenerateRefreshToken(h.jwtSecret, claims.UserID, h.refreshTokenTTL)
+	refreshToken, err := authservice.GenerateRefreshToken(h.jwtSecret, user.ID, h.refreshTokenTTL)
 	if err != nil {
-		h.record(c, "auth.token.refresh", claims.UserID, claims.Username, model.AuditOutcomeFailed, "签发刷新令牌失败", nil)
+		h.record(c, "auth.token.refresh", user.ID, user.Username, model.AuditOutcomeFailed, "签发刷新令牌失败", nil)
 		apiShared.InternalError(c, "生成 token 失败")
 		return
 	}

@@ -17,6 +17,16 @@ func (s *Store) GetUserByID(id uint) (*model.User, error) {
 	err := s.db.First(&user, id).Error
 	return &user, err
 }
+
+// GetPlatformAdministrator resolves the sole bootstrapped account. With multiple
+// users, only the configured administrator can be selected.
+func (s *Store) GetPlatformAdministrator(id uint, configuredUsername string) (*model.User, error) {
+	var user model.User
+	err := s.db.Select("id", "username").Where("id = ?", id).
+		Where("(username = ? OR NOT EXISTS (SELECT 1 FROM users AS other WHERE other.id <> users.id))", configuredUsername).
+		First(&user).Error
+	return &user, err
+}
 func (s *Store) CountUsers() (int64, error) {
 	var count int64
 	err := s.db.Model(&model.User{}).Count(&count).Error

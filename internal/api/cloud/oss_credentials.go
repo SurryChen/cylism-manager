@@ -11,8 +11,12 @@ import (
 	"gorm.io/gorm"
 )
 
-func (h *Handler) WithOSSCredentials(service *cloudservice.OSSCredentialService, admin string) *Handler {
-	h.ossCredentials, h.credentialAdmin = service, admin
+type platformAdministratorReader interface {
+	GetPlatformAdministrator(id uint, configuredUsername string) (*model.User, error)
+}
+
+func (h *Handler) WithOSSCredentials(service *cloudservice.OSSCredentialService, users platformAdministratorReader, admin string) *Handler {
+	h.ossCredentials, h.credentialUsers, h.credentialAdmin = service, users, admin
 	if admin == "" {
 		h.credentialAdmin = "admin"
 	}
@@ -21,18 +25,25 @@ func (h *Handler) WithOSSCredentials(service *cloudservice.OSSCredentialService,
 
 func (h *Handler) credentialConnection(c *gin.Context) (uint, bool) {
 	c.Header("Cache-Control", "no-store")
-	if shared.UserID(c) == 0 {
+	userID := shared.UserID(c)
+	if userID == 0 || shared.Username(c) == "" {
 		shared.Unauthorized(c, "请先登录")
 		return 0, false
 	}
-	if shared.Username(c) != h.credentialAdmin {
-		shared.Error(c, http.StatusForbidden, shared.CodeForbidden, "仅平台管理员可管理应用访问凭据")
-		return 0, false
-	}
-	if h.ossCredentials == nil {
+	if h.ossCredentials == nil || h.credentialUsers == nil {
 		shared.InternalError(c, "应用访问凭据服务不可用")
 		return 0, false
 	}
+	user, err := h.credentialUsers.GetPlatformAdministrator(userID, h.credentialAdmin)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		shared.Error(c, http.StatusForbidden, shared.CodeForbidden, "仅平台管理员可管理应用访问凭据")
+		return 0, false
+	}
+	if err != nil {
+		shared.InternalError(c, "无法核验平台管理员身份")
+		return 0, false
+	}
+	c.Set("username", user.Username)
 	return connectionID(c)
 }
 

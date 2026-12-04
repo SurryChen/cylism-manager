@@ -21,6 +21,7 @@ import (
 type Handler struct {
 	ossCredentials  *cloudservice.OSSCredentialService
 	credentialAdmin string
+	credentialUsers platformAdministratorReader
 	staticAssets    *cloudservice.StaticAssetService
 	service         *cloudservice.Service
 	audit           auditservice.Repository

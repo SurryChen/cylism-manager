@@ -33,7 +33,7 @@ func TestLoginRefreshAndMe(t *testing.T) {
 	r := gin.New()
 	r.POST("/login", h.Login)
 	r.POST("/refresh", h.Refresh)
-	r.GET("/me", func(c *gin.Context) { c.Set("user_id", user.ID); c.Set("username", user.Username); h.Me(c) })
+	r.GET("/me", JWTAuthMiddleware([]byte("secret")), h.Me)
 
 	login := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/login", bytes.NewBufferString(`{"username":"alice","password":"password"}`))
@@ -60,12 +60,17 @@ func TestLoginRefreshAndMe(t *testing.T) {
 	refreshReq := httptest.NewRequest(http.MethodPost, "/refresh", bytes.NewBufferString(`{"refresh_token":"`+payload.Data.RefreshToken+`"}`))
 	refreshReq.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(refresh, refreshReq)
-	if refresh.Code != http.StatusOK || !strings.Contains(refresh.Body.String(), "access_token") {
+	if refresh.Code != http.StatusOK {
 		t.Fatalf("refresh response = %d %s", refresh.Code, refresh.Body.String())
+	}
+	if err := json.Unmarshal(refresh.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
 	}
 
 	me := httptest.NewRecorder()
-	r.ServeHTTP(me, httptest.NewRequest(http.MethodGet, "/me", nil))
+	meReq := httptest.NewRequest(http.MethodGet, "/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+payload.Data.AccessToken)
+	r.ServeHTTP(me, meReq)
 	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"username":"alice"`) {
 		t.Fatalf("me response = %d %s", me.Code, me.Body.String())
 	}
