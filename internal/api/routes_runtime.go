@@ -37,6 +37,8 @@ func registerRuntimeRoutes(apiGroup *gin.RouterGroup, runtime *runtimeapi.Runtim
 
 	systemComponents := apiGroup.Group("/system-components")
 	systemComponents.GET("", components.List)
+	systemComponents.GET("/traefik/cutover", components.TraefikCutoverStatus)
+	systemComponents.PUT("/traefik/cutover", components.EnableTraefikCutover)
 	systemComponents.PUT("/:chart", components.Update)
 	systemComponents.POST("/:chart/revert", components.Revert)
 

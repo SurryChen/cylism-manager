@@ -3,7 +3,10 @@ package system_component
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
+
+	"github.com/cylism/cylism-manager/internal/k8s"
 )
 
 var errUnavailable = errors.New("系统组件服务不可用")
@@ -16,6 +19,35 @@ type ComponentService struct {
 	adapter KubernetesAdapter
 	list    *ComponentListService
 	now     func() time.Time
+}
+
+type traefikCutoverAdapter interface {
+	GetTraefikCutoverStatus(context.Context) (k8s.TraefikCutoverStatus, error)
+	EnableTraefikCutover(context.Context, string) (k8s.TraefikCutoverStatus, error)
+}
+
+func (s *ComponentService) TraefikCutoverStatus(ctx context.Context) (k8s.TraefikCutoverStatus, error) {
+	if s == nil || s.adapter == nil || !s.adapter.Available() {
+		return k8s.TraefikCutoverStatus{}, workflow("unavailable", errUnavailable)
+	}
+	adapter, ok := s.adapter.(traefikCutoverAdapter)
+	if !ok {
+		return k8s.TraefikCutoverStatus{}, workflow("conflict", fmt.Errorf("当前集群不支持网关配置"))
+	}
+	status, err := adapter.GetTraefikCutoverStatus(ctx)
+	return status, workflow("k8s", err)
+}
+
+func (s *ComponentService) EnableTraefikCutover(ctx context.Context, revision string) (k8s.TraefikCutoverStatus, error) {
+	if s == nil || s.adapter == nil || !s.adapter.Available() {
+		return k8s.TraefikCutoverStatus{}, workflow("unavailable", errUnavailable)
+	}
+	adapter, ok := s.adapter.(traefikCutoverAdapter)
+	if !ok {
+		return k8s.TraefikCutoverStatus{}, workflow("conflict", fmt.Errorf("当前集群不支持网关配置"))
+	}
+	status, err := adapter.EnableTraefikCutover(ctx, revision)
+	return status, workflow("conflict", err)
 }
 
 func NewComponentService(configs ConfigRepository, adapter KubernetesAdapter, list *ComponentListService) *ComponentService {

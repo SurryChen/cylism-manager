@@ -478,3 +478,47 @@ func TestSystemComponentHandlerUsesInjectedAdapterForNodeValidation(t *testing.T
 		t.Fatal("system component adapter was not injected")
 	}
 }
+
+func TestTraefikCutoverConfigRequiresExplicitClusterAndConfirmation(t *testing.T) {
+	_, repo := setupSystemComponentRouter(t)
+	adapter := k8s.SystemComponentKubernetesAdapter{Client: k8sClient}
+	handler := (&SystemComponentHandler{configs: repo}).WithAdapter(adapter).WithAdapterFactory(func(_ context.Context, clusterID uint) (SystemComponentAdapter, error) {
+		if clusterID != 7 {
+			t.Fatalf("wrong cluster selected: %d", clusterID)
+		}
+		return adapter, nil
+	})
+	router := gin.New()
+	router.GET("/api/system-components/traefik/cutover", handler.TraefikCutoverStatus)
+	router.PUT("/api/system-components/traefik/cutover", handler.EnableTraefikCutover)
+	path := "/api/system-components/traefik/cutover"
+	if response := serve(router, newJSONRequest(http.MethodGet, path, nil)); response.Code != http.StatusBadRequest {
+		t.Fatalf("accepted missing cluster: %d", response.Code)
+	}
+	deployment, err := k8sClient.Clientset.AppsV1().Deployments("kube-system").Get(t.Context(), "traefik", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment.Status.Replicas, deployment.Status.UpdatedReplicas = 1, 1
+	if _, err := k8sClient.Clientset.AppsV1().Deployments("kube-system").Update(t.Context(), deployment, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := k8sClient.GetTraefikCutoverStatus(t.Context())
+	if err != nil || !state.CanEnable {
+		t.Fatalf("gateway state: %+v %v", state, err)
+	}
+	path += "?cluster_id=7"
+	if response := serve(router, newJSONRequest(http.MethodGet, path, nil)); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"can_enable":true`) {
+		t.Fatalf("status: %d %s", response.Code, response.Body.String())
+	}
+	if response := serve(router, newJSONRequest(http.MethodPut, path, gin.H{"revision": state.Revision})); response.Code != http.StatusBadRequest {
+		t.Fatalf("accepted unconfirmed change: %d", response.Code)
+	}
+	if config, err := k8sClient.GetHelmChartConfig(t.Context(), "kube-system", "traefik"); err != nil || config != nil {
+		t.Fatalf("unconfirmed request changed Helm: %v", err)
+	}
+	response := serve(router, newJSONRequest(http.MethodPut, path, gin.H{"revision": state.Revision, "confirmed": true}))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"configured":true`) || !strings.Contains(response.Body.String(), `"ready":false`) {
+		t.Fatalf("enable: %d %s", response.Code, response.Body.String())
+	}
+}

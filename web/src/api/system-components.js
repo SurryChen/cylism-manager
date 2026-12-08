@@ -9,6 +9,14 @@ function scopedPath(path, clusterID) {
 
 export function getSystemComponents(options, clusterID) { return api.get(scopedPath('/system-components', clusterID), options) }
 
+export function getTraefikCutoverStatus(clusterID, options) {
+  return api.get(scopedPath('/system-components/traefik/cutover', clusterID), options)
+}
+
+export function enableTraefikCutover(clusterID, revision) {
+  return put(scopedPath('/system-components/traefik/cutover', clusterID), { revision, confirmed: true })
+}
+
 function put(path, body, options) { return options ? api.put(path, body, options) : api.put(path, body) }
 function post(path, options) { return options ? api.post(path, undefined, options) : api.post(path) }
 

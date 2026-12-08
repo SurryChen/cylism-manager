@@ -51,6 +51,8 @@
 
 首版支持同项目、同集群、有就绪探针、使用普通 ClusterIP 和受管 HTTP Ingress 的 Deployment。切流要求 Traefik Kubernetes Ingress provider 启用 `allowExternalNameServices`，并可通过集群 DNS 访问目标 Service。预检出现「暂不可切流」时，可先预配并验证目标副本。网关配置生效后点击「刷新状态」，再切换入口。切流以单个应用的 Ingress 更新为单位，不做百分比灰度。集群内直接引用旧 `.svc.cluster.local` 地址的调用需要单独迁移。持久卷、NodePort、宿主机端口、UDP、跨集群和无法并行的服务继续按原维护流程处理。取消预配会移除该任务的目标 Deployment 和 Service，保留可能被其他选中应用共用的 ConfigMap 和 Secret。
 
+在预检弹窗点击「配置切流网关」，或者进入集群「系统组件 → Traefik → 跨环境切流」，可以检查并启用网关能力。该配置作用于当前集群的入口控制器，需要管理员确认，适用于入口和 Service 由受信任管理员管理的集群。Manager 保留当前 HelmChartConfig 其他设置，并检查已有 ExternalName 入口、配置版本和网关运行状态。Helm 滚动更新期间页面显示「等待生效」，只有网关所有副本就绪并确认加载了对应配置后才允许切流。已有应用依赖跨环境入口时，平台会阻止恢复 Traefik 默认配置。
+
 Cylism Manager 自身使用独立的平台更新流程。在项目基本信息中勾选「关联当前管理平台的发布记录」后，可以在版本中选择平台更新记录。关联不触发平台更新、回滚或发行，也不会自动绑定平台数据库。
 
 ## 数据升级与兼容

@@ -352,6 +352,7 @@ GET /api/settings/github/manifest/callback
 GET /api/sites
 GET /api/sites/:id
 GET /api/system-components
+GET /api/system-components/traefik/cutover
 GET /api/system/crds
 GET /api/workspace/overview
 GET /api/workspace/releases
@@ -659,3 +660,4 @@ PUT /api/servers/:id
 PUT /api/settings/cylism-ai-tools
 PUT /api/sites/:id
 PUT /api/system-components/:chart
+PUT /api/system-components/traefik/cutover

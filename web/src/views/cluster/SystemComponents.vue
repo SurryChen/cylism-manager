@@ -46,6 +46,7 @@
               <TableActionCell>
                 <div class="btn-group">
                   <button class="btn btn-sm" :disabled="!canConfigure(item)" @click="edit(item)">配置</button>
+                  <button v-if="isTraefik(item) && clusterId" class="btn btn-sm" @click="gatewayOpen = true">跨环境切流</button>
                   <button class="btn btn-sm btn-danger" :disabled="!item.has_config || !canRestore(item)" @click="revert(item)">恢复默认</button>
                 </div>
               </TableActionCell>
@@ -56,6 +57,7 @@
     </TabbedWorkspaceCard>
 
     <ErrorNoticeModal :open="Boolean(pageError)" :title="pageErrorTitle" :message="pageError" @close="dismissPageError" />
+    <TraefikCutoverSettings v-if="gatewayOpen" :cluster-id="clusterId" @close="gatewayOpen = false" @ready="load" />
 
     <div v-if="modal" class="overlay" @click.self="close">
       <div class="modal">
@@ -128,12 +130,14 @@ import { getClusterNodes, getSystemComponents, revertSystemComponent, updateSyst
 import { useAsyncResource } from '../../composables/useAsyncResource.js'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import TabbedWorkspaceCard from '../../components/TabbedWorkspaceCard.vue'
+import TraefikCutoverSettings from './TraefikCutoverSettings.vue'
 
 const props = defineProps({ clusterId: { type: [String, Number], default: '' } })
 const items = ref([])
 const loaded = ref(false)
 const loading = ref(false)
 const modal = ref(false)
+const gatewayOpen = ref(false)
 const editing = ref(null)
 const saving = ref(false)
 const error = ref('')

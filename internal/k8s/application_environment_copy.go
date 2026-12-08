@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/cylism/cylism-manager/internal/model"
@@ -178,26 +177,7 @@ func (c *Client) CheckApplicationEnvironmentCopyGateway(ctx context.Context) err
 	if err != nil {
 		return fmt.Errorf("无法确认集群的 Traefik 配置: %w", err)
 	}
-	if controller.Status.ReadyReplicas == 0 || controller.Status.ObservedGeneration < controller.Generation {
-		return fmt.Errorf("Traefik 尚未就绪")
-	}
-	for _, container := range controller.Spec.Template.Spec.Containers {
-		if container.Name != "traefik" {
-			continue
-		}
-		if slices.ContainsFunc(container.Args, func(arg string) bool {
-			arg = strings.ToLower(arg)
-			return arg == "--providers.kubernetesingress.allowexternalnameservices=true" || arg == "--providers.kubernetesingress.allowexternalnameservices"
-		}) && !slices.ContainsFunc(container.Args, func(arg string) bool {
-			arg = strings.ToLower(arg)
-			return arg == "--providers.kubernetesingress.allowexternalnameservices=false" || arg == "--providers.kubernetesingress=false" ||
-				strings.HasPrefix(arg, "--providers.kubernetesingress.namespaces=") || strings.HasPrefix(arg, "--providers.kubernetesingress.labelselector=") ||
-				strings.HasPrefix(arg, "--providers.kubernetesingress.ingressclass=") && arg != "--providers.kubernetesingress.ingressclass=traefik"
-		}) {
-			return nil
-		}
-	}
-	return fmt.Errorf("请确认 Traefik 的 Kubernetes Ingress provider 已启用 allowExternalNameServices，且可读取所需路由")
+	return traefikCutoverReady(controller)
 }
 
 func (c *Client) checkEnvironmentCopyTargets(ctx context.Context, move ApplicationNamespaceMove, plan *ApplicationNamespaceMaintenancePlan, source *namespaceWorkload, marker string, allowMissing bool) error {

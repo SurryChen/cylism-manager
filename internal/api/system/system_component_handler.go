@@ -93,6 +93,52 @@ func (h *SystemComponentHandler) List(c *gin.Context) {
 	apiShared.Success(c, result)
 }
 
+func (h *SystemComponentHandler) TraefikCutoverStatus(c *gin.Context) {
+	if strings.TrimSpace(c.Query("cluster_id")) == "" {
+		apiShared.ValidationError(c, "请选择网关所在集群")
+		return
+	}
+	service, _, err := h.scopedDependencies(c)
+	if err != nil {
+		apiShared.Error(c, http.StatusBadGateway, apiShared.CodeK8sAPIError, err.Error())
+		return
+	}
+	status, err := service.TraefikCutoverStatus(c.Request.Context())
+	if err != nil {
+		httpStatus, code := workflowHTTPError(err)
+		apiShared.Error(c, httpStatus, code, err.Error())
+		return
+	}
+	apiShared.Success(c, status)
+}
+
+func (h *SystemComponentHandler) EnableTraefikCutover(c *gin.Context) {
+	if strings.TrimSpace(c.Query("cluster_id")) == "" {
+		apiShared.ValidationError(c, "请选择网关所在集群")
+		return
+	}
+	var req struct {
+		Revision  string `json:"revision" binding:"required"`
+		Confirmed bool   `json:"confirmed"`
+	}
+	if c.ShouldBindJSON(&req) != nil || !req.Confirmed {
+		apiShared.ValidationError(c, "请先阅读配置影响并确认启用")
+		return
+	}
+	service, _, err := h.scopedDependencies(c)
+	if err != nil {
+		apiShared.Error(c, http.StatusBadGateway, apiShared.CodeK8sAPIError, err.Error())
+		return
+	}
+	status, err := service.EnableTraefikCutover(c.Request.Context(), req.Revision)
+	if err != nil {
+		httpStatus, code := workflowHTTPError(err)
+		apiShared.Error(c, httpStatus, code, err.Error())
+		return
+	}
+	apiShared.Success(c, status)
+}
+
 func (h *SystemComponentHandler) Update(c *gin.Context) {
 	service, _, err := h.scopedDependencies(c)
 	if err != nil {

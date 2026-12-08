@@ -1,5 +1,5 @@
 <template>
-  <BaseModal teleport open title="复制环境并切流" size="large" :show-close="!busy" :close-on-overlay="false" :close-on-escape="!busy && !confirmation && !error" @close="emit('close')">
+  <BaseModal teleport open title="复制环境并切流" size="large" :show-close="!busy" :close-on-overlay="false" :close-on-escape="!busy && !confirmation && !error && !gatewayOpen" @close="emit('close')">
     <div class="copy-environments">
       <div class="form-group">
         <label class="form-label">来源环境</label>
@@ -57,11 +57,13 @@
       </DataTable>
     </div>
     <template #actions>
+      <button v-if="rows.some(item => item.cutover_error) && source?.cluster_id" class="btn gateway-settings" :disabled="!!busy" @click="gatewayOpen = true">配置切流网关</button>
       <button class="btn" :disabled="!!busy" @click="emit('close')">关闭</button>
       <button class="btn" :disabled="!!busy || !targetID" @click="check">{{ checked ? '刷新状态' : '预检' }}</button>
       <button class="btn btn-primary" :disabled="!!busy || !selectedItems.length || selectedItems.length > 20" @click="confirm('prepare', selectedItems)">预配所选{{ selectedItems.length ? ' · ' + selectedItems.length : '' }}</button>
     </template>
   </BaseModal>
+  <TraefikCutoverSettings v-if="gatewayOpen" :cluster-id="source.cluster_id" @close="gatewayOpen = false" @ready="check" />
   <ConfirmDialog v-if="confirmation" teleport open :title="confirmation.title" :message="confirmation.message" confirm-tone="primary" :busy="Boolean(busy)" @cancel="confirmation = null" @confirm="execute" />
   <ErrorNoticeModal teleport :open="!!error" :message="error" @close="error = ''" />
 </template>
@@ -75,6 +77,7 @@ import DataTable from '../../components/DataTable.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
+import TraefikCutoverSettings from '../cluster/TraefikCutoverSettings.vue'
 
 const props = defineProps({ project: { type: Object, required: true }, environments: { type: Array, required: true } })
 const emit = defineEmits(['changed', 'close'])
@@ -95,6 +98,7 @@ const busy = ref('')
 const checked = ref(false)
 const confirmation = ref(null)
 const error = ref('')
+const gatewayOpen = ref(false)
 
 watch(sourceID, () => { targetID.value = preferredTarget() })
 watch([sourceID, targetID], () => {
@@ -179,5 +183,6 @@ async function execute() {
 .copy-error { margin-top: var(--space-4); min-width: 9rem; }
 .copy-table td { vertical-align: top; overflow-wrap: anywhere; }
 .copy-table summary { cursor: pointer; }
+.gateway-settings { margin-right: auto; }
 @media (max-width: 640px) { .copy-environments { grid-template-columns: 1fr; gap: 0; } }
 </style>

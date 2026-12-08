@@ -67,9 +67,9 @@ func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T
 			}},
 		}}}}
 	gateway := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: className},
-		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+		Spec: appsv1.DeploymentSpec{Replicas: &replicas, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
 			Name: className,
-		}}}}}, Status: appsv1.DeploymentStatus{ReadyReplicas: 1}}
+		}}}}}, Status: appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "account-secret", Namespace: "testing", UID: "source-secret"},
 		Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"token": []byte("test-token")}}
 	rs := newReplicaSet(source)

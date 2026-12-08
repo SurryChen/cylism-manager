@@ -374,6 +374,16 @@ func (c *Client) ApplyHelmChartConfig(ctx context.Context, namespace, name, valu
 	if err != nil {
 		return err
 	}
+	if namespace == "kube-system" && name == "traefik" && current != nil {
+		content, err := preserveTraefikCutoverValues(current, valuesContent)
+		if err != nil {
+			return err
+		}
+		desired = current.DeepCopy()
+		if err := unstructured.SetNestedField(desired.Object, content, "spec", "valuesContent"); err != nil {
+			return err
+		}
+	}
 	resource := c.DynamicClient.Resource(helmChartConfigGVR).Namespace(namespace)
 	if current == nil {
 		if _, err := resource.Create(ctx, desired, metav1.CreateOptions{}); err != nil {
@@ -393,7 +403,22 @@ func (c *Client) DeleteHelmChartConfig(ctx context.Context, namespace, name stri
 	if c == nil || c.DynamicClient == nil {
 		return fmt.Errorf("Kubernetes 动态客户端未初始化")
 	}
-	err := c.DynamicClient.Resource(helmChartConfigGVR).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if namespace == "kube-system" && name == "traefik" && c.Clientset != nil {
+		current, err := c.GetHelmChartConfig(ctx, namespace, name)
+		if err != nil || current == nil {
+			return err
+		}
+		if err := c.checkTraefikExternalNameRoutes(ctx); err != nil {
+			return err
+		}
+		uid, version := current.GetUID(), current.GetResourceVersion()
+		return c.deleteHelmChartConfig(ctx, namespace, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
+	}
+	return c.deleteHelmChartConfig(ctx, namespace, name, metav1.DeleteOptions{})
+}
+
+func (c *Client) deleteHelmChartConfig(ctx context.Context, namespace, name string, options metav1.DeleteOptions) error {
+	err := c.DynamicClient.Resource(helmChartConfigGVR).Namespace(namespace).Delete(ctx, name, options)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -446,6 +471,14 @@ func (a SystemComponentKubernetesAdapter) GetNodeInfo(ctx context.Context, name 
 
 func (a SystemComponentKubernetesAdapter) ApplyHelmChartConfig(ctx context.Context, ns, name, values string) error {
 	return a.Client.ApplyHelmChartConfig(ctx, ns, name, values)
+}
+
+func (a SystemComponentKubernetesAdapter) GetTraefikCutoverStatus(ctx context.Context) (TraefikCutoverStatus, error) {
+	return a.Client.GetTraefikCutoverStatus(ctx)
+}
+
+func (a SystemComponentKubernetesAdapter) EnableTraefikCutover(ctx context.Context, revision string) (TraefikCutoverStatus, error) {
+	return a.Client.EnableTraefikCutover(ctx, revision)
 }
 
 func (a SystemComponentKubernetesAdapter) DeleteHelmChartConfig(ctx context.Context, ns, name string) error {
