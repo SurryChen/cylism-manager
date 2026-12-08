@@ -1,6 +1,8 @@
 package k8s
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -11,8 +13,11 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 )
 
 func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T) {
@@ -83,9 +88,45 @@ func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T
 	if err := client.CheckApplicationEnvironmentCopyGateway(ctx); err == nil {
 		t.Fatal("gateway should block cutover before ExternalName is enabled")
 	}
+	patchAttempts := 0
+	clientset.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+		if action.GetNamespace() != "production" {
+			return false, nil, nil
+		}
+		patchAttempts++
+		if patchAttempts == 1 {
+			resource := appsv1.SchemeGroupVersion.WithResource("deployments")
+			obj, err := clientset.Tracker().Get(resource, "production", move.Name)
+			if err != nil {
+				return true, nil, err
+			}
+			deployment := obj.(*appsv1.Deployment).DeepCopy()
+			deployment.ResourceVersion = "2"
+			deployment.Status.ObservedGeneration = 1
+			if err := clientset.Tracker().Update(resource, deployment, "production"); err != nil {
+				return true, nil, err
+			}
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Group: "apps", Resource: "deployments"}, move.Name, fmt.Errorf("controller updated status"))
+		}
+		var patch struct {
+			Metadata struct {
+				ResourceVersion string `json:"resourceVersion"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(action.(ktesting.PatchAction).GetPatch(), &patch); err != nil {
+			return true, nil, err
+		}
+		if patch.Metadata.ResourceVersion != "2" {
+			return true, nil, fmt.Errorf("retry used stale resource version %q", patch.Metadata.ResourceVersion)
+		}
+		return false, nil, nil
+	})
 	status, err := client.StageApplicationEnvironmentCopy(ctx, move, plan, "17", true)
 	if err != nil || !status.Prepared || status.Ready {
 		t.Fatalf("staged status = %+v, %v", status, err)
+	}
+	if patchAttempts != 2 {
+		t.Fatalf("expected a conflict retry, got %d patch attempts", patchAttempts)
 	}
 	target, err := clientset.AppsV1().Deployments("production").Get(ctx, move.Name, metav1.GetOptions{})
 	if err != nil || target.Spec.Template.Spec.Containers[0].Image != digest {
@@ -168,5 +209,43 @@ func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T
 	stillRunning, err := clientset.AppsV1().Deployments("testing").Get(ctx, move.Name, metav1.GetOptions{})
 	if err != nil || *stillRunning.Spec.Replicas != replicas {
 		t.Fatalf("source was modified: %v", err)
+	}
+}
+
+func TestNamespaceWorkloadConflictRejectsConcurrentSpecChange(t *testing.T) {
+	ctx := t.Context()
+	replicas := int32(0)
+	deployment := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "account", Namespace: "production", UID: "target", ResourceVersion: "1"},
+		Spec: appsv1.DeploymentSpec{Replicas: &replicas, Template: corev1.PodTemplateSpec{
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "account", Image: "account:v1"}}},
+		}},
+	}
+	clientset := fake.NewSimpleClientset(deployment)
+	client := &Client{Clientset: clientset}
+	workload, err := client.namespaceWorkload(ctx, deployment.Namespace, deployment.Name, "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchAttempts := 0
+	clientset.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+		patchAttempts++
+		changed := deployment.DeepCopy()
+		changed.ResourceVersion = "2"
+		changed.Spec.Template.Spec.Containers[0].Image = "account:v2"
+		if err := clientset.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), changed, changed.Namespace); err != nil {
+			return true, nil, err
+		}
+		return true, nil, apierrors.NewConflict(appsv1.Resource("deployments"), deployment.Name, fmt.Errorf("concurrent release"))
+	})
+	if err := client.scaleNamespaceMaintenanceWorkload(ctx, workload, 1); err == nil || !strings.Contains(err.Error(), "重新预检") {
+		t.Fatalf("expected concurrent spec change rejection, got %v", err)
+	}
+	current, err := clientset.AppsV1().Deployments(deployment.Namespace).Get(ctx, deployment.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patchAttempts != 1 || *current.Spec.Replicas != 0 || current.Spec.Template.Spec.Containers[0].Image != "account:v2" {
+		t.Fatal("concurrent update was overwritten")
 	}
 }

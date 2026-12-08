@@ -46,6 +46,7 @@
             </td>
             <td>
               <div class="copy-actions">
+                <button v-if="item.phase === 'preparing' && !item.running" class="btn btn-sm btn-primary" :disabled="!!busy || !canPrepare(item)" @click="confirm('prepare', [item])">{{ item.error ? '重试预配' : '继续预配' }}</button>
                 <button v-if="['prepared', 'switching'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision || !item.ready || !!item.cutover_error" @click="confirm('switch', [item])">{{ item.phase === 'switching' ? '重试切流' : '切流' }}</button>
                 <button v-if="['switching', 'routed'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision" @click="confirm('rollback', [item])">切回</button>
                 <button v-if="item.phase === 'routed'" class="btn btn-sm btn-primary" :disabled="!!busy || !item.revision || !item.ready || !!item.cutover_error" @click="confirm('adopt', [item])">接管</button>
@@ -167,7 +168,10 @@ async function execute() {
       applications: items.map(item => ({ id: item.id, revision: item.revision })),
     })
     const updates = new Map((result || []).map(item => [item.id, item]))
-    rows.value = rows.value.map(item => updates.has(item.id) ? { ...item, ...updates.get(item.id) } : item)
+    rows.value = rows.value.map(item => {
+      const update = updates.get(item.id)
+      return update ? { ...item, ...update, error: update.error || '' } : item
+    })
     selected.value = selected.value.filter(id => !updates.has(id))
     if (action === 'adopt' && result?.some(item => item.phase === 'adopted')) emit('changed')
   } catch (cause) { error.value = cause.message || '操作失败，请刷新状态后重试' }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 )
 
 type ApplicationNamespaceMaintenancePlan struct {
@@ -258,28 +260,55 @@ func (c *Client) scaleNamespaceMaintenanceWorkload(ctx context.Context, workload
 }
 
 func (c *Client) updateNamespaceMaintenanceWorkload(ctx context.Context, workload *namespaceWorkload, replicas int32, image string) error {
-	if *workload.replicas == replicas {
-		return nil
+	if workload == nil || workload.meta == nil || workload.replicas == nil {
+		return fmt.Errorf("无法确认待更新工作负载")
 	}
-	spec := map[string]any{"replicas": replicas}
-	if image != "" {
-		containers := workload.template.DeepCopy().Spec.Containers
-		containers[0].Image = image
-		spec["template"] = map[string]any{"spec": map[string]any{"containers": containers}}
+	kind := "deployment"
+	if workload.sts != nil {
+		kind = "statefulset"
 	}
-	patch, err := json.Marshal(map[string]any{
-		"metadata": map[string]string{"resourceVersion": workload.meta.ResourceVersion},
-		"spec":     spec,
+	// Kubernetes updates resourceVersion even when only Deployment status
+	// changes. Retry against the latest observation without overwriting any
+	// concurrent change to the intended workload or its migration ownership.
+	backoff := wait.Backoff{Steps: 5, Duration: 100 * time.Millisecond, Factor: 2, Jitter: 0.1}
+	return retry.RetryOnConflict(backoff, func() error {
+		current, err := c.namespaceWorkload(ctx, workload.meta.Namespace, workload.meta.Name, kind)
+		if err != nil {
+			return err
+		}
+		if current.meta.UID != workload.meta.UID || current.specHash != workload.specHash ||
+			current.meta.DeletionTimestamp != nil || current.replicas == nil ||
+			!maps.Equal(current.meta.Labels, workload.meta.Labels) ||
+			current.meta.Annotations[applicationMoveAnnotation] != workload.meta.Annotations[applicationMoveAnnotation] ||
+			current.meta.Annotations[namespaceMoveSpecAnnotation] != workload.meta.Annotations[namespaceMoveSpecAnnotation] {
+			return fmt.Errorf("工作负载配置或归属已变更，请重新预检")
+		}
+		if *current.replicas == replicas {
+			return nil
+		}
+		if *current.replicas != *workload.replicas {
+			return fmt.Errorf("工作负载副本数自预检后已变更，请重新预检")
+		}
+		spec := map[string]any{"replicas": replicas}
+		if image != "" {
+			containers := current.template.DeepCopy().Spec.Containers
+			containers[0].Image = image
+			spec["template"] = map[string]any{"spec": map[string]any{"containers": containers}}
+		}
+		patch, err := json.Marshal(map[string]any{
+			"metadata": map[string]string{"resourceVersion": current.meta.ResourceVersion},
+			"spec":     spec,
+		})
+		if err != nil {
+			return err
+		}
+		if current.dep != nil {
+			_, err = c.Clientset.AppsV1().Deployments(current.meta.Namespace).Patch(ctx, current.meta.Name, types.MergePatchType, patch, metav1.PatchOptions{})
+		} else {
+			_, err = c.Clientset.AppsV1().StatefulSets(current.meta.Namespace).Patch(ctx, current.meta.Name, types.MergePatchType, patch, metav1.PatchOptions{})
+		}
+		return err
 	})
-	if err != nil {
-		return err
-	}
-	if workload.dep != nil {
-		_, err := c.Clientset.AppsV1().Deployments(workload.meta.Namespace).Patch(ctx, workload.meta.Name, types.MergePatchType, patch, metav1.PatchOptions{})
-		return err
-	}
-	_, err = c.Clientset.AppsV1().StatefulSets(workload.meta.Namespace).Patch(ctx, workload.meta.Name, types.MergePatchType, patch, metav1.PatchOptions{})
-	return err
 }
 
 func (c *Client) waitNamespaceMaintenanceStopped(ctx context.Context, workload *namespaceWorkload) error {

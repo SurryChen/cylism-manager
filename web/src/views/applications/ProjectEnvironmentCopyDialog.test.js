@@ -22,6 +22,27 @@ const click = (wrapper, label) => wrapper.findAll('button').find(button => butto
 const confirm = wrapper => wrapper.get('[data-testid="confirm-dialog-confirm"]').trigger('click')
 
 describe('ProjectEnvironmentCopyDialog', () => {
+  it('retries an interrupted preparation and clears its previous error', async () => {
+    const app = { id: 12, name: 'account', revision: 'rev-1' }
+    copyProjectEnvironment
+      .mockResolvedValueOnce([{ ...app, phase: 'preparing', error: 'the object has been modified' }])
+      .mockResolvedValueOnce([{ ...app, phase: 'prepared', ready: true }])
+    const wrapper = mountDialog([testing, production])
+    await click(wrapper, '预检')
+    await flushPromises()
+    expect(wrapper.text()).toContain('the object has been modified')
+    await click(wrapper, '重试预配')
+    await confirm(wrapper)
+    await flushPromises()
+    expect(copyProjectEnvironment).toHaveBeenLastCalledWith(1, 2, {
+      action: 'prepare', target_environment_id: 3, confirmed: true,
+      applications: [{ id: 12, revision: 'rev-1' }],
+    })
+    expect(wrapper.text()).not.toContain('the object has been modified')
+    expect(wrapper.text()).toContain('目标已就绪')
+    wrapper.unmount()
+  })
+
   it('allows preparing replicas while the gateway blocks cutover', async () => {
     const app = { id: 12, name: 'account', revision: 'rev-1', cutover_error: 'Traefik 未启用 allowExternalNameServices' }
     const prepared = { ...app, phase: 'prepared', ready: true }

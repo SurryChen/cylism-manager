@@ -280,6 +280,9 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 			if err != nil {
 				return save(task.Phase, err)
 			}
+			if !status.Prepared {
+				return save(task.Phase, fmt.Errorf("目标副本尚未完成预配，请重试"))
+			}
 			return save(model.NamespaceMovePrepared, nil)
 		}
 	case "switch", "adopt":

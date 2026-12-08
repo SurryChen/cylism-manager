@@ -228,6 +228,9 @@ func (c *Client) StageApplicationEnvironmentCopy(ctx context.Context, move Appli
 	}
 	target, err := c.targetNamespaceMaintenanceWorkload(ctx, move, source, plan, marker)
 	if apierrors.IsNotFound(err) {
+		if prepare {
+			return status, fmt.Errorf("目标 Deployment 尚未创建成功，请重试预配")
+		}
 		return status, nil
 	}
 	if err != nil {
@@ -415,16 +418,13 @@ func (c *Client) CancelApplicationEnvironmentCopy(ctx context.Context, move Appl
 	if _, err := c.RouteApplicationEnvironmentCopy(ctx, move, plan, marker, "rollback"); err != nil {
 		return err
 	}
-	deployments := c.Clientset.AppsV1().Deployments(move.TargetNamespace)
-	target, err := deployments.Get(ctx, move.Name, metav1.GetOptions{})
+	source, err := c.sourceNamespaceMaintenanceWorkload(ctx, move, plan)
+	if err != nil {
+		return err
+	}
+	target, err := c.targetNamespaceMaintenanceWorkload(ctx, move, source, plan, marker)
 	if err == nil {
-		if err := checkNamespaceMoveResource(target, nil, marker); err != nil {
-			return err
-		}
-		if target.Spec.Replicas == nil {
-			return fmt.Errorf("无法确认目标 Deployment 的副本数")
-		}
-		if err := c.updateNamespaceMaintenanceWorkload(ctx, &namespaceWorkload{dep: target, meta: &target.ObjectMeta, replicas: target.Spec.Replicas, template: &target.Spec.Template}, 0, ""); err != nil {
+		if err := c.scaleNamespaceMaintenanceWorkload(ctx, target, 0); err != nil {
 			return err
 		}
 		workload, err := c.namespaceWorkload(ctx, move.TargetNamespace, move.Name, "deployment")
