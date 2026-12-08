@@ -98,7 +98,7 @@ func (c *Client) PlanApplicationEnvironmentCopy(ctx context.Context, move Applic
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkCopyGateway(ctx, move, original, endpoints); err != nil {
+	if err := c.checkEnvironmentCopyIngress(ctx, move, original, endpoints); err != nil {
 		return nil, err
 	}
 	service, err := c.Clientset.CoreV1().Services(move.SourceNamespace).Get(ctx, move.Name, metav1.GetOptions{})
@@ -120,7 +120,7 @@ func (c *Client) PlanApplicationEnvironmentCopy(ctx context.Context, move Applic
 	return plan, nil
 }
 
-func (c *Client) checkCopyGateway(ctx context.Context, move ApplicationNamespaceMove, original *networkingv1.Ingress, endpoints []model.ApplicationEndpoint) error {
+func (c *Client) checkEnvironmentCopyIngress(ctx context.Context, move ApplicationNamespaceMove, original *networkingv1.Ingress, endpoints []model.ApplicationEndpoint) error {
 	if original == nil {
 		return fmt.Errorf("缺少应用 Ingress")
 	}
@@ -168,6 +168,12 @@ func (c *Client) checkCopyGateway(ctx context.Context, move ApplicationNamespace
 			}
 		}
 	}
+	return nil
+}
+
+// CheckApplicationEnvironmentCopyGateway checks the live cutover capability.
+// Preparing a target Service and Deployment does not require this capability.
+func (c *Client) CheckApplicationEnvironmentCopyGateway(ctx context.Context) error {
 	controller, err := c.Clientset.AppsV1().Deployments("kube-system").Get(ctx, "traefik", metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("无法确认集群的 Traefik 配置: %w", err)
@@ -191,7 +197,7 @@ func (c *Client) checkCopyGateway(ctx context.Context, move ApplicationNamespace
 			return nil
 		}
 	}
-	return fmt.Errorf("Traefik 的 Kubernetes Ingress provider 需显式启用 allowExternalNameServices，并能读取源和目标命名空间")
+	return fmt.Errorf("请确认 Traefik 的 Kubernetes Ingress provider 已启用 allowExternalNameServices，且可读取所需路由")
 }
 
 func (c *Client) checkEnvironmentCopyTargets(ctx context.Context, move ApplicationNamespaceMove, plan *ApplicationNamespaceMaintenancePlan, source *namespaceWorkload, marker string, allowMissing bool) error {
@@ -281,7 +287,7 @@ func (c *Client) RouteApplicationEnvironmentCopy(ctx context.Context, move Appli
 		return false, err
 	}
 	if original == nil {
-		return action == "switch", nil
+		return false, fmt.Errorf("迁移计划缺少原 Ingress")
 	}
 	ingresses := c.Clientset.NetworkingV1().Ingresses(move.SourceNamespace)
 	current, err := ingresses.Get(ctx, original.Name, metav1.GetOptions{})
@@ -309,7 +315,10 @@ func (c *Client) RouteApplicationEnvironmentCopy(ctx context.Context, move Appli
 	services := c.Clientset.CoreV1().Services(move.SourceNamespace)
 	switch action {
 	case "switch", "verify":
-		if err := c.checkCopyGateway(ctx, move, original, nil); err != nil {
+		if err := c.checkEnvironmentCopyIngress(ctx, move, original, nil); err != nil {
+			return false, err
+		}
+		if err := c.CheckApplicationEnvironmentCopyGateway(ctx); err != nil {
 			return false, err
 		}
 		target, err := c.Clientset.CoreV1().Services(move.TargetNamespace).Get(ctx, move.Name, metav1.GetOptions{})

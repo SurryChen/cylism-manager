@@ -68,7 +68,7 @@ func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T
 		}}}}
 	gateway := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: className},
 		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
-			Name: className, Args: []string{"--providers.kubernetesingress.allowExternalNameServices=true"},
+			Name: className,
 		}}}}}, Status: appsv1.DeploymentStatus{ReadyReplicas: 1}}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "account-secret", Namespace: "testing", UID: "source-secret"},
 		Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"token": []byte("test-token")}}
@@ -79,6 +79,9 @@ func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T
 	plan, err := client.PlanApplicationEnvironmentCopy(ctx, move, []model.ApplicationEndpoint{{Domain: "account.example.com", ServicePort: 80}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := client.CheckApplicationEnvironmentCopyGateway(ctx); err == nil {
+		t.Fatal("gateway should block cutover before ExternalName is enabled")
 	}
 	status, err := client.StageApplicationEnvironmentCopy(ctx, move, plan, "17", true)
 	if err != nil || !status.Prepared || status.Ready {
@@ -120,6 +123,16 @@ func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T
 	}
 	if status, err := client.StageApplicationEnvironmentCopy(ctx, move, plan, "17", false); err != nil || !status.Ready {
 		t.Fatalf("target not ready: %+v, %v", status, err)
+	}
+	if atTarget, err := client.RouteApplicationEnvironmentCopy(ctx, move, plan, "17", "switch"); err == nil || atTarget {
+		t.Fatalf("cutover allowed with unsupported gateway: atTarget = %v, %v", atTarget, err)
+	}
+	if _, err := clientset.CoreV1().Services("testing").Get(ctx, ApplicationCutoverServiceName(move.Name), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("blocked cutover created a bridge: %v", err)
+	}
+	gateway.Spec.Template.Spec.Containers[0].Args = []string{"--providers.kubernetesingress.allowExternalNameServices=true"}
+	if _, err := clientset.AppsV1().Deployments("kube-system").Update(ctx, gateway, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
 	}
 	for _, action := range []string{"switch", "switch", "verify"} {
 		if switched, err := client.RouteApplicationEnvironmentCopy(ctx, move, plan, "17", action); err != nil || !switched {

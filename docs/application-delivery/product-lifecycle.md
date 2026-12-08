@@ -49,7 +49,7 @@
 2. 点击「刷新状态」。目标就绪后，可从集群内通过弹窗显示的目标 Service 验证登录、读写等关键流程，再逐个应用点击「切流」。已有域名、DNS、Ingress 和证书保持原位，Manager 更新原 Ingress 的后端。通过公开域名复查，出现异常时可点击「切回」。
 3. 验证通过后点击「接管」。应用 ID、模板、历史部署记录和回调地址保持不变，后续发布在目标命名空间运行。接管会结束这个迁移的切回窗口。旧副本保留，可在核对内部依赖后停用。源环境仍承载域名入口和证书，不能删除或修改其命名空间。
 
-首版支持同项目、同集群、有就绪探针、使用普通 ClusterIP 和受管 HTTP Ingress 的 Deployment。网关需启用 Traefik Kubernetes Ingress provider 的 `allowExternalNameServices`，并可通过集群 DNS 访问目标 Service。未启用时，预检会提示原因。切流以单个应用的 Ingress 更新为单位，不做百分比灰度。集群内直接引用旧 `.svc.cluster.local` 地址的调用需要单独迁移。持久卷、NodePort、宿主机端口、UDP、跨集群和无法并行的服务继续按原维护流程处理。取消预配会移除该任务的目标 Deployment 和 Service，保留可能被其他选中应用共用的 ConfigMap 和 Secret。
+首版支持同项目、同集群、有就绪探针、使用普通 ClusterIP 和受管 HTTP Ingress 的 Deployment。切流要求 Traefik Kubernetes Ingress provider 启用 `allowExternalNameServices`，并可通过集群 DNS 访问目标 Service。预检出现「暂不可切流」时，可先预配并验证目标副本。网关配置生效后点击「刷新状态」，再切换入口。切流以单个应用的 Ingress 更新为单位，不做百分比灰度。集群内直接引用旧 `.svc.cluster.local` 地址的调用需要单独迁移。持久卷、NodePort、宿主机端口、UDP、跨集群和无法并行的服务继续按原维护流程处理。取消预配会移除该任务的目标 Deployment 和 Service，保留可能被其他选中应用共用的 ConfigMap 和 Secret。
 
 Cylism Manager 自身使用独立的平台更新流程。在项目基本信息中勾选「关联当前管理平台的发布记录」后，可以在版本中选择平台更新记录。关联不触发平台更新、回滚或发行，也不会自动绑定平台数据库。
 

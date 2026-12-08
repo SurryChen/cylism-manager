@@ -42,12 +42,13 @@
             <td>
               <span class="badge" :class="item.error ? 'badge-danger' : item.ready ? 'badge-online' : 'badge-offline'">{{ status(item) }}</span>
               <div v-if="item.error" class="cell-secondary copy-error">{{ item.error }}</div>
+              <div v-if="item.cutover_error" class="cell-secondary copy-error">暂不可切流。{{ item.cutover_error }}</div>
             </td>
             <td>
               <div class="copy-actions">
-                <button v-if="['prepared', 'switching'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision || !item.ready" @click="confirm('switch', [item])">{{ item.phase === 'switching' ? '重试切流' : '切流' }}</button>
+                <button v-if="['prepared', 'switching'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision || !item.ready || !!item.cutover_error" @click="confirm('switch', [item])">{{ item.phase === 'switching' ? '重试切流' : '切流' }}</button>
                 <button v-if="['switching', 'routed'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision" @click="confirm('rollback', [item])">切回</button>
-                <button v-if="item.phase === 'routed'" class="btn btn-sm btn-primary" :disabled="!!busy || !item.revision || !item.ready" @click="confirm('adopt', [item])">接管</button>
+                <button v-if="item.phase === 'routed'" class="btn btn-sm btn-primary" :disabled="!!busy || !item.revision || !item.ready || !!item.cutover_error" @click="confirm('adopt', [item])">接管</button>
                 <button v-if="['preparing', 'prepared', 'canceling'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision || item.running" @click="confirm('cancel', [item])">{{ item.phase === 'canceling' ? '重试取消' : '取消预配' }}</button>
               </div>
             </td>

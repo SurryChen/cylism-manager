@@ -19,6 +19,7 @@ import (
 
 type environmentCopyCluster interface {
 	PlanApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, []model.ApplicationEndpoint) (*k8s.ApplicationNamespaceMaintenancePlan, error)
+	CheckApplicationEnvironmentCopyGateway(context.Context) error
 	StageApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string, bool) (k8s.ApplicationNamespaceMoveStatus, error)
 	RouteApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string, string) (bool, error)
 	CancelApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string) error
@@ -29,17 +30,18 @@ func (d *kubernetesDependencies) environmentCopyCluster() environmentCopyCluster
 }
 
 type environmentCopyItem struct {
-	ID         uint     `json:"id"`
-	Name       string   `json:"name"`
-	Version    string   `json:"version,omitempty"`
-	Phase      string   `json:"phase,omitempty"`
-	Error      string   `json:"error,omitempty"`
-	ConfigMaps []string `json:"config_maps,omitempty"`
-	Secrets    []string `json:"secrets,omitempty"`
-	Routes     []string `json:"routes,omitempty"`
-	Revision   string   `json:"revision,omitempty"`
-	Ready      bool     `json:"ready"`
-	Running    bool     `json:"running"`
+	ID           uint     `json:"id"`
+	Name         string   `json:"name"`
+	Version      string   `json:"version,omitempty"`
+	Phase        string   `json:"phase,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	CutoverError string   `json:"cutover_error"`
+	ConfigMaps   []string `json:"config_maps,omitempty"`
+	Secrets      []string `json:"secrets,omitempty"`
+	Routes       []string `json:"routes,omitempty"`
+	Revision     string   `json:"revision,omitempty"`
+	Ready        bool     `json:"ready"`
+	Running      bool     `json:"running"`
 }
 
 type environmentCopySelection struct {
@@ -229,6 +231,15 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 	item.Revision = revisionFor(task)
 	if action != "check" && revision != item.Revision {
 		return fail(fmt.Errorf("预检结果已变化，请刷新后重试"))
+	}
+	switch action {
+	case "check", "prepare", "switch", "adopt":
+		if err := client.CheckApplicationEnvironmentCopyGateway(ctx); err != nil {
+			item.CutoverError = err.Error()
+			if action == "switch" || action == "adopt" {
+				return item
+			}
+		}
 	}
 	if task == nil {
 		if action == "check" {

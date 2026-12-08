@@ -22,6 +22,30 @@ const click = (wrapper, label) => wrapper.findAll('button').find(button => butto
 const confirm = wrapper => wrapper.get('[data-testid="confirm-dialog-confirm"]').trigger('click')
 
 describe('ProjectEnvironmentCopyDialog', () => {
+  it('allows preparing replicas while the gateway blocks cutover', async () => {
+    const app = { id: 12, name: 'account', revision: 'rev-1', cutover_error: 'Traefik 未启用 allowExternalNameServices' }
+    const prepared = { ...app, phase: 'prepared', ready: true }
+    copyProjectEnvironment
+      .mockResolvedValueOnce([app])
+      .mockResolvedValueOnce([prepared])
+      .mockResolvedValueOnce([{ ...prepared, cutover_error: '' }])
+    const wrapper = mountDialog([testing, production])
+    await click(wrapper, '预检')
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂不可切流')
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    await click(wrapper, '预配所选')
+    await confirm(wrapper)
+    await flushPromises()
+    expect(copyProjectEnvironment).toHaveBeenLastCalledWith(1, 2, expect.objectContaining({ action: 'prepare' }))
+    const switchButton = () => wrapper.findAll('button').find(button => button.text() === '切流')
+    expect(switchButton().element.disabled).toBe(true)
+    await click(wrapper, '刷新状态')
+    await flushPromises()
+    expect(switchButton().element.disabled).toBe(false)
+    wrapper.unmount()
+  })
+
   it('creates production in the source cluster and submits a precheck for it', async () => {
     createProjectEnvironment.mockResolvedValueOnce(production)
     copyProjectEnvironment.mockResolvedValueOnce([])
