@@ -27,6 +27,7 @@ type ApplicationNamespaceMaintenance struct {
 	TargetEnvironmentID uint      `gorm:"not null" json:"target_environment_id"`
 	ReleaseID           uint      `gorm:"not null" json:"-"`
 	OwnerID             uint      `gorm:"not null" json:"-"`
+	Parallel            bool      `gorm:"not null;default:false" json:"parallel,omitempty"`
 	Phase               string    `gorm:"not null" json:"phase"`
 	Plan                string    `gorm:"type:text;not null" json:"-"`
 	Detail              string    `json:"detail,omitempty"`

@@ -323,6 +323,10 @@ func (h *ApplicationHandler) CreateApplication(c *gin.Context) {
 	}
 	app := &model.Application{ProjectID: req.ProjectID, EnvironmentID: req.EnvironmentID, Name: req.Name, WorkloadKind: "deployment", CreatedBy: apiShared.UserID(c)}
 	if err := h.applications.CreateApplication(app); err != nil {
+		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
+			apiShared.Conflict(c, err.Error())
+			return
+		}
 		apiShared.Conflict(c, "该环境内应用名称已存在")
 		return
 	}

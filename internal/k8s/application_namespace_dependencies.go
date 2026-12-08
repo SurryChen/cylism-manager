@@ -149,13 +149,22 @@ func (c *Client) planNamespaceMoveResources(ctx context.Context, move Applicatio
 	return nil
 }
 
-func (c *Client) prepareNamespaceMoveResources(ctx context.Context, move ApplicationNamespaceMove, source *namespaceWorkload, plan *ApplicationNamespaceMaintenancePlan, marker string, create bool) error {
+func (c *Client) prepareNamespaceMoveResources(ctx context.Context, move ApplicationNamespaceMove, source *namespaceWorkload, plan *ApplicationNamespaceMaintenancePlan, marker string, create bool, copyOptions ...environmentCopyResourceOptions) error {
 	resources, versions, err := c.namespaceMoveDependencies(ctx, move, source, plan)
 	if err != nil {
 		return err
 	}
 	if versions != plan.Dependencies || namespaceMoveHash([]interface{}{resources.service.UID, resources.service.Spec}) != plan.Service {
 		return fmt.Errorf("源配置、Secret 或 Service 自预检后已变更")
+	}
+	copying := len(copyOptions) != 0
+	allowMissing := copying && copyOptions[0].allowMissing
+	reusable := func(object metav1.Object) bool {
+		return copying && object.GetDeletionTimestamp() == nil && ensureApplicationManaged(object.GetLabels()) == nil &&
+			object.GetLabels()[EnvironmentLabel] == EnvironmentLabelValue(move.TargetEnvironmentID) && object.GetAnnotations()[applicationMoveAnnotation] != ""
+	}
+	owned := func(object metav1.Object) bool {
+		return (!copying || marker != "") && checkNamespaceMoveResource(object, nil, marker) == nil
 	}
 	meta := func(name string) metav1.ObjectMeta {
 		return moveMetadata(metav1.ObjectMeta{Name: name, Labels: map[string]string{ManagedByLabel: ManagedByValue}},
@@ -167,7 +176,10 @@ func (c *Client) prepareNamespaceMoveResources(ctx context.Context, move Applica
 		if apierrors.IsNotFound(err) && create {
 			current, err = target.Create(ctx, &corev1.ConfigMap{ObjectMeta: meta(obj.Name), Data: obj.Data, BinaryData: obj.BinaryData, Immutable: obj.Immutable}, metav1.CreateOptions{})
 		}
-		if err != nil || checkNamespaceMoveResource(current, err, marker) != nil ||
+		if allowMissing && apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil || (!owned(current) && !reusable(current)) ||
 			!maps.Equal(current.Data, obj.Data) || !maps.EqualFunc(current.BinaryData, obj.BinaryData, slices.Equal[[]byte]) {
 			return fmt.Errorf("目标 ConfigMap %s 缺失、已变更或同名占用", obj.Name)
 		}
@@ -178,9 +190,12 @@ func (c *Client) prepareNamespaceMoveResources(ctx context.Context, move Applica
 		if apierrors.IsNotFound(err) && create {
 			current, err = target.Create(ctx, &corev1.Secret{ObjectMeta: meta(obj.Name), Type: obj.Type, Data: obj.Data, Immutable: obj.Immutable}, metav1.CreateOptions{})
 		}
-		if err != nil || (checkNamespaceMoveResource(current, err, marker) != nil && !c.reusableNamespaceMoveTLS(ctx, move, current)) ||
+		if allowMissing && apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil || (!owned(current) && !reusable(current) && (!c.reusableNamespaceMoveTLS(ctx, move, current) || copying)) ||
 			current.Type != obj.Type || (obj.Type == corev1.SecretTypeTLS && !namespaceMoveTLSSecretReady(current)) ||
-			(obj.Type != corev1.SecretTypeTLS && !maps.EqualFunc(current.Data, obj.Data, slices.Equal[[]byte])) {
+			(copying || obj.Type != corev1.SecretTypeTLS) && !maps.EqualFunc(current.Data, obj.Data, slices.Equal[[]byte]) {
 			return fmt.Errorf("目标 Secret %s 缺失、已变更或同名占用", obj.Name)
 		}
 	}
@@ -200,10 +215,13 @@ func (c *Client) prepareNamespaceMoveResources(ctx context.Context, move Applica
 	if apierrors.IsNotFound(err) && create {
 		target, err = services.Create(ctx, &corev1.Service{ObjectMeta: meta(move.Name), Spec: *svc}, metav1.CreateOptions{})
 	}
+	if allowMissing && apierrors.IsNotFound(err) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if checkNamespaceMoveResource(target, nil, marker) != nil || !maps.Equal(target.Spec.Selector, svc.Selector) ||
+	if !owned(target) || !maps.Equal(target.Spec.Selector, svc.Selector) ||
 		!equality.Semantic.DeepEqual(target.Spec.Ports, svc.Ports) || target.Spec.Type != svc.Type || target.Spec.PublishNotReadyAddresses {
 		return fmt.Errorf("目标 Service 已变更或同名占用")
 	}

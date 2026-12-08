@@ -84,6 +84,8 @@ type Application struct {
 	// ManagementProjectID changes project workspace ownership without changing the deployment project.
 	ManagementProjectID         *uint                 `gorm:"index" json:"management_project_id,omitempty"`
 	EnvironmentID               uint                  `gorm:"uniqueIndex:idx_environment_application;not null" json:"environment_id"`
+	IngressEnvironmentID        uint                  `gorm:"index;not null;default:0" json:"ingress_environment_id,omitempty"`
+	IngressNamespace            string                `gorm:"not null;default:''" json:"-"`
 	Name                        string                `gorm:"size:128;uniqueIndex:idx_environment_application;not null" json:"name"`
 	WorkloadKind                string                `gorm:"size:32;default:deployment;not null" json:"workload_kind"`
 	CapabilitiesData            string                `gorm:"column:capabilities;type:text;not null;default:'[]'" json:"-"`
@@ -95,6 +97,13 @@ type Application struct {
 	Project                     Project               `gorm:"foreignKey:ProjectID" json:"project,omitempty"`
 	Environment                 Environment           `gorm:"foreignKey:EnvironmentID" json:"environment,omitempty"`
 	Endpoints                   []ApplicationEndpoint `gorm:"foreignKey:ApplicationID" json:"endpoints,omitempty"`
+}
+
+func (a Application) EndpointEnvironmentID() uint {
+	if a.IngressEnvironmentID != 0 {
+		return a.IngressEnvironmentID
+	}
+	return a.EnvironmentID
 }
 
 func (a Application) OwningProjectID() uint {
@@ -123,6 +132,7 @@ type ApplicationNamespaceMove struct {
 	OwnerID             uint
 	DomainIDs           []uint
 	MaintenanceID       uint
+	KeepIngress         bool
 }
 
 var ErrApplicationNamespaceMoveChanged = errors.New("应用、环境或正在运行的版本已变更，请重新检查迁移")

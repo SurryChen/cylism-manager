@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -154,8 +155,12 @@ func (a *ApplicationResourceApplier) ApplyIngress(ctx context.Context, desired *
 	if err := a.ready(); err != nil {
 		return err
 	}
+	_, anchored := desired.Annotations[applicationCutoverAnnotation]
 	existing, err := a.client.Clientset.NetworkingV1().Ingresses(desired.Namespace).Get(ctx, desired.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		if anchored {
+			return fmt.Errorf("跨环境应用入口已丢失，请先恢复原 Ingress")
+		}
 		_, err = a.client.Clientset.NetworkingV1().Ingresses(desired.Namespace).Create(ctx, desired, metav1.CreateOptions{})
 		return err
 	}
@@ -164,6 +169,31 @@ func (a *ApplicationResourceApplier) ApplyIngress(ctx context.Context, desired *
 	}
 	if err := ensureApplicationManaged(existing.Labels); err != nil {
 		return err
+	}
+	if anchored {
+		marker := existing.Annotations[applicationCutoverAnnotation]
+		if marker == "" || existing.Labels["app.kubernetes.io/name"] != desired.Labels["app.kubernetes.io/name"] {
+			return fmt.Errorf("当前 Ingress 与跨环境入口记录不一致")
+		}
+		bridge, err := a.client.Clientset.CoreV1().Services(desired.Namespace).Get(ctx, ApplicationCutoverServiceName(desired.Name), metav1.GetOptions{})
+		if err != nil || bridge.Annotations[applicationMoveAnnotation] != marker || bridge.Spec.Type != corev1.ServiceTypeExternalName {
+			return fmt.Errorf("跨环境入口 Service 不可用")
+		}
+		for _, rule := range desired.Spec.Rules {
+			for _, path := range rule.HTTP.Paths {
+				if !slices.ContainsFunc(bridge.Spec.Ports, func(port corev1.ServicePort) bool {
+					return port.Port == path.Backend.Service.Port.Number && port.Protocol == corev1.ProtocolTCP
+				}) {
+					return fmt.Errorf("跨环境入口暂不支持变更 Service 端口")
+				}
+			}
+		}
+		existing.Spec.Rules, existing.Spec.TLS = desired.Spec.Rules, desired.Spec.TLS
+		_, err = a.client.Clientset.NetworkingV1().Ingresses(existing.Namespace).Update(ctx, existing, metav1.UpdateOptions{})
+		return err
+	}
+	if existing.Annotations[applicationCutoverAnnotation] != "" {
+		return fmt.Errorf("入口正在跨环境切流，请先完成或回退迁移")
 	}
 	desired.ResourceVersion = existing.ResourceVersion
 	_, err = a.client.Clientset.NetworkingV1().Ingresses(desired.Namespace).Update(ctx, desired, metav1.UpdateOptions{})

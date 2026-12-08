@@ -553,7 +553,7 @@ func releaseApplicationContextFor(app *model.Application) ApplicationContext {
 	return ApplicationContext{
 		ProjectID: app.ProjectID, EnvironmentID: app.EnvironmentID,
 		ProjectName: app.Project.Name, EnvironmentName: app.Environment.Name,
-		ApplicationName: app.Name, Namespace: app.Environment.Namespace, WorkloadKind: app.WorkloadKind,
+		ApplicationName: app.Name, Namespace: app.Environment.Namespace, IngressNamespace: app.IngressNamespace, WorkloadKind: app.WorkloadKind,
 	}
 }
 

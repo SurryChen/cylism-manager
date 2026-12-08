@@ -35,6 +35,9 @@ func (s *Store) checkApplicationNamespaceMove(move model.ApplicationNamespaceMov
 	if project.OwnerID != move.OwnerID || target.ClusterID == 0 || target.ClusterID != app.Environment.ClusterID {
 		return nil, nil, model.ErrApplicationTransferTarget
 	}
+	if app.IngressNamespace != "" {
+		return nil, nil, fmt.Errorf("应用使用保留的跨环境入口，需先单独迁移入口")
+	}
 	if app.EnvironmentID == target.ID {
 		return app, target, nil
 	}
@@ -64,7 +67,22 @@ func (s *Store) checkApplicationNamespaceMove(move model.ApplicationNamespaceMov
 	if existing > 0 {
 		return nil, nil, model.ErrApplicationNamespaceMoveChanged
 	}
+	if err := checkNamespaceMoveDestination(s.db, target.ID, app.Name, app.ID); err != nil {
+		return nil, nil, err
+	}
 	return app, target, nil
+}
+
+func checkNamespaceMoveDestination(db *gorm.DB, environmentID uint, name string, applicationID uint) error {
+	var reservations int64
+	err := db.Table("application_namespace_maintenances").
+		Joins("JOIN applications ON applications.id = application_namespace_maintenances.application_id").
+		Where("target_environment_id = ? AND applications.name = ? AND applications.id <> ?", environmentID, name, applicationID).
+		Count(&reservations).Error
+	if reservations != 0 {
+		return model.ErrApplicationNamespaceMaintenanceActive
+	}
+	return err
 }
 
 func (s *Store) AdoptApplicationNamespace(move model.ApplicationNamespaceMove) error {
@@ -85,7 +103,7 @@ func (s *Store) AdoptApplicationNamespace(move model.ApplicationNamespaceMove) e
 				return err
 			}
 		} else {
-			result := tx.Where("id = ? AND application_id = ? AND target_environment_id = ? AND phase = ?", move.MaintenanceID, app.ID, target.ID, model.NamespaceMoveRouted).Delete(&model.ApplicationNamespaceMaintenance{})
+			result := tx.Where("id = ? AND application_id = ? AND target_environment_id = ? AND phase = ? AND parallel = ?", move.MaintenanceID, app.ID, target.ID, model.NamespaceMoveRouted, move.KeepIngress).Delete(&model.ApplicationNamespaceMaintenance{})
 			if result.Error != nil {
 				return result.Error
 			}
@@ -93,13 +111,23 @@ func (s *Store) AdoptApplicationNamespace(move model.ApplicationNamespaceMove) e
 				return model.ErrApplicationNamespaceMoveChanged
 			}
 		}
+		updates := map[string]interface{}{"project_id": target.ProjectID, "environment_id": target.ID, "management_project_id": nil}
+		if move.KeepIngress {
+			if move.MaintenanceID == 0 {
+				return model.ErrApplicationNamespaceMoveChanged
+			}
+			updates["ingress_environment_id"], updates["ingress_namespace"] = app.EnvironmentID, app.Environment.Namespace
+		}
 		result := tx.Model(&model.Application{}).Where("id = ? AND environment_id = ? AND "+applicationOwningProject+" = ?", app.ID, move.SourceEnvironmentID, target.ProjectID).
-			Updates(map[string]interface{}{"project_id": target.ProjectID, "environment_id": target.ID, "management_project_id": nil})
+			Updates(updates)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
 			return model.ErrApplicationNamespaceMoveChanged
+		}
+		if move.KeepIngress {
+			return nil
 		}
 		for _, id := range move.DomainIDs {
 			result := tx.Model(&model.ManagedDomain{}).Where("id = ? AND environment_id = ?", id, app.EnvironmentID).
@@ -183,4 +211,15 @@ func (s *Store) planApplicationNamespaceMoveDomains(app *model.Application, targ
 		}
 	}
 	return transfer, nil
+}
+
+func ensureNoAnchoredIngress(tx *gorm.DB, environmentID uint) error {
+	var count int64
+	if err := tx.Model(&model.Application{}).Where("ingress_environment_id = ?", environmentID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return fmt.Errorf("环境仍承载应用入口或证书，不能删除或变更命名空间")
+	}
+	return nil
 }

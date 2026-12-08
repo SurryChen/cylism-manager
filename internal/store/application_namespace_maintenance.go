@@ -20,7 +20,7 @@ func (s *Store) BeginApplicationNamespaceMaintenance(move model.ApplicationNames
 	task := model.ApplicationNamespaceMaintenance{
 		ApplicationID: move.ApplicationID, SourceEnvironmentID: move.SourceEnvironmentID,
 		TargetEnvironmentID: move.TargetEnvironmentID, ReleaseID: move.ReleaseID, OwnerID: move.OwnerID,
-		Phase: model.NamespaceMovePreparing, Plan: plan,
+		Phase: model.NamespaceMovePreparing, Plan: plan, Parallel: move.KeepIngress,
 	}
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		app, target, err := (&Store{db: tx}).checkApplicationNamespaceMove(move)

@@ -128,3 +128,67 @@ func TestAdoptApplicationNamespaceAfterProjectTransfer(t *testing.T) {
 		t.Fatalf("accepted release submitted against old namespace: %v", err)
 	}
 }
+
+func TestAdoptParallelEnvironmentKeepsOriginalIngressAndReleaseHistory(t *testing.T) {
+	s := setupTestDB(t)
+	project := model.Project{Name: "用户中心", OwnerID: 1}
+	if err := s.CreateProject(&project); err != nil {
+		t.Fatal(err)
+	}
+	source := model.Environment{ProjectID: project.ID, ClusterID: 7, Name: "testing", Namespace: "project-account-testing"}
+	target := model.Environment{ProjectID: project.ID, ClusterID: 7, Name: "production", Namespace: "project-account-production"}
+	for _, env := range []*model.Environment{&source, &target} {
+		if err := s.CreateEnvironment(env); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := model.Application{Name: "account", ProjectID: project.ID, EnvironmentID: source.ID}
+	if err := s.CreateApplication(&app); err != nil {
+		t.Fatal(err)
+	}
+	release := model.Release{ApplicationID: app.ID, Sequence: 1, Version: "v1", Status: model.ReleaseStatusSucceeded}
+	if err := s.CreateRelease(&release); err != nil {
+		t.Fatal(err)
+	}
+	domain := model.ManagedDomain{Hostname: "account.example.com", Namespace: source.Namespace, EnvironmentID: source.ID}
+	if err := s.DB().Create(&domain).Error; err != nil {
+		t.Fatal(err)
+	}
+	endpoint := model.ApplicationEndpoint{ApplicationID: app.ID, DomainID: domain.ID, Domain: domain.Hostname, ServicePort: 80}
+	if err := s.CreateApplicationEndpoint(&endpoint); err != nil {
+		t.Fatal(err)
+	}
+	move := model.ApplicationNamespaceMove{ApplicationID: app.ID, SourceEnvironmentID: source.ID, TargetEnvironmentID: target.ID,
+		ReleaseID: release.ID, OwnerID: project.OwnerID, DomainIDs: []uint{domain.ID}, KeepIngress: true}
+	task, err := s.BeginApplicationNamespaceMaintenance(move, "{}")
+	if err != nil || !task.Parallel {
+		t.Fatalf("parallel checkpoint: %+v, %v", task, err)
+	}
+	if err := s.CreateApplication(&model.Application{Name: app.Name, ProjectID: project.ID, EnvironmentID: target.ID}); !errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
+		t.Fatalf("reserved target allowed a new application: %v", err)
+	}
+	if err := s.UpdateApplicationNamespaceMaintenance(task, model.NamespaceMoveRouted, ""); err != nil {
+		t.Fatal(err)
+	}
+	move.MaintenanceID = task.ID
+	if err := s.AdoptApplicationNamespace(move); err != nil {
+		t.Fatal(err)
+	}
+	adopted, err := s.GetApplication(app.ID)
+	if err != nil || adopted.EnvironmentID != target.ID || adopted.IngressEnvironmentID != source.ID || adopted.IngressNamespace != source.Namespace {
+		t.Fatalf("adopted application: %+v, %v", adopted, err)
+	}
+	binding, err := s.GetManagedDomain(domain.ID)
+	if err != nil || binding.EnvironmentID != source.ID || binding.Namespace != source.Namespace {
+		t.Fatalf("domain replaced or relocated: %+v, %v", binding, err)
+	}
+	if err := s.DeleteEnvironment(source.ID); err == nil {
+		t.Fatal("source environment still anchors the public ingress")
+	}
+	if err := s.CreateApplication(&model.Application{Name: app.Name, ProjectID: project.ID, EnvironmentID: source.ID}); err == nil {
+		t.Fatal("source environment allowed the anchored application name to be reused")
+	}
+	if history, err := s.ListReleases(app.ID); err != nil || len(history) != 1 || history[0].ID != release.ID {
+		t.Fatalf("release history: %+v, %v", history, err)
+	}
+}

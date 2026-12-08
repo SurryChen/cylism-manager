@@ -41,7 +41,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
     <SurfaceCard v-show="activeTab === 'access' && application" as="div" padding="none" class="detail-tab-card detail-access-card">
 
     <section v-if="application" class="detail-section">
-      <div class="section-heading"><div><h2>对外域名</h2><p>域名可以作为 HTTP Ingress 入口，也可以只保存为其他协议的访问标识。变更时仅同步实际启用的 Ingress。</p></div><div class="detail-heading-actions"><span class="detail-count">{{ endpoints.length }} 个域名</span><button class="btn btn-sm" @click="openCertificateManagement">导入/申请域名</button><button class="btn btn-sm btn-primary" @click="openEndpointEditor()">绑定域名</button></div></div>
+      <div class="section-heading"><div><h2>对外域名</h2><p v-if="application?.ingress_namespace">入口和证书保留在 {{ application.ingress_namespace }}，流量转发至当前运行环境。</p><p v-else>域名可以作为 HTTP Ingress 入口，也可以只保存为其他协议的访问标识。变更时仅同步实际启用的 Ingress。</p></div><div class="detail-heading-actions"><span class="detail-count">{{ endpoints.length }} 个域名</span><button class="btn btn-sm" @click="openCertificateManagement">导入/申请域名</button><button class="btn btn-sm btn-primary" @click="openEndpointEditor()">绑定域名</button></div></div>
       <div v-if="endpoints.length" class="endpoint-list"><div v-for="endpoint in endpoints" :key="endpoint.id" class="endpoint-row"><div><a v-if="endpoint.ingress_enabled !== false" class="endpoint-url" href="#" @click.prevent="openApplicationEndpoint(endpoint)">{{ endpoint.domain }}</a><span v-else class="endpoint-url endpoint-metadata">{{ endpoint.domain }}</span><small>{{ endpoint.path || '/' }} · Service {{ endpoint.service_port }} · {{ endpoint.protocol || 'TCP' }} · {{ endpoint.tls_enabled ? 'HTTPS' : 'HTTP' }} · {{ endpoint.ingress_enabled === false ? '仅域名标识' : 'Ingress' }} · <span class="endpoint-mode">{{ endpointAccessLabel(endpoint) }}</span></small></div><div class="btn-group"><button v-if="isProtectedConsole(endpoint) && endpoint.ingress_enabled !== false" class="btn btn-sm" @click="openLocalDebugEditor(endpoint)">本地联调</button><button class="btn btn-sm" @click="openEndpointEditor(endpoint)"><Pencil :size="14" /> 编辑</button><button class="btn btn-sm btn-danger" @click="removeEndpoint(endpoint)">解绑</button></div></div></div>
       <div v-else class="empty-inline">当前应用仅限集群内访问</div>
     </section>
@@ -230,6 +230,7 @@ watch(releaseHistoryResource.error, cause => { if (cause) readError.value = caus
 const templates = ref([])
 const endpoints = ref([])
 const domains = ref([])
+const runtimeDomains = ref([])
 const registries = ref([])
 const configResources = ref([])
 const secretResources = ref([])
@@ -270,15 +271,18 @@ const applicationResource = useAsyncResource(async ({ signal }) => {
   const result = await getApplication(props.applicationID, { signal, omitReleases: true })
   const namespace = result.application?.environment?.namespace || ''
   const clusterID = result.application?.environment?.cluster_id
-  const [loadedTemplates, loadedEndpoints, loadedDomains, loadedRegistries, configmaps, secrets] = await Promise.all([
+  const environmentID = result.application?.environment_id
+  const ingressEnvironmentID = result.application?.ingress_environment_id
+  const [loadedTemplates, loadedEndpoints, loadedDomains, loadedRegistries, configmaps, secrets, loadedRuntimeDomains] = await Promise.all([
     getDeploymentTemplates(props.applicationID, { signal }),
     getApplicationEndpoints(props.applicationID, { signal }),
-    getManagedDomains({ environmentID: result.application?.environment_id }, { signal }),
+    getManagedDomains({ environmentID: ingressEnvironmentID || environmentID }, { signal }),
     getImageRegistries({ projectID: result.application?.project_id }, { signal }),
     clusterID ? getApplicationConfigResources(clusterID, namespace, { signal }) : Promise.resolve([]),
     clusterID ? getApplicationSecretResources(clusterID, namespace, { signal }) : Promise.resolve([]),
+    ingressEnvironmentID ? getManagedDomains({ environmentID }, { signal }) : Promise.resolve(null),
   ])
-  return { result, loadedTemplates, loadedEndpoints, loadedDomains, loadedRegistries, configmaps, secrets }
+  return { result, loadedTemplates, loadedEndpoints, loadedDomains, loadedRegistries, configmaps, secrets, loadedRuntimeDomains }
 }, null)
 const releaseHistoryPolling = usePolling(refreshReleaseHistory, { interval: 5000 })
 const storageResource = useAsyncResource(({ signal }, clusterID, namespace) => Promise.all([
@@ -287,13 +291,12 @@ const storageResource = useAsyncResource(({ signal }, clusterID, namespace) => P
   getClusterServers({ signal }),
 ]), null)
 
-const readyDomains = computed(() => domains.value.filter(domain => domain.enabled && domain.certificate?.status === 'Ready'))
 const endpointDomains = computed(() => domains.value.filter(domain => domain.enabled && (!endpointForm.value.ingress_enabled || !endpointForm.value.tls_enabled || domain.certificate?.status === 'Ready')))
 const endpointServicePorts = computed(() => {
   const template = templates.value.find(item => item.is_default) || templates.value.find(item => item.enabled) || templates.value[0]
   return template ? servicePortsFromSpec(template.spec?.service, template.spec?.container_port || 8080) : []
 })
-const readyTLSCertificates = computed(() => readyDomains.value.filter(domain => domain.tls_secret_name))
+const readyTLSCertificates = computed(() => runtimeDomains.value.filter(domain => domain.enabled && domain.certificate?.status === 'Ready' && domain.tls_secret_name))
 const templateDependencies = computed(() => templates.value.flatMap(template => (template.spec?.file_mounts || []).map((mount, index) => {
   if (mount.source_type === 'application_config' || mount.source_type === 'application_secret') {
     const isSecret = mount.source_type === 'application_secret'
@@ -427,7 +430,7 @@ async function loadApplication() {
     if (applicationResource.error.value) readError.value = applicationResource.error.value.message || '加载应用详情失败'
     return
   }
-  const { result, loadedTemplates, loadedEndpoints, loadedDomains, loadedRegistries, configmaps, secrets } = loaded
+  const { result, loadedTemplates, loadedEndpoints, loadedDomains, loadedRegistries, configmaps, secrets, loadedRuntimeDomains } = loaded
   application.value = result.application
   activeRelease.value = result.active_release || null
   capabilityItems.value = (result.application.capabilities || []).map(value => ({ value }))
@@ -437,6 +440,7 @@ async function loadApplication() {
   templates.value = loadedTemplates || []
   endpoints.value = loadedEndpoints || []
   domains.value = loadedDomains || []
+  runtimeDomains.value = loadedRuntimeDomains || domains.value
   registries.value = loadedRegistries || []
   configResources.value = configmaps || []
   secretResources.value = secrets || []
@@ -550,7 +554,7 @@ async function openCertificateManagement() {
   if (!application.value) return
   await router.push({ path: '/applications/domains', query: {
     project_id: application.value.project_id,
-    environment_id: application.value.environment_id,
+    environment_id: activeTab.value === 'access' ? application.value.ingress_environment_id || application.value.environment_id : application.value.environment_id,
     application_id: props.applicationID,
     return_tab: activeTab.value,
     ...(sourcePath.value ? { return_to: sourcePath.value } : {}),

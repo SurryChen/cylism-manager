@@ -1,6 +1,7 @@
 <template>
   <BaseModal teleport open title="迁移运行环境" :show-close="!busy" :close-on-overlay="!busy" :close-on-escape="!busy" @close="$emit('close')">
     <EmptyState v-if="loading" variant="loading" message="正在读取运行环境..." />
+    <EmptyState v-else-if="options?.maintenance?.parallel" message="请在项目的「环境与部署 → 复制环境并切流」继续迁移" />
     <EmptyState v-else-if="!options?.release" message="应用暂无可迁移的成功发布" />
     <EmptyState v-else-if="!options.targets.length" message="所属项目暂无同集群的其他运行环境" />
     <template v-else>
@@ -108,7 +109,7 @@ const phaseMessage = computed(() => ({
 onMounted(async () => {
   try {
     options.value = await getApplicationNamespaceMoveOptions(props.applicationId)
-    if (options.value.maintenance) targetID.value = options.value.maintenance.target_environment_id
+    if (options.value.maintenance && !options.value.maintenance.parallel) targetID.value = options.value.maintenance.target_environment_id
   } catch (error) {
     emit('close')
     emit('error', error.message || '读取迁移选项失败')

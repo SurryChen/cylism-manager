@@ -325,7 +325,7 @@ func applicationContext(application *model.Application, sequence uint) Applicati
 	return ApplicationContext{
 		ProjectID: application.Project.ID, EnvironmentID: application.Environment.ID,
 		ProjectName: application.Project.Name, EnvironmentName: application.Environment.Name,
-		ApplicationName: application.Name, Namespace: application.Environment.Namespace, ReleaseSequence: sequence, WorkloadKind: application.WorkloadKind,
+		ApplicationName: application.Name, Namespace: application.Environment.Namespace, IngressNamespace: application.IngressNamespace, ReleaseSequence: sequence, WorkloadKind: application.WorkloadKind,
 	}
 }
 

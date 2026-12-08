@@ -18,6 +18,7 @@ func registerApplicationRoutes(r *gin.Engine, apiGroup *gin.RouterGroup, h *appl
 	projects.GET("/environments/namespace-conflicts", h.ListEnvironmentNamespaceConflicts)
 	projects.POST("/:projectID/environments", h.CreateEnvironment)
 	projects.PUT("/:projectID/environments/:environmentID", h.UpdateEnvironment)
+	projects.POST("/:projectID/environments/:environmentID/copy", h.CopyEnvironment)
 	projects.POST("/:projectID/environments/:environmentID/sync-namespace", h.HandleEnvironment((*applicationapi.ApplicationHandler).SyncEnvironmentNamespace))
 	projects.DELETE("/:projectID/environments/:environmentID", h.DeleteEnvironment)
 

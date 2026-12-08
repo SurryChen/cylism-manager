@@ -200,6 +200,10 @@ export function syncProjectEnvironmentNamespace(projectID, environmentID, option
   return postRequest(`/projects/${segment(projectID)}/environments/${segment(environmentID)}/sync-namespace`, undefined, options)
 }
 
+export function copyProjectEnvironment(projectID, sourceID, body, options) {
+  return postRequest(`/projects/${segment(projectID)}/environments/${segment(sourceID)}/copy`, body, options)
+}
+
 export function createRelease(applicationID, payload, options) {
   return postRequest(`/applications/${segment(applicationID)}/releases`, payload, options)
 }

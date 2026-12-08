@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
 )
@@ -116,6 +117,17 @@ func (a *KubernetesApplier) Preflight(ctx context.Context, application Applicati
 	}
 	if namespace.Status.Phase != corev1.NamespaceActive {
 		return fmt.Errorf("环境命名空间 %q 未就绪", application.Namespace)
+	}
+	if application.IngressNamespace != "" {
+		if a.migrations == nil {
+			return fmt.Errorf("无法检查跨环境入口")
+		}
+		service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: application.ApplicationName, Namespace: application.Namespace},
+			Spec: corev1.ServiceSpec{Type: corev1.ServiceType(normalizeServiceType(spec.Service.Type)), Ports: renderServicePorts(spec.Service.PortSpecs())}}
+		client := k8sclient.Client{Clientset: a.migrations}
+		if err := client.CheckAnchoredApplicationService(ctx, application.IngressNamespace, service); err != nil {
+			return err
+		}
 	}
 	if spec.NodeName != "" {
 		if _, err := a.preflight.GetNode(ctx, spec.NodeName); err != nil {
@@ -332,6 +344,13 @@ func (a *KubernetesApplier) SyncApplicationEndpoints(ctx context.Context, applic
 			publicEndpoints = append(publicEndpoints, endpoint)
 		}
 	}
+	if application.IngressNamespace != "" {
+		if len(publicEndpoints) == 0 {
+			return fmt.Errorf("应用使用跨环境入口，不能移除最后一条路由")
+		}
+		ingress := applicationEndpointsIngress(application, publicEndpoints, servicePort)
+		return a.resources.ApplyIngress(ctx, ingress)
+	}
 	if len(publicEndpoints) == 0 {
 		return a.RemoveEndpoint(ctx, application)
 	}
@@ -339,6 +358,9 @@ func (a *KubernetesApplier) SyncApplicationEndpoints(ctx context.Context, applic
 }
 
 func (a *KubernetesApplier) RemoveEndpoint(ctx context.Context, application ApplicationContext) error {
+	if application.IngressNamespace != "" {
+		return fmt.Errorf("应用使用跨环境入口，不能删除原网关路由")
+	}
 	if a.endpoints == nil {
 		return fmt.Errorf("Kubernetes 客户端未初始化")
 	}
@@ -779,7 +801,11 @@ func (a *KubernetesApplier) certificateReady(ctx context.Context, application Ap
 	if endpoint.ManagedCertificateName != "" {
 		certificateName = endpoint.ManagedCertificateName
 	}
-	ready, err := a.diagnostics.CertificateReady(ctx, application.Namespace, certificateName)
+	namespace := application.Namespace
+	if application.IngressNamespace != "" {
+		namespace = application.IngressNamespace
+	}
+	ready, err := a.diagnostics.CertificateReady(ctx, namespace, certificateName)
 	if err != nil {
 		return false, fmt.Errorf("读取 Certificate 状态: %w", err)
 	}

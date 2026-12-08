@@ -150,6 +150,10 @@ func (h *ApplicationHandler) MoveApplicationNamespace(c *gin.Context) {
 			}
 		}
 	}
+	if task != nil && task.Parallel {
+		apiShared.Conflict(c, "请在项目的「环境与部署」中继续复制与切流")
+		return
+	}
 	if task != nil && input.Action == "prepare" {
 		apiShared.Conflict(c, model.ErrApplicationNamespaceMaintenanceActive.Error())
 		return

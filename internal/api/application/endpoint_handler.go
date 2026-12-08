@@ -299,7 +299,7 @@ func (h *ApplicationHandler) prepareApplicationEndpoint(ctx context.Context, app
 	if err != nil || !domain.Enabled {
 		return nil, fmt.Errorf("域名不存在或已停用")
 	}
-	if domain.EnvironmentID == 0 || domain.EnvironmentID != app.EnvironmentID {
+	if domain.EnvironmentID == 0 || domain.EnvironmentID != app.EndpointEnvironmentID() {
 		return nil, fmt.Errorf("域名仅可用于当前应用环境")
 	}
 	path := strings.TrimSpace(req.Path)

@@ -189,14 +189,15 @@ type ValidationIssue struct {
 }
 
 type ApplicationContext struct {
-	ProjectID       uint
-	EnvironmentID   uint
-	ProjectName     string
-	EnvironmentName string
-	ApplicationName string
-	Namespace       string
-	ReleaseSequence uint
-	WorkloadKind    string
+	ProjectID        uint
+	EnvironmentID    uint
+	ProjectName      string
+	EnvironmentName  string
+	ApplicationName  string
+	Namespace        string
+	IngressNamespace string
+	ReleaseSequence  uint
+	WorkloadKind     string
 }
 
 type RenderedResources struct {

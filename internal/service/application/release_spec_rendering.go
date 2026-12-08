@@ -4,6 +4,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	k8sclient "github.com/cylism/cylism-manager/internal/k8s"
 	"github.com/cylism/cylism-manager/internal/model"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -12,10 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"path"
-	"slices"
-	"strconv"
-	"strings"
 )
 
 func RenderResources(context ApplicationContext, spec ReleaseSpec) (*RenderedResources, error) {
@@ -150,7 +152,7 @@ func RenderResources(context ApplicationContext, spec ReleaseSpec) (*RenderedRes
 		Spec:       serviceSpec,
 	}
 
-	if spec.Endpoint.Exposure == ExposurePublic {
+	if spec.Endpoint.Exposure == ExposurePublic && context.IngressNamespace == "" {
 		primaryTCPPort, _ := spec.Service.PrimaryTCPPort()
 		result.Ingress = endpointIngress(context, spec.Endpoint, primaryTCPPort.Port)
 	}
@@ -277,6 +279,12 @@ func applicationEndpointsIngress(context ApplicationContext, endpoints []model.A
 		ObjectMeta: metav1.ObjectMeta{Name: context.ApplicationName, Namespace: context.Namespace, Labels: managedLabels(context)},
 		Spec:       networkingv1.IngressSpec{},
 	}
+	backend := context.ApplicationName
+	if context.IngressNamespace != "" {
+		ingress.Namespace = context.IngressNamespace
+		backend = k8sclient.ApplicationCutoverServiceName(context.ApplicationName)
+		k8sclient.MarkAnchoredApplicationIngress(ingress)
+	}
 	tlsEntries := make(map[string]int)
 	for _, endpoint := range endpoints {
 		if strings.TrimSpace(endpoint.Domain) == "" {
@@ -294,7 +302,7 @@ func applicationEndpointsIngress(context ApplicationContext, endpoints []model.A
 			Host: endpoint.Domain,
 			IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{Paths: []networkingv1.HTTPIngressPath{{
 				Path: path, PathType: &pathType,
-				Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: context.ApplicationName, Port: networkingv1.ServiceBackendPort{Number: backendPort}}},
+				Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: backend, Port: networkingv1.ServiceBackendPort{Number: backendPort}}},
 			}}}},
 		})
 		if !endpoint.TLSEnabled {

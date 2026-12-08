@@ -550,6 +550,7 @@ POST /api/products/clear
 POST /api/products/website-icon
 POST /api/projects
 POST /api/projects/:projectID/environments
+POST /api/projects/:projectID/environments/:environmentID/copy
 POST /api/projects/:projectID/environments/:environmentID/sync-namespace
 POST /api/registry-proxies
 POST /api/registry-proxies/:id/cleanup

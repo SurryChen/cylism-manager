@@ -230,7 +230,7 @@ func (h *ApplicationHandler) GetRelease(c *gin.Context) {
 }
 
 func applicationContextFor(app *model.Application) applicationservice.ApplicationContext {
-	return applicationservice.ApplicationContext{ProjectID: app.ProjectID, EnvironmentID: app.EnvironmentID, ProjectName: app.Project.Name, EnvironmentName: app.Environment.Name, ApplicationName: app.Name, Namespace: app.Environment.Namespace, WorkloadKind: app.WorkloadKind}
+	return applicationservice.ApplicationContext{ProjectID: app.ProjectID, EnvironmentID: app.EnvironmentID, ProjectName: app.Project.Name, EnvironmentName: app.Environment.Name, ApplicationName: app.Name, Namespace: app.Environment.Namespace, IngressNamespace: app.IngressNamespace, WorkloadKind: app.WorkloadKind}
 }
 
 func validateImageRepository(image string) error {

@@ -286,7 +286,7 @@ func (h *ApplicationHandler) DeleteEnvironment(c *gin.Context) {
 		return
 	}
 	if err := h.applications.DeleteEnvironment(environmentID); err != nil {
-		apiShared.DBError(c, err.Error())
+		apiShared.Conflict(c, err.Error())
 		return
 	}
 	apiShared.Success(c, gin.H{"id": environmentID})

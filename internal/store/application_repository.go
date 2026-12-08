@@ -142,6 +142,9 @@ func (s *Store) UpdateEnvironment(environment *model.Environment) error {
 			return err
 		}
 		if current.Namespace != environment.Namespace || current.ClusterID != environment.ClusterID {
+			if err := ensureNoAnchoredIngress(tx, environment.ID); err != nil {
+				return err
+			}
 			if err := ensureNoEnvironmentNamespaceMaintenance(tx, environment.ID); err != nil {
 				return err
 			}
@@ -159,6 +162,9 @@ func (s *Store) UpdateEnvironment(environment *model.Environment) error {
 
 func (s *Store) DeleteEnvironment(id uint) error {
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := ensureNoAnchoredIngress(tx, id); err != nil {
+			return err
+		}
 		if err := ensureNoEnvironmentNamespaceMaintenance(tx, id); err != nil {
 			return err
 		}
@@ -256,7 +262,19 @@ func (s *Store) CreateApplication(application *model.Application) error {
 	if err := application.SetCapabilities(application.Capabilities); err != nil {
 		return err
 	}
-	return s.db.Create(application).Error
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := checkNamespaceMoveDestination(tx, application.EnvironmentID, application.Name, 0); err != nil {
+			return err
+		}
+		var anchors int64
+		if err := tx.Model(&model.Application{}).Where("ingress_environment_id = ? AND name = ?", application.EnvironmentID, application.Name).Count(&anchors).Error; err != nil {
+			return err
+		}
+		if anchors != 0 {
+			return fmt.Errorf("同名应用仍使用此环境的域名入口")
+		}
+		return tx.Create(application).Error
+	})
 }
 
 // DeleteUnreleasedApplication removes a draft component and its local configuration.
