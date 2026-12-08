@@ -129,7 +129,12 @@ func TestAdoptApplicationNamespaceAfterProjectTransfer(t *testing.T) {
 	}
 }
 
-func TestAdoptParallelEnvironmentKeepsOriginalIngressAndReleaseHistory(t *testing.T) {
+func TestAdoptParallelEnvironment(t *testing.T) {
+	t.Run("moves the domain binding", func(t *testing.T) { testAdoptParallelEnvironment(t, false) })
+	t.Run("keeps an existing bridge", func(t *testing.T) { testAdoptParallelEnvironment(t, true) })
+}
+
+func testAdoptParallelEnvironment(t *testing.T, keepIngress bool) {
 	s := setupTestDB(t)
 	project := model.Project{Name: "用户中心", OwnerID: 1}
 	if err := s.CreateProject(&project); err != nil {
@@ -159,7 +164,7 @@ func TestAdoptParallelEnvironmentKeepsOriginalIngressAndReleaseHistory(t *testin
 		t.Fatal(err)
 	}
 	move := model.ApplicationNamespaceMove{ApplicationID: app.ID, SourceEnvironmentID: source.ID, TargetEnvironmentID: target.ID,
-		ReleaseID: release.ID, OwnerID: project.OwnerID, DomainIDs: []uint{domain.ID}, KeepIngress: true}
+		ReleaseID: release.ID, OwnerID: project.OwnerID, DomainIDs: []uint{domain.ID}, Parallel: true, KeepIngress: keepIngress}
 	task, err := s.BeginApplicationNamespaceMaintenance(move, "{}")
 	if err != nil || !task.Parallel {
 		t.Fatalf("parallel checkpoint: %+v, %v", task, err)
@@ -175,18 +180,29 @@ func TestAdoptParallelEnvironmentKeepsOriginalIngressAndReleaseHistory(t *testin
 		t.Fatal(err)
 	}
 	adopted, err := s.GetApplication(app.ID)
-	if err != nil || adopted.EnvironmentID != target.ID || adopted.IngressEnvironmentID != source.ID || adopted.IngressNamespace != source.Namespace {
+	if err != nil || adopted.EnvironmentID != target.ID {
 		t.Fatalf("adopted application: %+v, %v", adopted, err)
 	}
+	wantBinding := target
+	if keepIngress {
+		wantBinding = source
+		if adopted.IngressEnvironmentID != source.ID || adopted.IngressNamespace != source.Namespace {
+			t.Fatal("legacy ingress anchor was not preserved")
+		}
+	} else if adopted.IngressEnvironmentID != 0 || adopted.IngressNamespace != "" {
+		t.Fatal("direct route created an ingress anchor")
+	}
 	binding, err := s.GetManagedDomain(domain.ID)
-	if err != nil || binding.EnvironmentID != source.ID || binding.Namespace != source.Namespace {
-		t.Fatalf("domain replaced or relocated: %+v, %v", binding, err)
+	if err != nil || binding.EnvironmentID != wantBinding.ID || binding.Namespace != wantBinding.Namespace {
+		t.Fatalf("domain did not follow the ingress: %+v, %v", binding, err)
 	}
-	if err := s.DeleteEnvironment(source.ID); err == nil {
-		t.Fatal("source environment still anchors the public ingress")
-	}
-	if err := s.CreateApplication(&model.Application{Name: app.Name, ProjectID: project.ID, EnvironmentID: source.ID}); err == nil {
-		t.Fatal("source environment allowed the anchored application name to be reused")
+	if keepIngress {
+		if err := s.DeleteEnvironment(source.ID); err == nil {
+			t.Fatal("source environment still anchors the public ingress")
+		}
+		if err := s.CreateApplication(&model.Application{Name: app.Name, ProjectID: project.ID, EnvironmentID: source.ID}); err == nil {
+			t.Fatal("source environment allowed the anchored application name to be reused")
+		}
 	}
 	if history, err := s.ListReleases(app.ID); err != nil || len(history) != 1 || history[0].ID != release.ID {
 		t.Fatalf("release history: %+v, %v", history, err)

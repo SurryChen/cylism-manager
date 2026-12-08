@@ -1,10 +1,17 @@
 package k8s
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cylism/cylism-manager/internal/model"
 	appsv1 "k8s.io/api/apps/v1"
@@ -79,9 +86,12 @@ func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T
 		Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"token": []byte("test-token")}}
 	rs := newReplicaSet(source)
 	pod := newPod(rs)
-	clientset := fake.NewSimpleClientset(source, rs, pod, service, newSlice(service, pod), secret, route, class, gateway)
+	certificate := environmentCopyTestCertificate(t, "account.example.com")
+	route.Spec.TLS = []networkingv1.IngressTLS{{Hosts: []string{"account.example.com"}, SecretName: certificate.Name}}
+	clientset := fake.NewSimpleClientset(source, rs, pod, service, newSlice(service, pod), secret, certificate, route, class, gateway)
 	client := &Client{Clientset: clientset}
-	plan, err := client.PlanApplicationEnvironmentCopy(ctx, move, []model.ApplicationEndpoint{{Domain: "account.example.com", ServicePort: 80}})
+	plan, err := client.PlanApplicationEnvironmentCopy(ctx, move, []model.ApplicationEndpoint{{Domain: "account.example.com", ServicePort: 80,
+		TLSEnabled: true, TLSSecretName: certificate.Name}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,50 +176,152 @@ func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T
 		t.Fatalf("target not ready: %+v, %v", status, err)
 	}
 	if atTarget, err := client.RouteApplicationEnvironmentCopy(ctx, move, plan, "17", "switch"); err == nil || atTarget {
-		t.Fatalf("cutover allowed with unsupported gateway: atTarget = %v, %v", atTarget, err)
+		t.Fatalf("cutover allowed without a staged ingress: atTarget = %v, %v", atTarget, err)
 	}
-	if _, err := clientset.CoreV1().Services("testing").Get(ctx, ApplicationCutoverServiceName(move.Name), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("blocked cutover created a bridge: %v", err)
+	createAttempts := 0
+	clientset.PrependReactor("create", "ingresses", func(action ktesting.Action) (bool, runtime.Object, error) {
+		createAttempts++
+		switch createAttempts {
+		case 1:
+			return true, nil, fmt.Errorf("admission rejected two ingresses for this host")
+		case 2:
+			// This client-go fake treats dry-run as a normal create.
+			return true, action.(ktesting.CreateAction).GetObject(), nil
+		}
+		return false, nil, nil
+	})
+	if status, err := client.PrepareApplicationEnvironmentCopyRoute(ctx, move, plan, "17", true); err == nil || status.Prepared {
+		t.Fatalf("expected admission failure: %+v, %v", status, err)
 	}
-	gateway.Spec.Template.Spec.Containers[0].Args = []string{"--providers.kubernetesingress.allowExternalNameServices=true"}
-	if _, err := clientset.AppsV1().Deployments("kube-system").Update(ctx, gateway, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
+	ingresses := clientset.NetworkingV1().Ingresses("testing")
+	current, err := ingresses.Get(ctx, move.Name, metav1.GetOptions{})
+	if err != nil || current.UID != route.UID {
+		t.Fatalf("rejected dry run disturbed original ingress: %v", err)
+	}
+	targetIngresses := clientset.NetworkingV1().Ingresses("production")
+	for range 2 {
+		if status, err := client.PrepareApplicationEnvironmentCopyRoute(ctx, move, plan, "17", true); err != nil || !status.Prepared || status.Legacy {
+			t.Fatalf("stage target ingress: %+v, %v", status, err)
+		}
+	}
+	standby, err := targetIngresses.Get(ctx, move.Name, metav1.GetOptions{})
+	if err != nil || standby.Annotations[environmentCopyPriorityAnnotation] != "1" ||
+		standby.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name != move.Name {
+		t.Fatalf("expected a low-priority ingress using the local Service: %v", err)
+	}
+	preparedTLS, err := clientset.CoreV1().Secrets("production").Get(ctx, certificate.Name, metav1.GetOptions{})
+	if err != nil || validateEnvironmentCopyTLSSecret(preparedTLS, []string{"account.example.com"}) != nil {
+		t.Fatalf("target TLS was not prepared: %v", err)
 	}
 	for _, action := range []string{"switch", "switch", "verify"} {
 		if switched, err := client.RouteApplicationEnvironmentCopy(ctx, move, plan, "17", action); err != nil || !switched {
 			t.Fatalf("%s: switched = %v, %v", action, switched, err)
 		}
 	}
-	ingresses := clientset.NetworkingV1().Ingresses("testing")
-	current, err := ingresses.Get(ctx, move.Name, metav1.GetOptions{})
-	if err != nil || current.UID != route.UID || current.Spec.Rules[0].Host != route.Spec.Rules[0].Host ||
-		current.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name != ApplicationCutoverServiceName(move.Name) {
-		t.Fatalf("original ingress did not retain identity and update its backend: %v", err)
+	current, err = ingresses.Get(ctx, move.Name, metav1.GetOptions{})
+	if err != nil || current.UID != route.UID || current.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name != move.Name {
+		t.Fatalf("switch modified the original ingress: %v", err)
 	}
-	if _, err := clientset.NetworkingV1().Ingresses("production").Get(ctx, move.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("unexpected duplicate ingress: %v", err)
-	}
-	if err := client.CheckAnchoredApplicationService(ctx, "testing", targetService); err != nil {
-		t.Fatal(err)
-	}
-	changed := targetService.DeepCopy()
-	changed.Spec.Ports[0].Port = 8080
-	if err := client.CheckAnchoredApplicationService(ctx, "testing", changed); err == nil {
-		t.Fatal("accepted a release that drops the public port")
+	if _, err := clientset.CoreV1().Services("testing").Get(ctx, ApplicationCutoverServiceName(move.Name), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("unexpected legacy bridge: %v", err)
 	}
 	for range 2 {
 		if atTarget, err := client.RouteApplicationEnvironmentCopy(ctx, move, plan, "17", "rollback"); err != nil || atTarget {
 			t.Fatalf("rollback: atTarget = %v, %v", atTarget, err)
 		}
 	}
-	current, err = ingresses.Get(ctx, move.Name, metav1.GetOptions{})
-	if err != nil || current.UID != route.UID || current.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name != move.Name {
-		t.Fatalf("rollback did not restore source backend: %v", err)
+	standby, err = targetIngresses.Get(ctx, move.Name, metav1.GetOptions{})
+	if err != nil || standby.Annotations[environmentCopyPriorityAnnotation] != "1" || standby.Annotations[environmentCopyRoutedAtAnnotation] != "" {
+		t.Fatalf("rollback did not lower the target ingress priority: %v", err)
+	}
+	if _, err := client.FinalizeApplicationEnvironmentCopyRoute(ctx, move, plan, "17"); err == nil {
+		t.Fatal("finalized a rolled-back route")
+	}
+	if switched, err := client.RouteApplicationEnvironmentCopy(ctx, move, plan, "17", "switch"); err != nil || !switched {
+		t.Fatalf("switch after rollback: %v, %v", switched, err)
+	}
+	gateway.Spec.Template.Spec.Containers[0].Args = []string{"--accesslog=true", "--accesslog.format=json"}
+	if _, err := clientset.AppsV1().Deployments("kube-system").Update(ctx, gateway, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.FinalizeApplicationEnvironmentCopyRoute(ctx, move, plan, "17"); err == nil {
+		t.Fatal("removed the fallback without traffic verification")
+	}
+	if _, err := ingresses.Get(ctx, move.Name, metav1.GetOptions{}); err != nil {
+		t.Fatalf("traffic verification failure disturbed the fallback: %v", err)
+	}
+	gateway.Spec.Template.Spec.Containers[0].Args = nil
+	if _, err := clientset.AppsV1().Deployments("kube-system").Update(ctx, gateway, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if keepIngress, err := client.FinalizeApplicationEnvironmentCopyRoute(ctx, move, plan, "17"); err != nil || keepIngress {
+			t.Fatalf("finalize: keepIngress = %v, %v", keepIngress, err)
+		}
+	}
+	if _, err := ingresses.Get(ctx, move.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("old ingress was not retired: %v", err)
+	}
+	if _, err := targetIngresses.Get(ctx, move.Name, metav1.GetOptions{}); err != nil {
+		t.Fatalf("target ingress is missing: %v", err)
 	}
 	stillRunning, err := clientset.AppsV1().Deployments("testing").Get(ctx, move.Name, metav1.GetOptions{})
 	if err != nil || *stillRunning.Spec.Replicas != replicas {
 		t.Fatalf("source was modified: %v", err)
 	}
+}
+
+func TestEnvironmentCopyTrafficRequiresSuccessfulTargetHTTPSAfterSwitch(t *testing.T) {
+	pathType := networkingv1.PathTypePrefix
+	ingress := &networkingv1.Ingress{Spec: networkingv1.IngressSpec{
+		TLS: []networkingv1.IngressTLS{{Hosts: []string{"account.example.com"}}},
+		Rules: []networkingv1.IngressRule{{Host: "account.example.com", IngressRuleValue: networkingv1.IngressRuleValue{
+			HTTP: &networkingv1.HTTPIngressRuleValue{Paths: []networkingv1.HTTPIngressPath{{Path: "/api", PathType: &pathType,
+				Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "account", Port: networkingv1.ServiceBackendPort{Number: 80}}}}}},
+		}}},
+	}}
+	since := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	entry := func(at time.Time, service, scheme, path string, origin int) []byte {
+		return fmt.Appendf(nil, `{"StartUTC":%q,"RequestHost":"account.example.com","RequestPath":%q,"RequestScheme":%q,"ServiceName":%q,"DownstreamStatus":200,"OriginStatus":%d}`,
+			at.Format(time.RFC3339), path, scheme, service, origin)
+	}
+	const target = "production-account-80@kubernetes"
+	for _, candidate := range [][]byte{
+		entry(since.Add(-time.Second), target, "https", "/api/health", 200),
+		entry(since, "testing-account-80@kubernetes", "https", "/api/health", 200),
+		entry(since, target, "http", "/api/health", 200),
+		entry(since, target, "https", "/api/health", 0),
+	} {
+		if environmentCopyTrafficObserved(candidate, "production", ingress, since) {
+			t.Fatalf("accepted incomplete verification: %s", candidate)
+		}
+	}
+	if !environmentCopyTrafficObserved(entry(since, target, "https", "/api/health", 200), "production", ingress, since) {
+		t.Fatal("did not recognize verified target traffic")
+	}
+}
+
+func environmentCopyTestCertificate(t *testing.T, host string) *corev1.Secret {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{host}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "account-tls", Namespace: "testing"}, Type: corev1.SecretTypeTLS,
+		Data: map[string][]byte{
+			corev1.TLSCertKey:       pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			corev1.TLSPrivateKeyKey: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: privateKey}),
+		}}
 }
 
 func TestNamespaceWorkloadConflictRejectsConcurrentSpecChange(t *testing.T) {

@@ -19,7 +19,7 @@
       <span class="cell-secondary">{{ productionNamespace }}</span>
       <button type="submit" class="btn btn-sm" :disabled="!!busy">新建正式环境</button>
     </form>
-    <p v-if="checked && rows.length" class="cell-secondary copy-summary">目标副本沿用当前运行镜像。可通过表中的目标 Service 在集群内验证。切流只更新公开域名后端，集群内调用地址需单独核对。接管后原命名空间仍保留域名入口和证书。</p>
+    <p v-if="checked && rows.length" class="cell-secondary copy-summary">可通过目标 Service 验证应用，再准备备用入口。切流后可切回来源环境。接管时迁移域名绑定，原副本保留供集群内调用。</p>
     <EmptyState v-if="busy === 'check' && !rows.length" variant="loading" message="正在预检应用..." />
     <EmptyState v-else-if="checked && !rows.length" message="来源环境没有可预检的应用" />
     <div v-else-if="rows.length" class="table-wrap copy-table">
@@ -47,9 +47,10 @@
             <td>
               <div class="copy-actions">
                 <button v-if="item.phase === 'preparing' && !item.running" class="btn btn-sm btn-primary" :disabled="!!busy || !canPrepare(item)" @click="confirm('prepare', [item])">{{ item.error ? '重试预配' : '继续预配' }}</button>
-                <button v-if="['prepared', 'switching'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision || !item.ready || !!item.cutover_error" @click="confirm('switch', [item])">{{ item.phase === 'switching' ? '重试切流' : '切流' }}</button>
+                <button v-if="item.phase === 'prepared' && item.ready && !item.route_ready && !item.legacy_route" class="btn btn-sm btn-primary" :disabled="!!busy || !item.revision" @click="confirm('prepare_route', [item])">准备目标入口</button>
+                <button v-if="['prepared', 'switching'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision || !item.ready || !item.route_ready || !!item.cutover_error" @click="confirm('switch', [item])">{{ item.phase === 'switching' ? '重试切流' : '切流' }}</button>
                 <button v-if="['switching', 'routed'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision" @click="confirm('rollback', [item])">切回</button>
-                <button v-if="item.phase === 'routed'" class="btn btn-sm btn-primary" :disabled="!!busy || !item.revision || !item.ready || !!item.cutover_error" @click="confirm('adopt', [item])">接管</button>
+                <button v-if="item.phase === 'routed'" class="btn btn-sm btn-primary" :disabled="!!busy || !item.revision || !item.ready || !item.route_ready || !!item.cutover_error" @click="confirm('adopt', [item])">接管</button>
                 <button v-if="['preparing', 'prepared', 'canceling'].includes(item.phase)" class="btn btn-sm" :disabled="!!busy || !item.revision || item.running" @click="confirm('cancel', [item])">{{ item.phase === 'canceling' ? '重试取消' : '取消预配' }}</button>
               </div>
             </td>
@@ -58,7 +59,7 @@
       </DataTable>
     </div>
     <template #actions>
-      <button v-if="rows.some(item => item.cutover_error) && source?.cluster_id" class="btn gateway-settings" :disabled="!!busy" @click="gatewayOpen = true">配置切流网关</button>
+      <button v-if="rows.some(item => item.legacy_route && item.cutover_error) && source?.cluster_id" class="btn gateway-settings" :disabled="!!busy" @click="gatewayOpen = true">配置切流网关</button>
       <button class="btn" :disabled="!!busy" @click="emit('close')">关闭</button>
       <button class="btn" :disabled="!!busy || !targetID" @click="check">{{ checked ? '刷新状态' : '预检' }}</button>
       <button class="btn btn-primary" :disabled="!!busy || !selectedItems.length || selectedItems.length > 20" @click="confirm('prepare', selectedItems)">预配所选{{ selectedItems.length ? ' · ' + selectedItems.length : '' }}</button>
@@ -115,11 +116,14 @@ const selectedItems = computed(() => rows.value.filter(item => selected.value.in
 
 function status(item) {
   if (item.phase === 'adopted') return '目标环境已接管'
-  if (item.phase === 'routed') return '入口已切换'
+  if (item.phase === 'routed') return '待验证公开入口'
   if (item.phase === 'switching') return '切流待确认'
   if (item.phase === 'canceling') return '取消预配中'
   if (item.phase === 'preparing') return item.error ? '预配待重试' : '预配中'
-  if (item.phase === 'prepared') return item.ready ? '目标已就绪' : '等待目标就绪'
+  if (item.phase === 'prepared') {
+    if (!item.ready) return '等待目标就绪'
+    return item.route_ready ? '备用入口已就绪' : '目标已就绪'
+  }
   return item.error ? '无法预配' : '可预配'
 }
 
@@ -148,14 +152,18 @@ async function check() {
 
 const prompts = {
   prepare: ['预配目标副本', '将复制应用引用的配置和 Secret，并启动同版本副本。请确认共享数据库、会话和后台任务允许两个环境同时运行。'],
-  switch: ['切换域名入口', '请确认已验证目标环境登录、数据读写等关键功能。确认后，现有公开域名转向目标环境，原副本继续运行以便切回。'],
+  prepare_route: ['准备目标入口', '将在目标环境准备 TLS 证书和低优先级入口。现有域名仍由来源入口承载。'],
+  switch: ['切换域名入口', '确认已通过目标 Service 验证关键功能后，提高目标入口优先级。切流后请访问表中列出的公开地址，验证登录和业务请求。'],
   rollback: ['切回来源环境', '现有公开域名会恢复指向来源环境。目标副本仍可用于排查。'],
-  adopt: ['接管应用部署', '请确认通过现有域名验证了关键功能。接管后，发布和回调使用目标环境，平台的切回操作结束。旧副本保留，集群内调用核对后可另行停用。'],
-  cancel: ['取消目标预配', '将删除预配的目标副本和 Service，已复制的配置和 Secret 保留供其他应用使用。'],
+  adopt: ['接管应用部署', '请确认通过公开域名验证了登录和关键功能。接管会移除来源入口，域名绑定和后续发布归属目标环境，并结束本次切回窗口。原副本和 Service 保留。'],
+  cancel: ['取消目标预配', '将移除备用入口、目标副本和 Service。已复制的配置和 Secret 保留供其他应用使用。'],
 }
 
 function confirm(action, items) {
-  const [title, message] = prompts[action]
+  const [title, defaultMessage] = prompts[action]
+  const message = action === 'adopt' && items[0].legacy_route
+    ? '请确认通过公开域名验证了关键功能。接管后，发布和回调使用目标环境，原命名空间仍承载入口，平台的切回操作结束。'
+    : defaultMessage
   confirmation.value = { action, items, title, message: items.map(item => item.name).join('、') + '。' + message }
 }
 

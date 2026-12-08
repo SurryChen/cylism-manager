@@ -19,9 +19,10 @@ import (
 
 type environmentCopyCluster interface {
 	PlanApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, []model.ApplicationEndpoint) (*k8s.ApplicationNamespaceMaintenancePlan, error)
-	CheckApplicationEnvironmentCopyGateway(context.Context) error
 	StageApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string, bool) (k8s.ApplicationNamespaceMoveStatus, error)
+	PrepareApplicationEnvironmentCopyRoute(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string, bool) (k8s.EnvironmentCopyRouteStatus, error)
 	RouteApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string, string) (bool, error)
+	FinalizeApplicationEnvironmentCopyRoute(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string) (bool, error)
 	CancelApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string) error
 }
 
@@ -41,6 +42,8 @@ type environmentCopyItem struct {
 	Routes       []string `json:"routes,omitempty"`
 	Revision     string   `json:"revision,omitempty"`
 	Ready        bool     `json:"ready"`
+	RouteReady   bool     `json:"route_ready"`
+	LegacyRoute  bool     `json:"legacy_route"`
 	Running      bool     `json:"running"`
 }
 
@@ -67,7 +70,7 @@ func (h *ApplicationHandler) CopyEnvironment(c *gin.Context) {
 	}
 	var input struct {
 		TargetID  uint                       `json:"target_environment_id" binding:"required"`
-		Action    string                     `json:"action" binding:"required,oneof=check prepare switch rollback adopt cancel"`
+		Action    string                     `json:"action" binding:"required,oneof=check prepare prepare_route switch rollback adopt cancel"`
 		Apps      []environmentCopySelection `json:"applications"`
 		Confirmed bool                       `json:"confirmed"`
 	}
@@ -176,7 +179,7 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 		return fail(fmt.Errorf("应用暂无可迁移的成功发布"))
 	}
 	item.Version = release.Version
-	move := model.ApplicationNamespaceMove{ApplicationID: app.ID, SourceEnvironmentID: app.EnvironmentID, TargetEnvironmentID: target.ID, OwnerID: owner, ReleaseID: release.ID, KeepIngress: true}
+	move := model.ApplicationNamespaceMove{ApplicationID: app.ID, SourceEnvironmentID: app.EnvironmentID, TargetEnvironmentID: target.ID, OwnerID: owner, ReleaseID: release.ID, Parallel: true}
 	if err := h.applications.CheckApplicationNamespaceMove(move); err != nil {
 		return fail(err)
 	}
@@ -185,10 +188,11 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 		TargetProjectID: target.ProjectID, TargetNamespace: target.Namespace, TargetEnvironmentID: target.ID}
 
 	var plan *k8s.ApplicationNamespaceMaintenancePlan
-	if task == nil || action == "adopt" || action == "switch" {
-		if err := h.validateEnvironmentCopyEndpoints(app); err != nil {
-			return fail(err)
-		}
+	certificates := make(map[string]string)
+	if err := h.validateEnvironmentCopyEndpoints(app, certificates); err != nil && action != "rollback" && action != "cancel" {
+		return fail(err)
+	}
+	if task == nil || action == "adopt" || action == "switch" || action == "prepare_route" {
 		if err := h.namespaceMoveDependencies(&app, &target, release, &move); err != nil {
 			return fail(err)
 		}
@@ -217,6 +221,7 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 		return fail(fmt.Errorf("无法保存迁移计划"))
 	}
 	data, _ := json.Marshal(runtime)
+	runtime.CertificatesBySecret = certificates
 	revisionFor := func(task *model.ApplicationNamespaceMaintenance) string {
 		var state string
 		if task != nil {
@@ -232,17 +237,16 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 	if action != "check" && revision != item.Revision {
 		return fail(fmt.Errorf("预检结果已变化，请刷新后重试"))
 	}
-	switch action {
-	case "check", "prepare", "switch", "adopt":
-		if err := client.CheckApplicationEnvironmentCopyGateway(ctx); err != nil {
+	readRoute := func(marker string, prepare bool) {
+		status, err := client.PrepareApplicationEnvironmentCopyRoute(ctx, runtime, plan, marker, prepare)
+		item.RouteReady, item.LegacyRoute = status.Prepared, status.Legacy
+		if err != nil {
 			item.CutoverError = err.Error()
-			if action == "switch" || action == "adopt" {
-				return item
-			}
 		}
 	}
 	if task == nil {
 		if action == "check" {
+			readRoute("", false)
 			return item
 		}
 		task, err = h.applications.BeginApplicationNamespaceMaintenance(move, string(raw))
@@ -272,6 +276,7 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 			return fail(err)
 		}
 		item.Ready = status.Ready
+		readRoute(markerForEnvironmentCopy(task), false)
 		return item
 	case "prepare":
 		if task.Phase == model.NamespaceMovePreparing {
@@ -285,8 +290,9 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 			}
 			return save(model.NamespaceMovePrepared, nil)
 		}
-	case "switch", "adopt":
+	case "prepare_route", "switch", "adopt":
 		if (action == "adopt" && task.Phase != model.NamespaceMoveRouted) ||
+			(action == "prepare_route" && task.Phase != model.NamespaceMovePrepared) ||
 			(action == "switch" && task.Phase != model.NamespaceMovePrepared && task.Phase != model.NamespaceMoveSwitching) {
 			break
 		}
@@ -299,6 +305,18 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 		if !status.Ready {
 			return fail(fmt.Errorf("目标副本和 Service 就绪检查尚未通过"))
 		}
+		if action == "prepare_route" {
+			item.Error = ""
+			readRoute(marker, true)
+			return item
+		}
+		readRoute(marker, false)
+		if item.CutoverError != "" {
+			return item
+		}
+		if !item.RouteReady {
+			return fail(fmt.Errorf("请先准备目标环境的入口"))
+		}
 		if action == "switch" {
 			if pending := save(model.NamespaceMoveSwitching, nil); pending.Error != "" {
 				return pending
@@ -309,13 +327,11 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 			}
 			return save(model.NamespaceMoveRouted, nil)
 		}
-		atTarget, err := client.RouteApplicationEnvironmentCopy(ctx, runtime, plan, marker, "verify")
+		keepIngress, err := client.FinalizeApplicationEnvironmentCopyRoute(ctx, runtime, plan, marker)
 		if err != nil {
 			return fail(err)
 		}
-		if !atTarget {
-			return fail(fmt.Errorf("入口尚未切至目标环境"))
-		}
+		move.KeepIngress = keepIngress
 		move.MaintenanceID = task.ID
 		if err := h.applications.AdoptApplicationNamespace(move); err != nil {
 			return fail(err)
@@ -330,6 +346,9 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 			if _, err := client.RouteApplicationEnvironmentCopy(ctx, runtime, plan, markerForEnvironmentCopy(task), "rollback"); err != nil {
 				return save(task.Phase, err)
 			}
+			status, err := client.StageApplicationEnvironmentCopy(ctx, runtime, plan, markerForEnvironmentCopy(task), false)
+			item.Ready = err == nil && status.Ready
+			readRoute(markerForEnvironmentCopy(task), false)
 			return save(model.NamespaceMovePrepared, nil)
 		}
 	case "cancel":
@@ -361,7 +380,7 @@ func (h *ApplicationHandler) cancelEnvironmentCopy(parent context.Context, clien
 	_ = h.applications.CancelApplicationNamespaceMaintenance(task)
 }
 
-func (h *ApplicationHandler) validateEnvironmentCopyEndpoints(app model.Application) error {
+func (h *ApplicationHandler) validateEnvironmentCopyEndpoints(app model.Application, certificates map[string]string) error {
 	if app.WorkloadKind != "" && app.WorkloadKind != "deployment" {
 		return fmt.Errorf("应用需要单独走维护迁移")
 	}
@@ -378,6 +397,12 @@ func (h *ApplicationHandler) validateEnvironmentCopyEndpoints(app model.Applicat
 		if err != nil || !domain.Enabled || domain.EnvironmentID != app.EnvironmentID || domain.Namespace != app.Environment.Namespace ||
 			domain.Hostname != endpoint.Domain || (endpoint.TLSEnabled && (domain.TLSSecretName == "" || domain.TLSSecretName != endpoint.TLSSecretName)) {
 			return fmt.Errorf("域名 %s 的绑定或证书不一致", endpoint.Domain)
+		}
+		if endpoint.TLSEnabled && domain.CertificateName != "" {
+			if previous := certificates[domain.TLSSecretName]; previous != "" && previous != domain.CertificateName {
+				return fmt.Errorf("目标 TLS Secret %s 对应多个证书", domain.TLSSecretName)
+			}
+			certificates[domain.TLSSecretName] = domain.CertificateName
 		}
 	}
 	return nil

@@ -43,13 +43,14 @@ describe('ProjectEnvironmentCopyDialog', () => {
     wrapper.unmount()
   })
 
-  it('allows preparing replicas while the gateway blocks cutover', async () => {
-    const app = { id: 12, name: 'account', revision: 'rev-1', cutover_error: 'Traefik 未启用 allowExternalNameServices' }
+  it('allows preparing replicas while the gateway is rolling out', async () => {
+    const app = { id: 12, name: 'account', revision: 'rev-1', cutover_error: 'Traefik 正在更新' }
     const prepared = { ...app, phase: 'prepared', ready: true }
     copyProjectEnvironment
       .mockResolvedValueOnce([app])
       .mockResolvedValueOnce([prepared])
       .mockResolvedValueOnce([{ ...prepared, cutover_error: '' }])
+      .mockResolvedValueOnce([{ ...prepared, cutover_error: '', route_ready: true }])
     const wrapper = mountDialog([testing, production])
     await click(wrapper, '预检')
     await flushPromises()
@@ -63,6 +64,12 @@ describe('ProjectEnvironmentCopyDialog', () => {
     expect(switchButton().element.disabled).toBe(true)
     await click(wrapper, '刷新状态')
     await flushPromises()
+    expect(switchButton().element.disabled).toBe(true)
+    expect(wrapper.text()).not.toContain('配置切流网关')
+    await click(wrapper, '准备目标入口')
+    await confirm(wrapper)
+    await flushPromises()
+    expect(copyProjectEnvironment).toHaveBeenLastCalledWith(1, 2, expect.objectContaining({ action: 'prepare_route', confirmed: true }))
     expect(switchButton().element.disabled).toBe(false)
     wrapper.unmount()
   })
@@ -82,13 +89,15 @@ describe('ProjectEnvironmentCopyDialog', () => {
 
   it('prepares only selected applications and separates switch, rollback and adoption', async () => {
     const app = { id: 12, name: 'account', version: 'v1', routes: ['account.example.com/'], revision: 'rev-1', secrets: ['account-secret'] }
+    const prepared = { ...app, phase: 'prepared', ready: true, route_ready: true }
+    const routed = { ...prepared, phase: 'routed' }
     copyProjectEnvironment
       .mockResolvedValueOnce([app, { id: 13, name: 'database', error: '使用数据卷' }])
       .mockResolvedValueOnce([{ ...app, phase: 'prepared', ready: false }])
-      .mockResolvedValueOnce([{ ...app, phase: 'prepared', ready: true }])
-      .mockResolvedValueOnce([{ ...app, phase: 'routed', ready: true }])
-      .mockResolvedValueOnce([{ ...app, phase: 'prepared', ready: true }])
-      .mockResolvedValueOnce([{ ...app, phase: 'routed', ready: true }])
+      .mockResolvedValueOnce([prepared])
+      .mockResolvedValueOnce([routed])
+      .mockResolvedValueOnce([prepared])
+      .mockResolvedValueOnce([routed])
       .mockResolvedValueOnce([{ ...app, phase: 'adopted' }])
     const wrapper = mountDialog([testing, production])
     await click(wrapper, '预检')

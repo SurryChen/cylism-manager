@@ -132,6 +132,7 @@ type ApplicationNamespaceMove struct {
 	OwnerID             uint
 	DomainIDs           []uint
 	MaintenanceID       uint
+	Parallel            bool
 	KeepIngress         bool
 }
 

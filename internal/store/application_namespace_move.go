@@ -103,7 +103,7 @@ func (s *Store) AdoptApplicationNamespace(move model.ApplicationNamespaceMove) e
 				return err
 			}
 		} else {
-			result := tx.Where("id = ? AND application_id = ? AND target_environment_id = ? AND phase = ? AND parallel = ?", move.MaintenanceID, app.ID, target.ID, model.NamespaceMoveRouted, move.KeepIngress).Delete(&model.ApplicationNamespaceMaintenance{})
+			result := tx.Where("id = ? AND application_id = ? AND target_environment_id = ? AND phase = ? AND parallel = ?", move.MaintenanceID, app.ID, target.ID, model.NamespaceMoveRouted, move.Parallel || move.KeepIngress).Delete(&model.ApplicationNamespaceMaintenance{})
 			if result.Error != nil {
 				return result.Error
 			}

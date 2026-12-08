@@ -149,22 +149,32 @@ func (c *Client) checkEnvironmentCopyIngress(ctx context.Context, move Applicati
 	}
 	for _, config := range original.Spec.TLS {
 		secret, err := c.Clientset.CoreV1().Secrets(move.SourceNamespace).Get(ctx, config.SecretName, metav1.GetOptions{})
-		if err != nil || !namespaceMoveTLSSecretReady(secret) {
+		if err != nil {
 			return fmt.Errorf("源 Ingress 的 TLS Secret %s 未就绪", config.SecretName)
 		}
-		certificate, err := tls.X509KeyPair(secret.Data[corev1.TLSCertKey], secret.Data[corev1.TLSPrivateKeyKey])
-		if err != nil {
-			return fmt.Errorf("源 Ingress 的证书与私钥无法匹配")
+		if err := validateEnvironmentCopyTLSSecret(secret, config.Hosts); err != nil {
+			return fmt.Errorf("源 TLS Secret %s: %w", config.SecretName, err)
 		}
-		leaf, err := x509.ParseCertificate(certificate.Certificate[0])
-		now := time.Now()
-		if err != nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-			return fmt.Errorf("源 Ingress 的证书不在有效期内")
-		}
-		for _, host := range config.Hosts {
-			if leaf.VerifyHostname(host) != nil {
-				return fmt.Errorf("源 Ingress 的证书不覆盖 %s", host)
-			}
+	}
+	return nil
+}
+
+func validateEnvironmentCopyTLSSecret(secret *corev1.Secret, hosts []string) error {
+	if secret.DeletionTimestamp != nil || !namespaceMoveTLSSecretReady(secret) {
+		return fmt.Errorf("证书 Secret 尚未就绪")
+	}
+	certificate, err := tls.X509KeyPair(secret.Data[corev1.TLSCertKey], secret.Data[corev1.TLSPrivateKeyKey])
+	if err != nil {
+		return fmt.Errorf("证书与私钥无法匹配")
+	}
+	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+	now := time.Now()
+	if err != nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return fmt.Errorf("证书不在有效期内")
+	}
+	for _, host := range hosts {
+		if leaf.VerifyHostname(host) != nil {
+			return fmt.Errorf("证书不覆盖 %s", host)
 		}
 	}
 	return nil
@@ -191,14 +201,14 @@ func (c *Client) checkEnvironmentCopyTargets(ctx context.Context, move Applicati
 	if _, err := c.namespaceWorkload(ctx, move.TargetNamespace, move.Name, "statefulset"); !apierrors.IsNotFound(err) {
 		return fmt.Errorf("无法确认目标环境没有同名 StatefulSet")
 	}
-	if _, err := c.Clientset.NetworkingV1().Ingresses(move.TargetNamespace).Get(ctx, move.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		return fmt.Errorf("无法确认目标环境没有同名 Ingress")
+	if _, err := c.environmentCopyTargetIngress(ctx, move, plan, marker); err != nil && !apierrors.IsNotFound(err) {
+		return err
 	}
 	return c.prepareNamespaceMoveResources(ctx, move, source, plan, marker, false, environmentCopyResourceOptions{allowMissing: allowMissing})
 }
 
-// StageApplicationEnvironmentCopy copies dependencies and starts a pinned
-// Deployment alongside the source. It does not create a second Ingress.
+// StageApplicationEnvironmentCopy starts the pinned Deployment alongside the
+// source. The target route is staged separately after the workload is ready.
 func (c *Client) StageApplicationEnvironmentCopy(ctx context.Context, move ApplicationNamespaceMove, plan *ApplicationNamespaceMaintenancePlan, marker string, prepare bool) (ApplicationNamespaceMoveStatus, error) {
 	var status ApplicationNamespaceMoveStatus
 	source, err := c.sourceNamespaceMaintenanceWorkload(ctx, move, plan)
@@ -261,10 +271,8 @@ func environmentCopyIngress(plan *ApplicationNamespaceMaintenancePlan) (*network
 	return &ingress, nil
 }
 
-// RouteApplicationEnvironmentCopy swaps only backend names on the original
-// Ingress. The bridge is a selectorless ExternalName Service; it follows the
-// target Service DNS name and does not rely on target Pod or Service IPs.
-func (c *Client) RouteApplicationEnvironmentCopy(ctx context.Context, move ApplicationNamespaceMove, plan *ApplicationNamespaceMaintenancePlan, marker, action string) (bool, error) {
+// routeLegacyApplicationEnvironmentCopy resumes or reverts an existing bridge.
+func (c *Client) routeLegacyApplicationEnvironmentCopy(ctx context.Context, move ApplicationNamespaceMove, plan *ApplicationNamespaceMaintenancePlan, marker, action string) (bool, error) {
 	original, err := environmentCopyIngress(plan)
 	if err != nil {
 		return false, err
@@ -418,6 +426,9 @@ func (c *Client) CancelApplicationEnvironmentCopy(ctx context.Context, move Appl
 	if _, err := c.RouteApplicationEnvironmentCopy(ctx, move, plan, marker, "rollback"); err != nil {
 		return err
 	}
+	if _, err := c.RouteApplicationEnvironmentCopy(ctx, move, plan, marker, "cleanup"); err != nil {
+		return err
+	}
 	source, err := c.sourceNamespaceMaintenanceWorkload(ctx, move, plan)
 	if err != nil {
 		return err
@@ -439,9 +450,5 @@ func (c *Client) CancelApplicationEnvironmentCopy(ctx context.Context, move Appl
 	}
 	cleanup := *plan
 	cleanup.ConfigMaps, cleanup.Secrets = nil, nil
-	if err := c.CleanupApplicationNamespaceMaintenance(ctx, move, &cleanup, marker); err != nil {
-		return err
-	}
-	_, err = c.RouteApplicationEnvironmentCopy(ctx, move, plan, marker, "cleanup")
-	return err
+	return c.CleanupApplicationNamespaceMaintenance(ctx, move, &cleanup, marker)
 }

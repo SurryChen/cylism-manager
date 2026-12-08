@@ -104,7 +104,8 @@ func (c *Client) planNamespaceMoveResources(ctx context.Context, move Applicatio
 		}
 		for key := range ingress.Annotations {
 			if key == "kubectl.kubernetes.io/last-applied-configuration" || key == "kubernetes.io/ingress.class" || key == applicationMoveAnnotation ||
-				key == "traefik.ingress.kubernetes.io/router.entrypoints" || key == "traefik.ingress.kubernetes.io/router.tls" {
+				key == "traefik.ingress.kubernetes.io/router.entrypoints" || key == "traefik.ingress.kubernetes.io/router.tls" ||
+				key == environmentCopyPriorityAnnotation || key == environmentCopyRoutedAtAnnotation {
 				continue
 			}
 			return fmt.Errorf("源 Ingress 注解 %s 需要单独验证", key)
