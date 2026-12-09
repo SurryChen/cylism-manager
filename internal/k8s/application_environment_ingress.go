@@ -207,7 +207,7 @@ func (c *Client) PrepareApplicationEnvironmentCopyRoute(ctx context.Context, mov
 		if err := validateEnvironmentCopySourceIngress(original, source); err != nil {
 			return status, err
 		}
-		if err := c.checkEnvironmentCopyIngress(ctx, move, original, nil); err != nil {
+		if err := c.checkEnvironmentCopyIngress(ctx, move, original); err != nil {
 			return status, err
 		}
 	} else if target == nil || target.Annotations[environmentCopyRoutedAtAnnotation] == "" {

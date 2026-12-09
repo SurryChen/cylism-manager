@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/cylism/cylism-manager/internal/model"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -65,75 +64,9 @@ func (c *Client) CheckAnchoredApplicationService(ctx context.Context, namespace 
 	return nil
 }
 
-func (c *Client) PlanApplicationEnvironmentCopy(ctx context.Context, move ApplicationNamespaceMove, endpoints []model.ApplicationEndpoint) (*ApplicationNamespaceMaintenancePlan, error) {
-	source, err := c.namespaceWorkload(ctx, move.SourceNamespace, move.Name, "deployment")
-	if err != nil {
-		return nil, err
-	}
-	if err := validateNamespaceMoveDeployment(source.dep); err != nil {
-		return nil, err
-	}
-	for _, volume := range source.template.Spec.Volumes {
-		if volume.ConfigMap == nil && volume.Secret == nil && volume.EmptyDir == nil {
-			return nil, fmt.Errorf("应用使用需单独准备的卷 %s", volume.Name)
-		}
-	}
-	plan, err := c.PlanApplicationNamespaceMaintenance(ctx, move, "deployment")
-	if err != nil {
-		return nil, err
-	}
-	source, err = c.sourceNamespaceMaintenanceWorkload(ctx, move, plan)
-	if err != nil {
-		return nil, err
-	}
-	// The public Ingress and its TLS Secret remain at the source. Copy only
-	// the resources referenced by the Pod template.
-	plan.ConfigMaps, plan.Secrets = namespaceMoveReferences(source.template.Spec)
-	_, plan.Dependencies, err = c.namespaceMoveDependencies(ctx, move, source, plan)
-	if err != nil {
-		return nil, err
-	}
-	original, err := environmentCopyIngress(plan)
-	if err != nil {
-		return nil, err
-	}
-	if err := c.checkEnvironmentCopyIngress(ctx, move, original, endpoints); err != nil {
-		return nil, err
-	}
-	service, err := c.Clientset.CoreV1().Services(move.SourceNamespace).Get(ctx, move.Name, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	if err := validateEnvironmentCopyService(service, original); err != nil {
-		return nil, err
-	}
-	if ready, err := c.namespaceMaintenanceReady(ctx, move, source, plan); err != nil || !ready {
-		return nil, fmt.Errorf("源 Service 尚未确认有就绪的应用端点")
-	}
-	if _, err := c.Clientset.CoreV1().Services(move.SourceNamespace).Get(ctx, ApplicationCutoverServiceName(move.Name), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("无法确认源命名空间的切流 Service 名称可用")
-	}
-	if err := c.checkEnvironmentCopyTargets(ctx, move, plan, source, "", true); err != nil {
-		return nil, err
-	}
-	return plan, nil
-}
-
-func (c *Client) checkEnvironmentCopyIngress(ctx context.Context, move ApplicationNamespaceMove, original *networkingv1.Ingress, endpoints []model.ApplicationEndpoint) error {
+func (c *Client) checkEnvironmentCopyIngress(ctx context.Context, move ApplicationNamespaceMove, original *networkingv1.Ingress) error {
 	if original == nil {
 		return fmt.Errorf("缺少应用 Ingress")
-	}
-	if err := c.validateNamespaceMoveIngress(original, endpoints); err != nil {
-		return err
-	}
-	if endpoints != nil {
-		count := 0
-		for _, rule := range original.Spec.Rules {
-			count += len(rule.HTTP.Paths)
-		}
-		if count == 0 || count != len(endpoints) {
-			return fmt.Errorf("源 Ingress 路由与 Manager 的入口记录不一致")
-		}
 	}
 	if original.Spec.IngressClassName != nil && *original.Spec.IngressClassName != "traefik" {
 		return fmt.Errorf("首版只支持 Traefik 管理的 HTTP Ingress")
@@ -306,7 +239,7 @@ func (c *Client) routeLegacyApplicationEnvironmentCopy(ctx context.Context, move
 	services := c.Clientset.CoreV1().Services(move.SourceNamespace)
 	switch action {
 	case "switch", "verify":
-		if err := c.checkEnvironmentCopyIngress(ctx, move, original, nil); err != nil {
+		if err := c.checkEnvironmentCopyIngress(ctx, move, original); err != nil {
 			return false, err
 		}
 		if err := c.CheckApplicationEnvironmentCopyGateway(ctx); err != nil {

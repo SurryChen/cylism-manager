@@ -35,6 +35,35 @@ function workspacePage(path, data) {
 }
 
 describe('Applications view', () => {
+  it('copies an application into the selected environment and refreshes the runtime overview', async () => {
+    const { api } = await import('../../api/index.js')
+    const environments = [{ id: 2, name: 'production', cluster_id: 7, namespace: 'commerce-prod' }, { id: 3, name: 'testing', cluster_id: 7, namespace: 'commerce-test' }]
+    const copied = { id: 20, environment_id: 2, name: 'order-api', runtime: { status: 'not_released' } }
+    api.get.mockImplementation(path => {
+      if (path === '/projects') return Promise.resolve([{ id: 1, name: 'commerce', environments }])
+      if (path.startsWith('/workspace/overview')) return Promise.resolve(workspacePage(path, { applications: api.post.mock.calls.length ? [copied] : [] }))
+      if (path === '/applications?project_id=1&environment_id=3') return Promise.resolve([{ id: 12, environment_id: 3, name: 'order-api' }])
+      return Promise.resolve([])
+    })
+    api.post.mockResolvedValue(copied)
+    const wrapper = mount(Applications, { global: { stubs: { Teleport: true } } })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '从其他环境复制应用').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#copy-application-form').text()).toContain('production')
+    await wrapper.get('#copy-source-application').trigger('click')
+    await wrapper.get('[role="option"]').trigger('click')
+    expect(wrapper.get('#copy-application-form input[type="checkbox"]').element.checked).toBe(false)
+    await wrapper.get('#copy-application-form').trigger('submit')
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/applications/12/copy', {
+      source_environment_id: 3, target_environment_id: 2, confirmed: true, include_secrets: false,
+    })
+    expect(wrapper.find('#copy-application-form').exists()).toBe(false)
+    expect(wrapper.get('.workspace-applications-table').text()).toContain('order-api')
+    wrapper.unmount()
+  })
+
   it('switches workspace tabs across runtime, releases, configuration, and access', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation(path => {

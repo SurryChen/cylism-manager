@@ -114,7 +114,7 @@ describe('applications API', () => {
   it('owns project environment reads and mutations', () => {
     const options = { signal: new AbortController().signal }
     const body = { name: 'production', namespace: 'project-commerce' }
-    getProjectEnvironmentResources('project/1', options)
+    getProjectEnvironmentResources(options)
     createProjectEnvironment('project/1', body, options)
     updateProjectEnvironment('project/1', 'environment/2', body, options)
     syncProjectEnvironmentNamespace('project/1', 'environment/2', options)
@@ -123,7 +123,6 @@ describe('applications API', () => {
     expect(api.get).toHaveBeenNthCalledWith(1, '/projects', options)
     expect(api.get).toHaveBeenNthCalledWith(2, '/applications', options)
     expect(api.get).toHaveBeenNthCalledWith(3, '/projects/environments/namespace-conflicts', options)
-    expect(api.get).toHaveBeenNthCalledWith(4, '/projects/project%2F1/environments', options)
     expect(api.post).toHaveBeenNthCalledWith(1, '/projects/project%2F1/environments', body, options)
     expect(api.put).toHaveBeenCalledWith('/projects/project%2F1/environments/environment%2F2', body, options)
     expect(api.post).toHaveBeenNthCalledWith(2, '/projects/project%2F1/environments/environment%2F2/sync-namespace', undefined, options)

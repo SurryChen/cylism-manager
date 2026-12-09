@@ -33,6 +33,7 @@ describe('ProjectEnvironments view', () => {
 	    expect(wrapper.text()).toContain('就绪')
     expect(wrapper.text()).toContain('关联应用')
     expect(wrapper.text()).toContain('新建环境')
+    expect(wrapper.text()).not.toContain('复制环境并切流')
     expect(wrapper.get('.environment-link').text()).toBe('production')
     expect(wrapper.findAll('.data-table thead th').map(cell => cell.text())).toEqual(['环境', '集群', '命名空间', '命名空间状态', '关联应用', '操作'])
     const cells = wrapper.findAll('.data-table tbody td')

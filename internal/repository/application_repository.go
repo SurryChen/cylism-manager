@@ -59,6 +59,7 @@ type ApplicationManagementRepository interface {
 	CountEnvironmentApplications(uint) (int64, error)
 
 	CreateApplication(*model.Application) error
+	CopyApplication(model.ApplicationCopy, auditservice.AuditEventInput) (*model.Application, error)
 	ListApplicationTransferProjects(uint) ([]model.Project, error)
 	TransferApplicationProject(model.ApplicationProjectTransfer) error
 	CheckApplicationNamespaceMove(model.ApplicationNamespaceMove) error

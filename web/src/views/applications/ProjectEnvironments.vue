@@ -11,7 +11,6 @@
         <div class="environment-toolbar-actions">
           <router-link v-if="project?.transferred_environments?.length" class="btn" :to="workspaceLink(props.projectID, project.transferred_environments[0].id)">查看迁入应用</router-link>
           <button class="icon-button" title="部署设置" aria-label="部署设置" :disabled="!project" @click="openProjectSettings"><Settings :size="16" aria-hidden="true" /></button>
-          <button class="btn" :disabled="!project || !allEnvironments.some(item => item.cluster_id)" @click="showEnvironmentCopy = true">复制环境并切流</button>
           <button class="btn btn-primary" :disabled="!project" @click="openCreateEnvironment">新建环境</button>
         </div>
       </div>
@@ -83,7 +82,6 @@
       </div>
     </SurfaceCard>
 
-    <ProjectEnvironmentCopyDialog v-if="showEnvironmentCopy && project" :key="projectID" :project="project" :environments="allEnvironments" @close="showEnvironmentCopy = false" @changed="refreshAfterCopy" />
     <BaseModal teleport :open="showEnvironmentModal" :title="editingEnvironment ? '编辑环境' : '新建环境'" @close="closeEnvironmentModal"><form id="project-environment-form" @submit.prevent="saveEnvironment">
       <div class="form-group"><label class="form-label">环境分类</label><SelectMenu v-model="environmentForm.kind" aria-label="环境分类"><option v-for="item in environmentKinds" :key="item.id" :value="item.id">{{ item.label }}</option></SelectMenu></div>
       <div class="form-group"><label class="form-label">环境名称</label><input v-model.trim="environmentForm.name" class="form-input" required :pattern="editingEnvironment && environmentForm.name === editingEnvironment.name ? undefined : '[a-z0-9]([-a-z0-9]*[a-z0-9])?'" :maxlength="editingEnvironment && environmentForm.name === editingEnvironment.name ? undefined : Math.max(1, 54 - (project?.slug?.length || 0))" title="仅支持小写英文字母、数字和连字符" placeholder="production" :disabled="editingEnvironment && environmentHasApplications(editingEnvironment.id)" /></div>
@@ -122,7 +120,6 @@ import { useAsyncResource } from '../../composables/useAsyncResource.js'
 import SurfaceCard from '../../components/SurfaceCard.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
-import ProjectEnvironmentCopyDialog from './ProjectEnvironmentCopyDialog.vue'
 
 const props = defineProps({ embedded: Boolean, projectID: { type: String, required: true }, transferredApplications: { type: Array, default: () => [] }, returnTo: String })
 const returnQuery = computed(() => props.returnTo ? { return_to: props.returnTo } : {})
@@ -133,8 +130,6 @@ const emit = defineEmits(['changed'])
 const settingsOpen = ref(false), settingsForm = ref({}), registries = ref([])
 const projects = ref([])
 const environments = ref([])
-const allEnvironments = ref([])
-const showEnvironmentCopy = ref(false)
 const clusters = ref([])
 const applications = ref([])
 const namespaceConflicts = ref([])
@@ -147,7 +142,7 @@ const environmentDeleteTarget = ref(null)
 const submitting = ref(false)
 const environmentForm = ref({ name: 'testing', kind: 'testing', cluster_id: 0 })
 const syncingEnvironmentID = ref(null)
-const projectEnvironmentResource = useAsyncResource(({ signal }, requestedProjectID) => Promise.all([getProjectEnvironmentResources(requestedProjectID, { signal }), getClusters({ signal })]), null)
+const projectEnvironmentResource = useAsyncResource(({ signal }) => Promise.all([getProjectEnvironmentResources({ signal }), getClusters({ signal })]), null)
 const project = computed(() => projects.value.find(item => String(item.id) === props.projectID))
 const showEnvironmentList = computed(() => loadedProjectID.value === props.projectID && !!project.value && environments.value.length > 0)
 const namespacePreview = computed(() => editingEnvironment.value && environmentForm.value.name === editingEnvironment.value.name
@@ -163,27 +158,21 @@ const environmentCountOnly = computed(() => listPage.pageSize.value === PAGE_SIZ
 async function loadProject() {
   const requestedProjectID = props.projectID
   readError.value = ''
-  const result = await projectEnvironmentResource.refresh(requestedProjectID)
+  const result = await projectEnvironmentResource.refresh()
   if (!result) {
     if (projectEnvironmentResource.error.value) readError.value = projectEnvironmentResource.error.value.message || '加载项目环境失败'
     return
   }
   if (props.projectID !== requestedProjectID) return
-  const [[projectList, applicationList, conflicts, environmentList], clusterList] = result
+  const [[projectList, applicationList, conflicts], clusterList] = result
   projects.value = projectList || []
   applications.value = applicationList || []
-  allEnvironments.value = environmentList || []
   namespaceConflicts.value = conflicts || []
   if (!projects.value.some(item => String(item.id) === requestedProjectID)) return
   await listPage.refresh({ project_id: requestedProjectID }).catch(() => undefined)
   if (props.projectID !== requestedProjectID) return
   clusters.value = clusterList || []
   loadedProjectID.value = requestedProjectID
-}
-
-async function refreshAfterCopy() {
-  await loadProject()
-  emit('changed')
 }
 
 function namespaceStatusLabel(status) { return status === 'active' ? '就绪' : status === 'missing' ? '缺失' : status === 'pending' ? '创建中' : status === 'terminating' ? '删除中' : '未检测' }
@@ -232,7 +221,7 @@ async function deleteEnvironment() { if (!environmentDeleteTarget.value) return;
 async function syncNamespace(environment) { syncingEnvironmentID.value = environment.id; actionError.value = ''; try { const updated = await syncProjectEnvironmentNamespace(props.projectID, environment.id); const index = environments.value.findIndex(item => item.id === environment.id); if (index >= 0) environments.value[index] = updated } catch (e) { actionError.value = e.message || '同步命名空间失败' } finally { syncingEnvironmentID.value = null } }
 
 watch(readError, value => { if (value) actionError.value = value })
-watch(() => props.projectID, () => { listPage.reset(); environments.value = []; allEnvironments.value = []; showEnvironmentCopy.value = false; void loadProject() }, { immediate: true })
+watch(() => props.projectID, () => { listPage.reset(); environments.value = []; void loadProject() }, { immediate: true })
 </script>
 
 <style scoped>

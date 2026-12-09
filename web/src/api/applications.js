@@ -59,12 +59,11 @@ export function getProjectEnvironmentNamespaceConflicts(options) {
   return api.get('/projects/environments/namespace-conflicts', options)
 }
 
-export function getProjectEnvironmentResources(projectID, options) {
+export function getProjectEnvironmentResources(options) {
   return Promise.all([
     getProjects(options),
     getApplications({}, options),
     getProjectEnvironmentNamespaceConflicts(options),
-    getProjectEnvironments(projectID, options),
   ])
 }
 
@@ -166,6 +165,10 @@ export function getApplicationSecretResources(clusterID, namespace, options) {
 
 export function createApplication({ projectID, environmentID, name }, options) {
   return postRequest('/applications', { project_id: projectID, environment_id: environmentID, name }, options)
+}
+
+export function copyApplication(applicationID, body) {
+  return postRequest(`/applications/${segment(applicationID)}/copy`, body)
 }
 
 export function deleteApplication(applicationID, options) {

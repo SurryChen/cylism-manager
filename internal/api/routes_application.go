@@ -36,6 +36,7 @@ func registerApplicationRoutes(r *gin.Engine, apiGroup *gin.RouterGroup, h *appl
 	applications.GET("", h.ListApplications)
 	applications.GET("/discovery", h.DiscoverApplications)
 	applications.POST("", h.CreateApplication)
+	applications.POST("/:id/copy", h.CopyApplication)
 	applications.DELETE("/:id", h.DeleteApplication)
 	applications.GET("/:id", h.GetApplication)
 	applications.GET("/:id/project-transfer", h.ApplicationProjectTransferOptions)

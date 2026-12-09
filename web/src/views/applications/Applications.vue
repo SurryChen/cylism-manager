@@ -36,6 +36,7 @@
             <span v-if="workspaceReady && workspaceOverview" class="workspace-count">{{ workspaceCount }} 条记录</span>
             <template v-if="activeWorkspaceTab === 'runtime'">
               <button class="btn btn-sm btn-primary" @click="showCreateMenu = true">新建应用</button>
+              <button v-if="canCreateInWorkspace && copySourceEnvironments.length" type="button" class="btn btn-sm" @click="showApplicationCopy = true">从其他环境复制应用</button>
             </template>
           </div>
         </div>
@@ -100,6 +101,7 @@
       </SurfaceCard>
     </template>
 
+    <ApplicationCopyDialog v-if="showApplicationCopy && workspaceEnvironment" :key="workspaceEnvironmentID" :project-id="workspaceProjectID" :target="workspaceEnvironment" :environments="copySourceEnvironments" @close="showApplicationCopy = false" @copied="onApplicationCopied" />
     <BaseModal teleport :open="showCreateMenu" title="新建应用" @close="showCreateMenu = false">
       <p v-if="!canCreateInWorkspace" class="form-hint">选择该项目下已绑定集群的环境后，即可创建或导入应用。</p>
       <template #actions>
@@ -205,6 +207,7 @@ import SectionTabsHeader from '../../components/SectionTabsHeader.vue'
 import SurfaceCard from '../../components/SurfaceCard.vue'
 import BaseModal from '../../components/BaseModal.vue'
 import ImageRegistries from './ImageRegistries.vue'
+import ApplicationCopyDialog from './ApplicationCopyDialog.vue'
 
 const props = defineProps({ section: { type: String, default: 'workspace' } })
 const router = useRouter()
@@ -223,6 +226,7 @@ const mutationError = ref('')
 const submitting = ref(false)
 const showCreate = ref(false)
 const showCreateMenu = ref(false)
+const showApplicationCopy = ref(false)
 const showProjectModal = ref(false)
 const editingProject = ref(null)
 const projectDeleteTarget = ref(null)
@@ -272,6 +276,9 @@ const transferredEnvironments = computed(() => workspaceProject.value?.transferr
 const workspaceUsesTransferredEnvironment = computed(() => transferredEnvironments.value.some(item => item.id === workspaceEnvironmentID.value))
 const availableWorkspaceEnvironments = computed(() => [...(workspaceProject.value?.environments || []), ...transferredEnvironments.value])
 const workspaceEnvironment = computed(() => availableWorkspaceEnvironments.value.find(item => item.id === workspaceEnvironmentID.value) || null)
+const copySourceEnvironments = computed(() => workspaceEnvironment.value?.cluster_id ? (workspaceProject.value?.environments || []).filter(item => (
+  item.id !== workspaceEnvironmentID.value && (item.cluster_id !== workspaceEnvironment.value.cluster_id || item.namespace !== workspaceEnvironment.value.namespace)
+)) : [])
 const workspaceProjectOptions = computed(() => projects.value.map(project => ({ value: project.id, label: project.name, description: project.description || '未设置项目说明' })))
 const workspaceEnvironmentOptions = computed(() => availableWorkspaceEnvironments.value.map(environment => {
   const origin = environment.project_id && environment.project_id !== workspaceProjectID.value
@@ -375,12 +382,12 @@ async function fetchImageRegistries(projectID) {
   }
 }
 
-async function fetchWorkspace() {
+async function fetchWorkspace({ firstPage = false } = {}) {
   const filters = { project_id: workspaceProjectID.value, environment_id: workspaceEnvironmentID.value, view: activeWorkspaceTab.value === 'releases' ? 'runtime' : activeWorkspaceTab.value }
   const applied = workspaceResource.filters.value
   const sameScope = Object.keys(filters).every(key => filters[key] === applied[key])
   if (!sameScope) { workspaceResource.reset(); workspaceOverview.value = null; applications.value = [] }
-  await (sameScope ? workspaceResource.refresh() : workspaceResource.load(filters))
+  await (sameScope && !firstPage ? workspaceResource.refresh() : workspaceResource.load(filters))
   if (activeWorkspaceTab.value === 'releases') void loadWorkspaceReleases()
 }
 
@@ -426,6 +433,10 @@ async function openCreateApplication() {
   if (!canCreateInWorkspace.value || !workspaceReady.value || workspaceEnvironment.value?.cluster_id === 0) { mutationError.value = '请选择该项目下已绑定集群的环境'; return }
   createForm.value = { projectID: workspaceProjectID.value, environmentID: workspaceEnvironmentID.value, applicationName: '' }
   showCreate.value = true
+}
+async function onApplicationCopied() {
+  showApplicationCopy.value = false
+  await fetchWorkspace({ firstPage: true })
 }
 async function openCatalogImport() {
   if (!canCreateInWorkspace.value || !workspaceReady.value || !workspaceEnvironment.value?.cluster_id) return
@@ -503,6 +514,7 @@ watch(() => [props.section, route.query.project_id, route.query.environment_id, 
   workspaceReleaseResource.reset()
   showCatalogImport.value = false
   showCreateMenu.value = false
+  showApplicationCopy.value = false
   workspaceTemplateLoadID++
   workspaceTemplates.value = {}
   workspaceTemplatesLoading.value = false

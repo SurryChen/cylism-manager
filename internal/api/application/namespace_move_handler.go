@@ -19,7 +19,7 @@ type namespaceMover interface {
 	CheckApplicationNamespaceRoutes(context.Context, k8s.ApplicationNamespaceMove, []model.ApplicationEndpoint) error
 }
 
-func (h *ApplicationHandler) applicationForNamespaceMove(c *gin.Context) (*model.Application, bool) {
+func (h *ApplicationHandler) ownedApplication(c *gin.Context) (*model.Application, bool) {
 	id, err := apiShared.ParsePositiveID(c.Param("id"))
 	if err != nil {
 		apiShared.BadRequest(c, "应用 ID 无效")
@@ -35,7 +35,7 @@ func (h *ApplicationHandler) applicationForNamespaceMove(c *gin.Context) (*model
 }
 
 func (h *ApplicationHandler) ApplicationNamespaceMoveOptions(c *gin.Context) {
-	app, ok := h.applicationForNamespaceMove(c)
+	app, ok := h.ownedApplication(c)
 	if !ok {
 		return
 	}
@@ -72,7 +72,7 @@ func (h *ApplicationHandler) ApplicationNamespaceMoveOptions(c *gin.Context) {
 }
 
 func (h *ApplicationHandler) MoveApplicationNamespace(c *gin.Context) {
-	app, ok := h.applicationForNamespaceMove(c)
+	app, ok := h.ownedApplication(c)
 	if !ok {
 		return
 	}
@@ -151,7 +151,7 @@ func (h *ApplicationHandler) MoveApplicationNamespace(c *gin.Context) {
 		}
 	}
 	if task != nil && task.Parallel {
-		apiShared.Conflict(c, "请在项目的「环境与部署」中继续复制与切流")
+		apiShared.Conflict(c, "请在应用详情的「迁移运行环境」中继续已有迁移")
 		return
 	}
 	if task != nil && input.Action == "prepare" {

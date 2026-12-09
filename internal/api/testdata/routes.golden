@@ -385,6 +385,7 @@ POST /api/application-catalog
 POST /api/application-catalog/from-environment
 POST /api/application-catalog/import
 POST /api/applications
+POST /api/applications/:id/copy
 POST /api/applications/:id/delegations
 POST /api/applications/:id/deploy-webhook/secret
 POST /api/applications/:id/deployment-templates

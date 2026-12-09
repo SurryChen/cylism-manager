@@ -18,7 +18,6 @@ import (
 )
 
 type environmentCopyCluster interface {
-	PlanApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, []model.ApplicationEndpoint) (*k8s.ApplicationNamespaceMaintenancePlan, error)
 	StageApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string, bool) (k8s.ApplicationNamespaceMoveStatus, error)
 	PrepareApplicationEnvironmentCopyRoute(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string, bool) (k8s.EnvironmentCopyRouteStatus, error)
 	RouteApplicationEnvironmentCopy(context.Context, k8s.ApplicationNamespaceMove, *k8s.ApplicationNamespaceMaintenancePlan, string, string) (bool, error)
@@ -45,6 +44,7 @@ type environmentCopyItem struct {
 	RouteReady   bool     `json:"route_ready"`
 	LegacyRoute  bool     `json:"legacy_route"`
 	Running      bool     `json:"running"`
+	Closed       bool     `json:"closed,omitempty"`
 }
 
 type environmentCopySelection struct {
@@ -74,7 +74,7 @@ func (h *ApplicationHandler) CopyEnvironment(c *gin.Context) {
 		Apps      []environmentCopySelection `json:"applications"`
 		Confirmed bool                       `json:"confirmed"`
 	}
-	if err := c.ShouldBindJSON(&input); err != nil || input.TargetID == source.ID || (input.Action != "check" && (!input.Confirmed || len(input.Apps) == 0 || len(input.Apps) > 20)) {
+	if err := c.ShouldBindJSON(&input); err != nil || input.TargetID == source.ID || len(input.Apps) > 20 || (input.Action != "check" && (!input.Confirmed || len(input.Apps) == 0)) {
 		apiShared.BadRequest(c, "请选择不同的目标环境和要操作的应用，并确认操作")
 		return
 	}
@@ -119,10 +119,13 @@ func (h *ApplicationHandler) CopyEnvironment(c *gin.Context) {
 		}
 	}
 	items := make([]environmentCopyItem, 0, len(byID))
-	if input.Action == "check" {
+	if input.Action == "check" && len(input.Apps) == 0 {
 		for _, app := range apps {
 			if _, ok := byID[app.ID]; ok {
-				items = append(items, scoped.copyEnvironmentApplication(c.Request.Context(), adapter.environmentCopyCluster(), app, *target, owner, input.Action, ""))
+				item := scoped.copyEnvironmentApplication(c.Request.Context(), adapter.environmentCopyCluster(), app, *target, owner, input.Action, "")
+				if item.Phase != "" {
+					items = append(items, item)
+				}
 			}
 		}
 	} else {
@@ -162,16 +165,15 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 	if err != nil {
 		return fail(fmt.Errorf("读取迁移检查点失败"))
 	}
-	if task != nil && (!task.Parallel || task.OwnerID != owner || task.SourceEnvironmentID != app.EnvironmentID || task.TargetEnvironmentID != target.ID) {
-		return fail(fmt.Errorf("应用已有其他迁移，需先完成或取消"))
+	if task == nil || !task.Parallel || task.OwnerID != owner || task.SourceEnvironmentID != app.EnvironmentID || task.TargetEnvironmentID != target.ID {
+		item.Closed = task == nil
+		return fail(fmt.Errorf("没有可继续的旧迁移任务，请使用「从其他环境复制应用」"))
 	}
-	if task != nil {
-		item.Phase, item.Error = task.Phase, task.Detail
-		if action == "check" {
-			_, item.Running = namespaceMaintenanceWorkers.Load(app.ID)
-			if item.Running {
-				return item
-			}
+	item.Phase, item.Error = task.Phase, task.Detail
+	if action == "check" {
+		_, item.Running = namespaceMaintenanceWorkers.Load(app.ID)
+		if item.Running {
+			return item
 		}
 	}
 	release, err := h.applications.GetLatestSuccessfulRelease(app.ID)
@@ -192,7 +194,7 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 	if err := h.validateEnvironmentCopyEndpoints(app, certificates); err != nil && action != "rollback" && action != "cancel" {
 		return fail(err)
 	}
-	if task == nil || action == "adopt" || action == "switch" || action == "prepare_route" {
+	if action == "adopt" || action == "switch" || action == "prepare_route" {
 		if err := h.namespaceMoveDependencies(&app, &target, release, &move); err != nil {
 			return fail(err)
 		}
@@ -204,15 +206,7 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 		}
 		item.Routes = append(item.Routes, endpoint.Domain+path)
 	}
-	if task == nil {
-		if action != "check" && action != "prepare" {
-			return fail(fmt.Errorf("应用尚未预配"))
-		}
-		plan, err = client.PlanApplicationEnvironmentCopy(ctx, runtime, app.Endpoints)
-		if err != nil {
-			return fail(err)
-		}
-	} else if task.ReleaseID != release.ID || json.Unmarshal([]byte(task.Plan), &plan) != nil || plan == nil {
+	if task.ReleaseID != release.ID || json.Unmarshal([]byte(task.Plan), &plan) != nil || plan == nil {
 		return fail(fmt.Errorf("源发布记录或迁移检查点已变化"))
 	}
 	item.ConfigMaps, item.Secrets = plan.ConfigMaps, plan.Secrets
@@ -223,10 +217,7 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 	data, _ := json.Marshal(runtime)
 	runtime.CertificatesBySecret = certificates
 	revisionFor := func(task *model.ApplicationNamespaceMaintenance) string {
-		var state string
-		if task != nil {
-			state = "|" + markerForEnvironmentCopy(task) + "|" + task.Phase
-		}
+		state := "|" + markerForEnvironmentCopy(task) + "|" + task.Phase
 		hash := sha256.New()
 		hash.Write(data)
 		hash.Write(raw)
@@ -242,16 +233,6 @@ func (h *ApplicationHandler) copyEnvironmentApplication(ctx context.Context, cli
 		item.RouteReady, item.LegacyRoute = status.Prepared, status.Legacy
 		if err != nil {
 			item.CutoverError = err.Error()
-		}
-	}
-	if task == nil {
-		if action == "check" {
-			readRoute("", false)
-			return item
-		}
-		task, err = h.applications.BeginApplicationNamespaceMaintenance(move, string(raw))
-		if err != nil {
-			return fail(err)
 		}
 	}
 	save := func(phase string, cause error) environmentCopyItem {

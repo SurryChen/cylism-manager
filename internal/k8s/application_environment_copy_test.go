@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cylism/cylism-manager/internal/model"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -90,8 +89,17 @@ func TestApplicationEnvironmentCopyKeepsSourceLiveAndRetriesCutover(t *testing.T
 	route.Spec.TLS = []networkingv1.IngressTLS{{Hosts: []string{"account.example.com"}, SecretName: certificate.Name}}
 	clientset := fake.NewSimpleClientset(source, rs, pod, service, newSlice(service, pod), secret, certificate, route, class, gateway)
 	client := &Client{Clientset: clientset}
-	plan, err := client.PlanApplicationEnvironmentCopy(ctx, move, []model.ApplicationEndpoint{{Domain: "account.example.com", ServicePort: 80,
-		TLSEnabled: true, TLSSecretName: certificate.Name}})
+	plan, err := client.PlanApplicationNamespaceMaintenance(ctx, move, "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Existing parallel checkpoints only contain dependencies used by the Pod.
+	workload, err := client.sourceNamespaceMaintenanceWorkload(ctx, move, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.ConfigMaps, plan.Secrets = namespaceMoveReferences(workload.template.Spec)
+	_, plan.Dependencies, err = client.namespaceMoveDependencies(ctx, move, workload, plan)
 	if err != nil {
 		t.Fatal(err)
 	}

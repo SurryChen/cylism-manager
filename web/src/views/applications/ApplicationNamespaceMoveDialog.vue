@@ -1,7 +1,7 @@
 <template>
-  <BaseModal teleport open title="迁移运行环境" :show-close="!busy" :close-on-overlay="!busy" :close-on-escape="!busy" @close="$emit('close')">
+  <BaseModal teleport open title="迁移运行环境" :show-close="!busy && !legacyBusy" :close-on-overlay="!busy && !legacyBusy" :close-on-escape="!busy && !legacyBusy" @close="$emit('close')">
     <EmptyState v-if="loading" variant="loading" message="正在读取运行环境..." />
-    <EmptyState v-else-if="options?.maintenance?.parallel" message="请在项目的「环境与部署 → 复制环境并切流」继续迁移" />
+    <LegacyEnvironmentMovePanel v-else-if="options?.maintenance?.parallel" :application-id="applicationId" :source="options.source" :target="legacyTarget" :checkpoint="options.maintenance" @busy="legacyBusy = $event" @error="emit('error', $event)" @adopted="emit('adopted', $event)" @closed-task="emit('close')" />
     <EmptyState v-else-if="!options?.release" message="应用暂无可迁移的成功发布" />
     <EmptyState v-else-if="!options.targets.length" message="所属项目暂无同集群的其他运行环境" />
     <template v-else>
@@ -52,7 +52,7 @@
       </template>
     </template>
     <template #actions>
-      <button class="btn" :disabled="busy" @click="$emit('close')">关闭</button>
+      <button class="btn" :disabled="busy || legacyBusy" @click="$emit('close')">关闭</button>
       <template v-if="targetID">
         <button class="btn" :disabled="busy" @click="run('check')">刷新状态</button>
         <template v-if="status?.maintenance && !status.running">
@@ -77,6 +77,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BaseModal from '../../components/BaseModal.vue'
 import EmptyState from '../../components/EmptyState.vue'
+import LegacyEnvironmentMovePanel from './LegacyEnvironmentMovePanel.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 import { getApplicationNamespaceMoveOptions, moveApplicationNamespace } from '../../api/applications.js'
 
@@ -87,10 +88,12 @@ const status = ref(null)
 const targetID = ref(0)
 const loading = ref(true)
 const busy = ref(false)
+const legacyBusy = ref(false)
 const parallelConfirmed = ref(false)
 const cutoverConfirmed = ref(false)
 const maintenanceConfirmed = ref(false)
 const maintenance = ref(false)
+const legacyTarget = computed(() => options.value?.targets.find(item => item.id === options.value.maintenance?.target_environment_id))
 let poll
 let closed = false
 
