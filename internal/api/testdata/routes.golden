@@ -108,6 +108,7 @@ GET /api/applications/:id/managed-files
 GET /api/applications/:id/namespace-move
 GET /api/applications/:id/pods
 GET /api/applications/:id/pods/:pod/logs
+GET /api/applications/:id/product-versions
 GET /api/applications/:id/project-transfer
 GET /api/applications/:id/releases
 GET /api/applications/:id/releases/:releaseID

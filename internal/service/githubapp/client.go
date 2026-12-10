@@ -326,21 +326,44 @@ func (r *RepositorySession) Revisions(ctx context.Context, page int) ([]Revision
 	return items, more, err
 }
 
+func (r *RepositorySession) ReleasePublishedAt(ctx context.Context, tag string) (*time.Time, error) {
+	if _, err := tagPath(tag); err != nil {
+		return nil, err
+	}
+	var release struct {
+		Draft       bool       `json:"draft"`
+		PublishedAt *time.Time `json:"published_at"`
+	}
+	_, err := r.read(ctx, "/releases/tags/"+url.PathEscape(tag), &release)
+	if errors.Is(err, HTTPError(http.StatusNotFound)) || (err == nil && release.Draft) {
+		return nil, nil
+	}
+	return release.PublishedAt, err
+}
+
+func tagPath(tag string) (string, error) {
+	segments := strings.Split(tag, "/")
+	for i, part := range segments {
+		if part == "" || part == "." || part == ".." {
+			return "", InvalidRevision("GitHub Tag 无效")
+		}
+		segments[i] = url.PathEscape(part)
+	}
+	return strings.Join(segments, "/"), nil
+}
+
 func (r *RepositorySession) Resolve(ctx context.Context, tag, sha string) (Revision, error) {
 	if tag == "" || !SHA.MatchString(sha) {
 		return Revision{}, InvalidRevision("请选择 GitHub Tag")
 	}
-	segments := strings.Split(tag, "/")
-	for i, part := range segments {
-		if part == "" || part == "." || part == ".." {
-			return Revision{}, InvalidRevision("GitHub Tag 无效")
-		}
-		segments[i] = url.PathEscape(part)
+	path, err := tagPath(tag)
+	if err != nil {
+		return Revision{}, err
 	}
 	var ref struct {
 		Object gitObject `json:"object"`
 	}
-	if _, err := r.read(ctx, "/git/ref/tags/"+strings.Join(segments, "/"), &ref); err != nil {
+	if _, err := r.read(ctx, "/git/ref/tags/"+path, &ref); err != nil {
 		return Revision{}, err
 	}
 	for depth := 0; ref.Object.Type == "tag" && depth < 8; depth++ {

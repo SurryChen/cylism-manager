@@ -8,14 +8,15 @@
           <label class="form-group"><span class="form-label">优先级</span><SelectMenu v-model="form.priority" aria-label="事项优先级"><option v-for="item in priorities" :key="item.id" :value="item.id">{{ item.label }}</option></SelectMenu></label>
         </template>
         <template v-else-if="kind === 'versions'">
-          <label v-if="releaseUnits.length" class="form-group product-full-width"><span class="form-label">发布端 *</span><SelectMenu v-model="form.release_unit_id" aria-label="版本发布端"><option value="" disabled>请选择发布端</option><option :value="0">项目默认</option><option v-for="unit in releaseUnits" :key="unit.id" :value="unit.id">{{ unit.name }}</option></SelectMenu></label>
-          <div class="form-group product-full-width">
-            <span class="form-label">GitHub Tag *</span>
-            <VersionGitHubPicker v-if="open" v-model="form.github_sources" :product-id="productId" :release-unit-id="form.release_unit_id" :disabled="busy" @error="$emit('error', $event)" />
-            <span class="form-hint">版本号由所选 Tag 自动确定。一个版本关联多个组件时，各组件必须使用相同 Tag。</span>
+          <label v-if="releaseUnits.length" class="form-group product-full-width"><span class="form-label">发布端 *</span><SelectMenu :model-value="form.release_unit_id" aria-label="版本发布端" @update:model-value="setReleaseUnit"><option value="" disabled>请选择发布端</option><option :value="0">项目默认</option><option v-for="unit in releaseUnits" :key="unit.id" :value="unit.id">{{ unit.name }}</option></SelectMenu></label>
+          <div class="form-group">
+            <label class="form-label" :for="tagID">版本号（GitHub Tag）*</label>
+            <VersionGitHubPicker v-if="open" :id="tagID" :model-value="form.github_sources" :product-id="productId" :release-unit-id="form.release_unit_id" :disabled="busy" @select="selectVersionTag" @error="$emit('error', $event)" />
           </div>
-          <label class="form-group"><span class="form-label">版本号</span><input :value="form.name" class="form-input" aria-label="版本号" placeholder="选择 GitHub Tag 后自动填写" readonly required /></label>
-          <label class="form-group"><span class="form-label">正式发版日期{{ form.id && !record?.released_on ? '（历史记录可留空）' : ' *' }}</span><input v-model="form.released_on" class="form-input" type="date" aria-label="正式发版日期" :required="!form.id || Boolean(record?.released_on)" /></label>
+          <div class="form-group">
+            <label class="form-label" :for="releaseDateID">正式发版日期{{ releaseDateRequired ? ' *' : '' }}</label>
+            <DatePicker :id="releaseDateID" :model-value="form.released_on" :disabled="busy" :clearable="!releaseDateRequired" @update:model-value="setReleaseDate" />
+          </div>
         </template>
         <div v-if="kind === 'tasks' && form.id" class="form-group">
           <label class="form-label" :for="taskVersionsID">关联发版（可选）</label>
@@ -60,7 +61,10 @@
             <option v-for="group in taskGroups" :key="group.id" :value="group.id">{{ group.name }}</option>
           </SelectMenu>
         </label>
-        <label v-if="kind === 'tasks'" class="form-group"><span class="form-label">截止日期（可选）</span><input v-model="form.due_date" type="date" class="form-input" aria-label="计划日期" /></label>
+        <div v-if="kind === 'tasks'" class="form-group">
+          <label class="form-label" :for="dueDateID">截止日期（可选）</label>
+          <DatePicker :id="dueDateID" v-model="form.due_date" :disabled="busy" clearable />
+        </div>
         <label class="form-group product-full-width">
           <span class="form-label">{{ descriptionLabel }}</span>
           <textarea v-model="form[kind === 'tasks' ? 'details' : 'notes']" class="form-input" :aria-label="kind === 'versions' ? '版本说明' : '记录说明'" maxlength="8000" />
@@ -80,65 +84,61 @@
             </div>
           </div>
         </template>
-        <div v-if="kind === 'versions'" class="product-full-width version-associations">
-          <VersionTaskPicker
-            v-if="open"
-            v-model="form.task_ids"
-            :product-id="productId"
-            :version-id="form.id"
-            :disabled="busy"
-          />
-          <div class="version-association">
-            <button type="button" class="version-association-toggle" aria-label="关联部署记录" :aria-expanded="deploymentsOpen" :aria-controls="deploymentPanelID" @click="deploymentsOpen = !deploymentsOpen">
-              <span>关联部署记录</span>
-              <span v-if="deploymentCount(form)" class="cell-secondary">已选择 {{ deploymentCount(form) }} 条</span>
-              <ChevronDown :size="15" aria-hidden="true" />
-            </button>
-            <div v-show="deploymentsOpen" :id="deploymentPanelID" class="version-association-body">
-              <template v-if="deploymentsOpen">
-                <div class="version-deployment-tools">
-                  <input ref="deploymentSearch" v-model.trim="deploymentKeyword" class="form-input" aria-label="搜索部署记录" placeholder="搜索组件或版本" />
-                  <button v-if="deploymentCount(form)" type="button" class="btn" @click="form.deployment_ids = []; form.platform_release_ids = []">清空选择</button>
-                </div>
-                <EmptyState v-if="deployments.loading.value" variant="loading" message="正在读取部署记录..." />
-                <EmptyState v-else-if="deployments.error.value" message="部署记录读取失败"><template #action><button type="button" class="btn btn-sm" @click="loadDeployments">重试</button></template></EmptyState>
-                <div v-else class="product-checklist"><label v-for="deployment in deployments.items.value" :key="`${deployment.source || 'application'}-${deployment.id}`"><input type="checkbox" :value="deployment.id" :checked="deploymentSelected(deployment)" @change="setDeploymentSelected(deployment, $event.target.checked)" />{{ deployment.application_name }} · {{ deployment.environment_name || '未命名环境' }}（{{ environmentKindLabel(deployment.environment_kind) }}） · {{ deployment.version || `#${deployment.id}` }} · {{ deployment.status }}</label><span v-if="!deployments.total.value" class="product-muted">暂无可关联的部署记录</span></div>
-                <ResourcePagination v-if="deployments.total.value" :resource="deployments" label="可关联部署分页" :show-error="false" hide-single-page />
-              </template>
-            </div>
-          </div>
-        </div>
+        <VersionTaskPicker
+          v-if="open && kind === 'versions'"
+          v-model="form.task_ids"
+          :product-id="productId"
+          :version-id="form.id"
+          :disabled="busy"
+          @error="emit('error', $event)"
+        />
       </fieldset>
     </form>
     <template #actions>
       <button v-if="kind === 'tasks' && form.id" type="button" class="btn btn-danger task-editor-remove" :disabled="busy" @click="emit('remove', record)">删除事项</button>
       <button class="btn" :disabled="busy" @click="$emit('close')">取消</button>
-      <button class="btn btn-primary" :disabled="busy" type="submit" :form="formID">{{ busy ? '保存中...' : `保存${noun}` }}</button>
+      <button class="btn btn-primary" :disabled="busy || releaseDate.loading.value" type="submit" :form="formID">{{ busy ? '保存中...' : releaseDate.loading.value ? '读取发版日期…' : `保存${noun}` }}</button>
     </template>
   </BaseModal>
 </template>
 <script setup>
 import { distributionAudiences, environmentKindLabel } from './environment-utils.js'
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { ChevronDown } from 'lucide-vue-next'
 import BaseModal from '../../components/BaseModal.vue'
+import DatePicker from '../../components/DatePicker.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 import ResourcePagination from '../../components/ResourcePagination.vue'
 import VersionTaskPicker from './VersionTaskPicker.vue'
 import VersionGitHubPicker from './VersionGitHubPicker.vue'
+import { useAsyncResource } from '../../composables/useAsyncResource.js'
 import { usePaginatedResource } from '../../composables/usePaginatedResource.js'
+import { getGitHubReleaseDate } from '../../api/github.js'
 import { getLifecyclePage } from '../../api/product-lifecycle.js'
 import { labelFor, localDate, platforms } from './product-utils.js'
-import { taskKinds, taskStatuses, priorities, distributionStatuses, deploymentCount, versionLabel } from './lifecycle-utils.js'
-const props = defineProps({ open: Boolean, busy: Boolean, expandDeployments: Boolean, kind: { type: String, required: true }, productId: { type: Number, required: true }, record: { type: Object, default: null }, versions: { type: Array, default: () => [] }, channels: { type: Array, default: () => [] }, releaseUnits: { type: Array, default: () => [] }, environments: { type: Array, default: () => [] }, groups: { type: Array, default: () => [] } })
+import { taskKinds, taskStatuses, priorities, distributionStatuses, versionLabel } from './lifecycle-utils.js'
+const props = defineProps({ open: Boolean, busy: Boolean, kind: { type: String, required: true }, productId: { type: Number, required: true }, record: { type: Object, default: null }, versions: { type: Array, default: () => [] }, channels: { type: Array, default: () => [] }, releaseUnits: { type: Array, default: () => [] }, environments: { type: Array, default: () => [] }, groups: { type: Array, default: () => [] } })
 const taskGroups = computed(() => props.groups || [])
 const emit = defineEmits(['close', 'save', 'remove', 'error'])
 const formID = `lifecycle-${useId()}`
 const deploymentPanelID = `${formID}-deployments`
 const channelFieldsID = `${formID}-channel-version`
 const taskVersionsID = `${formID}-task-versions`
+const tagID = formID + '-tag'
+const releaseDateID = formID + '-release-date'
+const dueDateID = formID + '-due-date'
 const form = ref({})
+const releaseDateRequired = computed(() => !form.value.id || Boolean(props.record?.released_on))
+const releaseDateEdited = ref(false)
+const releaseDate = useAsyncResource(async ({ signal }, sources) => {
+  const dates = await Promise.all(sources.map(async source => {
+    const result = await getGitHubReleaseDate(props.productId, source.binding_id, source.tag, { signal })
+    return Date.parse(result?.published_at)
+  }))
+  const publishedAt = dates.filter(Number.isFinite)
+  return publishedAt.length ? localDate(new Date(Math.max(...publishedAt))) : ''
+})
 const versionKeyword = ref('')
 const channelFieldsOpen = ref(false)
 const selectedVersionName = computed(() => props.versions.find(version => version.id === Number(form.value.version_id))?.name)
@@ -168,10 +168,8 @@ function setDeploymentSelected(deployment, selected) {
 }
 function loadDeployments() {
   const query = { keyword: deploymentKeyword.value }
-  if (props.kind === 'distributions') {
-    if (!form.value.environment_id) return deployments.reset()
-    Object.assign(query, { environment_id: form.value.environment_id })
-  } else if (props.record?.id) Object.assign(query, { version_id: props.record.id, include_available: true })
+  if (!form.value.environment_id) return deployments.reset()
+  Object.assign(query, { environment_id: form.value.environment_id })
   return deployments.load(query)
 }
 function setEnvironment(value) {
@@ -183,9 +181,11 @@ function setEnvironment(value) {
   deployments.reset()
 }
 watch([deploymentsOpen, deploymentKeyword, () => form.value.environment_id], ([expanded, , environmentID]) => {
-  if (expanded && (props.kind !== 'distributions' || environmentID)) void loadDeployments()
+  if (expanded && props.kind === 'distributions' && environmentID) void loadDeployments()
 })
 watch(() => props.open, open => {
+  releaseDate.cancel()
+  releaseDateEdited.value = Boolean(props.record?.released_on)
   deploymentsOpen.value = false
   versionKeyword.value = ''
   if (!open) { deployments.cancel(); return }
@@ -212,21 +212,35 @@ watch(() => props.open, open => {
     form.value.task_ids ||= []
     form.value.deployment_ids ||= []
     form.value.platform_release_ids ||= []
-    deployments.reset()
-    deploymentKeyword.value = ''
-    deploymentsOpen.value = props.expandDeployments
-    if (props.expandDeployments) void nextTick(() => deploymentSearch.value?.focus())
   }
 }, { immediate: true })
-watch(() => form.value.github_sources, sources => {
-  if (props.kind !== 'versions') return
-  const tags = [...new Set((sources || []).map(source => source.tag).filter(Boolean))]
-  form.value.name = tags.length === 1 ? tags[0] : ''
-}, { deep: true })
+function setReleaseUnit(value) {
+  if (form.value.release_unit_id === value) return
+  form.value.release_unit_id = value
+  form.value.github_sources = []
+  releaseDate.cancel()
+}
+
+function setReleaseDate(value) {
+  releaseDateEdited.value = true
+  releaseDate.cancel()
+  form.value.released_on = value
+}
+
+async function selectVersionTag(sources) {
+  form.value.github_sources = sources
+  if (releaseDateEdited.value) return
+  form.value.released_on = localDate()
+  const date = await releaseDate.refresh(sources)
+  if (date && !releaseDateEdited.value) form.value.released_on = date
+  else if (releaseDate.error.value) emit('error', 'GitHub 发版日期读取失败，请手动选择日期')
+}
+
 function submit() {
+  if (props.busy || releaseDate.loading.value) return
   if (props.kind === 'versions') {
     const tags = [...new Set((form.value.github_sources || []).map(source => source.tag).filter(Boolean))]
-    if (form.value.release_unit_id === '' || (!form.value.id && !form.value.released_on)) {
+    if (form.value.release_unit_id === '' || (releaseDateRequired.value && !form.value.released_on)) {
       emit('error', '请选择发布端并填写正式发版日期')
       return
     }
@@ -250,8 +264,6 @@ function submit() {
 <style scoped>
 .lifecycle-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 .lifecycle-extra-panel { margin-top: var(--space-12); }
-.version-associations { display: grid; }
-.version-associations > .form-group { margin-bottom: var(--space-12); }
 .version-association { min-width: 0; border-top: 1px solid var(--border-muted); }
 .version-association:last-child { border-bottom: 1px solid var(--border-muted); }
 .version-association-toggle { display: flex; align-items: center; gap: var(--space-8); width: 100%; min-height: var(--button-height); padding: var(--space-8) 0; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: var(--button-font-size); font-weight: 650; text-align: start; cursor: pointer; }

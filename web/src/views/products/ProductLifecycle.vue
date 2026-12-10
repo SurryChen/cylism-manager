@@ -3,7 +3,7 @@
     <SurfaceCard v-if="kind === 'tasks' && product.next_action" class="product-table-card" padding="none">
       <div class="product-toolbar"><span class="product-muted">已有下一步：{{ product.next_action }}{{ product.next_due_date ? ` · ${dateOnly(product.next_due_date)}` : '' }}</span><button class="btn btn-sm product-primary" :disabled="busy" @click="importAction">转为事项</button></div>
     </SurfaceCard>
-    <ProductTaskBoard v-if="kind === 'tasks' && taskGroups !== undefined" :active="boardView" :product-id="product.id" :groups="taskGroups" :revision="boardRevision" :busy="busy" @add="openTaskInGroup" @edit="openEditor" @toggle="toggleTask" @changed="updateTaskGroups" @error="error = $event">
+    <ProductTaskBoard v-if="kind === 'tasks'" :active="boardView" :product-id="product.id" :groups="taskGroups" :loading="optionsLoading" :error="optionsError" :revision="boardRevision" :busy="busy" @add="openTaskInGroup" @edit="openEditor" @toggle="toggleTask" @changed="updateTaskGroups" @retry="loadOptions" @error="error = $event">
       <div class="task-view-toolbar" role="group" aria-label="待办布局">
           <button type="button" class="btn btn-sm" :aria-pressed="boardView" @click="taskView = 'board'"><Columns3 :size="14" aria-hidden="true" />看板</button>
           <button type="button" class="btn btn-sm" :aria-pressed="!boardView" @click="taskView = 'list'"><ListTodo :size="14" aria-hidden="true" />清单</button>
@@ -103,7 +103,7 @@
       <div v-if="recordCountOnly && resource.total.value" class="product-list-count lifecycle-list-count cell-secondary" :class="{ 'version-list-count': kind === 'versions' }" aria-live="polite">共 {{ resource.total.value }} 条</div>
       <ResourcePagination :resource="resource" :label="`${noun}分页`" :hide-single-page="kind === 'tasks' || recordCountOnly" />
     </SurfaceCard>
-    <LifecycleEditor :open="editorOpen" :busy="busy" :kind="kind" :record="editing" :product-id="product.id" :versions="versions" :channels="product.channels || []" :release-units="releaseUnits" :environments="environments" :groups="taskGroups || []" :expand-deployments="editDeployments" @close="editorOpen = false" @save="save" @remove="confirmTaskRemoval" @error="error = $event" />
+    <LifecycleEditor :open="editorOpen" :busy="busy" :kind="kind" :record="editing" :product-id="product.id" :versions="versions" :channels="product.channels || []" :release-units="releaseUnits" :environments="environments" :groups="taskGroups || []" @close="editorOpen = false" @save="save" @remove="confirmTaskRemoval" @error="error = $event" />
     <ReleaseUnitManager v-if="kind === 'versions'" :open="unitsOpen" :product="product" @close="unitsOpen = false" @updated="updateUnits" @error="error = $event" />
     <ProductGitHubRepositories v-if="kind === 'versions' && repositoriesOpen" :open="repositoriesOpen" :product-id="product.id" :units="releaseUnits" @close="repositoriesOpen = false" />
     <ConfirmDialog teleport :open="Boolean(taskToDelete)" title="删除事项" :message="`确认删除事项“${taskToDelete?.title || ''}”？`" :busy="busy" confirm-text="删除" @cancel="taskToDelete = null" @confirm="removeTask" />
@@ -126,7 +126,7 @@
         <div v-if="detailVersion.artifact_url"><dt>构建产物</dt><dd><a :href="detailVersion.artifact_url" target="_blank" rel="noopener noreferrer">{{ detailVersion.artifact_url }}</a></dd></div>
         <div><dt>关联部署</dt><dd>
           <button v-if="deploymentCount(detailVersion)" type="button" class="version-detail-link" @click="showDeployments(detailVersion)">{{ deploymentCount(detailVersion) }} 条记录</button>
-          <button v-else type="button" class="version-detail-link" :disabled="busy || optionsLoading || Boolean(optionsError)" @click="openEditor(detailVersion, true)">关联部署</button>
+          <span v-else>未关联</span>
         </dd></div>
       </dl>
       <template #actions>
@@ -148,9 +148,6 @@
       <EmptyState v-else-if="deploymentRows.error.value" message="部署读取失败"><template #action><button class="btn btn-sm" @click="deploymentRows.refresh()">重试</button></template></EmptyState>
       <div v-else class="table-wrap"><DataTable><thead><tr><th>组件 / 环境</th><th>版本</th><th>状态</th><th>入口</th></tr></thead><tbody><tr v-for="row in deploymentRows.items.value" :key="(row.source || 'application') + '-' + row.id"><td>{{ row.application_name }} · {{ row.environment_name || '—' }}（{{ environmentKindLabel(row.environment_kind) }}）</td><td>{{ row.version || `#${row.id}` }}</td><td>{{ row.status }}</td><td><router-link :to="deploymentPath(row, returnTo)">{{ row.source === 'platform' ? '平台发布与更新' : '查看部署记录' }}</router-link></td></tr></tbody></DataTable></div>
       <ResourcePagination :resource="deploymentRows" label="关联部署分页" />
-      <template #actions>
-        <button type="button" class="btn" :disabled="busy" @click="editLinkedDeployments">编辑关联</button>
-      </template>
     </BaseModal>
     <WeChatChannelSettings v-if="kind === 'distributions' && hasWeChatChannels" :open="wechatOpen" :product="product" @close="wechatOpen = false" />
     <ErrorNoticeModal :open="Boolean(error)" :message="error" teleport @close="error = ''" />
@@ -198,12 +195,11 @@ const releaseUnits = computed(() => props.product.release_units || [])
 const environments = computed(() => (props.product.projects || []).flatMap(project => (project.environments || []).map(environment => ({ ...environment, project_name: project.name }))))
 const keyword = ref(''), status = ref(''), versionID = ref(props.initialVersionId), versions = ref([]), optionsLoading = ref(false), optionsError = ref(''), busy = ref(false), error = ref(''), editorOpen = ref(false), editing = ref(null), historyRecord = ref(null), deploymentVersion = ref(null)
 const detailVersion = ref(null)
-const editDeployments = ref(false)
 const taskToDelete = ref(null)
 const taskGroups = ref(undefined)
 const taskView = ref(props.initialVersionId ? 'list' : 'board')
 const boardRevision = ref(0)
-const boardView = computed(() => props.kind === 'tasks' && taskView.value === 'board' && taskGroups.value !== undefined)
+const boardView = computed(() => props.kind === 'tasks' && taskView.value === 'board')
 const distributionFilterCount = computed(() => Number(Boolean(versionID.value)) + Number(Boolean(audience.value)) + Number(unitID.value !== ''))
 const hasActiveFilters = computed(() => Boolean(keyword.value || status.value || distributionFilterCount.value))
 const noun = computed(() => ({ tasks: '事项', versions: '版本', distributions: '发行记录' })[props.kind])
@@ -267,11 +263,10 @@ async function updateTaskGroups() {
   await loadOptions()
   await refreshTasks()
 }
-function openEditor(row = null, expandDeployments = false) {
+function openEditor(row = null) {
   if (props.kind === 'distributions' && !props.product.channels?.length) { error.value = '请先配置发行渠道'; return }
   detailVersion.value = null
   editing.value = row
-  editDeployments.value = expandDeployments
   editorOpen.value = true
 }
 function updateUnits(units) {
@@ -324,15 +319,11 @@ function closeDeployments() {
   deploymentRows.reset()
   deploymentVersion.value = null
 }
-function editLinkedDeployments() {
-  const row = deploymentVersion.value
-  closeDeployments()
-  openEditor(row, true)
-}
 watch(unitID, () => { if (versionID.value && !filteredVersionOptions.value.some(version => version.id === versionID.value)) versionID.value = '' })
-watch([keyword, status, versionID, audience, unitID], load)
+watch([keyword, status, versionID, audience, unitID], () => { if (!boardView.value) void load() })
+watch(taskView, value => { if (props.kind === 'tasks' && value === 'list') void load() })
 watch(() => props.initialVersionId, value => { versionID.value = value; if (value) { taskView.value = 'list'; distributionFiltersOpen.value = true } })
-watch([() => props.product.id, () => props.kind], () => { detailVersion.value = null; taskToDelete.value = null; repositoriesOpen.value = false; resource.reset(); void load(); void loadOptions() }, { immediate: true })
+watch([() => props.product.id, () => props.kind], () => { detailVersion.value = null; taskToDelete.value = null; repositoriesOpen.value = false; resource.reset(); if (!boardView.value) void load(); void loadOptions() }, { immediate: true })
 let missingChannelRefresh = ''
 watch(() => {
   if (props.kind !== 'distributions') return ''

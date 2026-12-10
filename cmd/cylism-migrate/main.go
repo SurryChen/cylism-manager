@@ -23,6 +23,17 @@ func main() {
 	}
 }
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "target" {
+		target, err := latestTarget(os.Getenv("CYLISM_MIGRATION_DIR"))
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, target)
+		return err
+	}
+	if len(os.Args) != 1 {
+		return fmt.Errorf("usage: cylism-migrate [target]")
+	}
 	prefix := os.Getenv("CYLISM_MIGRATION_DATABASE_PREFIX")
 	if prefix == "" {
 		prefix = "DATABASE"
@@ -67,4 +78,15 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return migration.Run(ctx, db, scripts, os.Getenv("CYLISM_MIGRATION_TARGET"), os.Stdout)
+}
+
+func latestTarget(directory string) (string, error) {
+	scripts, err := migration.ReadScripts(directory)
+	if err != nil {
+		return "", err
+	}
+	if len(scripts) == 0 {
+		return "", fmt.Errorf("no SQL migrations found in the migration directory")
+	}
+	return scripts[len(scripts)-1].Version, nil
 }

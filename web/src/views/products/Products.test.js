@@ -6,9 +6,10 @@ import ProductCenter from './ProductCenter.vue'
 import ProductDetail from './ProductDetail.vue'
 import ProductEditor from './ProductEditor.vue'
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), page: vi.fn(), get: vi.fn(), workspace: vi.fn(), deleteWorkspace: vi.fn(), options: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), clear: vi.fn(), push: vi.fn(), replace: vi.fn(), workbench: vi.fn(), lifecyclePage: vi.fn(), runtimePage: vi.fn(), discoverIcon: vi.fn() }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), page: vi.fn(), get: vi.fn(), workspace: vi.fn(), deleteWorkspace: vi.fn(), options: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), clear: vi.fn(), push: vi.fn(), replace: vi.fn(), workbench: vi.fn(), lifecyclePage: vi.fn(), runtimePage: vi.fn(), githubBindings: vi.fn(), discoverIcon: vi.fn() }))
 vi.mock('../../api/products.js', () => ({ getProducts: mocks.list, getProductPage: mocks.page, getProduct: mocks.get, getProjectWorkspace: mocks.workspace, deleteProjectWorkspace: mocks.deleteWorkspace, getProductResourceOptions: mocks.options, createProduct: mocks.create, updateProduct: mocks.update, deleteProduct: mocks.remove, clearProducts: mocks.clear, discoverWebsiteIcon: mocks.discoverIcon }))
 vi.mock('../../api/product-lifecycle.js', () => ({ getProductWorkbench: mocks.workbench, getLifecyclePage: mocks.lifecyclePage }))
+vi.mock('../../api/github.js', () => ({ getGitHubBindings: mocks.githubBindings }))
 vi.mock('../../api/list-pages.js', async importOriginal => ({ ...await importOriginal(), getWorkspacePage: mocks.runtimePage }))
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push: mocks.push, replace: mocks.replace }) }))
 const route = reactive({ params: { id: '7' }, query: {}, fullPath: '/projects/12?tab=overview' })
@@ -24,6 +25,7 @@ beforeEach(() => {
   mocks.workbench.mockImplementation(async () => ({ products: await mocks.list(), tasks: [], versions: [], distributions: [] }))
   mocks.lifecyclePage.mockResolvedValue({ items: [], total: 0 })
   mocks.runtimePage.mockResolvedValue({ items: [], total: 0 })
+  mocks.githubBindings.mockResolvedValue([])
   mocks.page.mockResolvedValue({ items: [], total: 0 })
   mocks.options.mockResolvedValue({ projects: [], applications: [] })
   mocks.get.mockResolvedValue({ id: 7, name: '离线工具', stage: 'developing', channels: [{ id: 1, platform: 'google_play', publish_status: 'in_review', online_version: '1.0' }], projects: [{ id: 2, name: 'backend' }], applications: [] })
@@ -561,10 +563,10 @@ describe('project workspace workflows', () => {
     expect(backLink.text()).toBe('返回项目中心')
     expect(backLink.attributes('href')).toBe('/projects')
     expect(backLink.element.nextElementSibling).toBe(page.get('h1').element)
-    expect(page.findAll('.section-tab').map(button => button.text())).toEqual(['总览', '待办', '版本', '环境与部署', '发行'])
+    expect(page.findAll('.section-tab').map(button => button.text())).toEqual(['总览', '待办', '版本', '环境', '发行'])
     await page.findAll('.section-tab').find(button => button.text() === '待办').trigger('click')
     expect(page.getComponent({ name: 'ProductLifecycle' }).props('kind')).toBe('tasks')
-    await page.findAll('.section-tab').find(button => button.text() === '环境与部署').trigger('click')
+    await page.findAll('.section-tab').find(button => button.text() === '环境').trigger('click')
     expect(page.getComponent({ name: 'ProjectEnvironments' }).props()).toMatchObject({ projectID: '12', embedded: true })
     page.getComponent({ name: 'ProjectEnvironments' }).vm.$emit('changed')
     await flushPromises()
@@ -587,18 +589,23 @@ describe('project workspace workflows', () => {
       related_applications: [{ id: 18, project_id: 12, environment: { id: 11, name: 'testing', cluster_id: 3 } }],
       transferred_applications: [{ id: 19, environment_id: 9, environment: 'legacy' }],
     })
+    mocks.githubBindings.mockResolvedValue([{ id: 7, release_unit_id: 0, component: '管理台', repository: 'SurryChen/cylism-account' }])
     mocks.lifecyclePage.mockImplementation(async (_, kind) => kind === 'versions'
-      ? { items: [{ name: 'v1.0.0-rc.1', github_sources: [{ binding_id: 1, component: 'VLESS Reality', tag: 'v1.14.4' }] }] }
+      ? { items: [{ name: 'v1.0.0-rc.1', deployment_ids: [42], github_sources: [{ binding_id: 1, component: 'VLESS Reality', tag: 'v1.14.4' }] }] }
       : { items: [{ id: 1, title: '验证新版', status: 'todo' }, { id: 2, title: '已关闭事项', status: 'done' }] })
     mocks.runtimePage.mockImplementation(async ({ environment_id: id }) => id === 11
-      ? { items: [{ id: 18, name: 'vless-reality', active_release: { version: 'v1.13.18' }, runtime: { status: 'running' } }], total: 1 }
+      ? { items: [{ id: 18, name: 'vless-reality', active_release: { id: 42, version: 'v1.13.18' }, runtime: { status: 'running' } }], total: 1 }
       : { items: [{ id: 19, name: 'legacy-app', runtime: { status: 'not_released' } }], total: 1 })
     const page = mountPage(ProductDetail, { projectMode: true })
     await flushPromises()
     expect(page.get('[aria-label="项目版本"]').text()).toContain('发版候选')
-    expect(page.get('[aria-label="项目版本"]').text()).toContain('v1.14.4')
+    expect(page.get('[aria-label="项目版本"]').text()).not.toContain('v1.14.4')
+    expect(page.get('[aria-label="代码组件"]').text()).toContain('管理台')
+    expect(page.get('[aria-label="代码组件"]').text()).toContain('SurryChen/cylism-account')
+    expect(page.get('[aria-label="代码组件"]').text()).not.toContain('v1.14.4')
     expect(page.get('[aria-label="环境概览"]').text()).toContain('testing')
     expect(page.get('[aria-label="环境概览"]').text()).toContain('v1.13.18')
+    expect(page.get('[aria-label="环境概览"]').text()).toContain('VLESS Reality · v1.14.4')
     expect(page.get('[aria-label="环境概览"]').text()).toContain('legacy-app')
     expect(page.findAllComponents({ name: 'RouterLink' }).find(link => link.text() === 'testing').props('to')).toEqual({
       path: '/applications', query: { project_id: 12, environment_id: 11, return_to: '/projects/12?tab=overview' },

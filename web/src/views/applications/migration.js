@@ -19,11 +19,11 @@ export function migrationPayload(form) {
   }
 }
 
-export function releasePayload(form, template) {
+export function releasePayload(form) {
   return {
     template_id: form.template_id,
     version: form.version,
-    ...(template?.spec?.migration?.enabled ? { migration: { target: form.migration_target.trim() } } : {}),
+    ...(form.product_version_id ? { product_version_id: Number(form.product_version_id) } : {}),
   }
 }
 export const releaseStepLabels = {

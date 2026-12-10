@@ -2,23 +2,24 @@
   <BaseModal teleport :open="open" title="GitHub 仓库" size="large" :show-close="!busy" :close-on-overlay="!busy" :close-on-escape="!busy" @close="$emit('close')">
     <EmptyState v-if="loading" variant="loading" message="正在读取 GitHub 仓库绑定" />
     <template v-else>
-      <div v-if="bindings.length" class="table-wrap">
-        <DataTable aria-label="已绑定的 GitHub 仓库">
-          <thead><tr><th>发布端</th><th>组件</th><th>仓库</th><TableActionCell header /></tr></thead>
-          <tbody>
-            <tr v-for="binding in bindings" :key="binding.id">
-              <td>{{ releaseUnitName(units, binding.release_unit_id) }}</td>
-              <td>{{ binding.component }}</td>
-              <td>{{ binding.repository }}<div v-if="!binding.installation_id" class="cell-secondary">公开仓库</div></td>
-              <TableActionCell>
-                <button class="btn btn-sm" type="button" :disabled="busy" @click="removing = binding">解除绑定</button>
-              </TableActionCell>
-            </tr>
-          </tbody>
-        </DataTable>
-      </div>
-      <EmptyState v-else message="项目尚未绑定 GitHub 仓库" />
-      <form id="product-github-binding" class="product-form-grid binding-form" @submit.prevent="save">
+      <template v-if="!adding">
+        <div v-if="bindings.length" class="table-wrap">
+          <DataTable aria-label="已绑定的 GitHub 仓库">
+            <thead><tr><th>发布端</th><th>组件</th><th>仓库</th><TableActionCell header /></tr></thead>
+            <tbody>
+              <tr v-for="binding in bindings" :key="binding.id">
+                <td>{{ releaseUnitName(units, binding.release_unit_id) }}</td>
+                <td>{{ binding.component }}</td>
+                <td>{{ binding.repository }}<div v-if="!binding.installation_id" class="cell-secondary">公开仓库</div></td>
+                <TableActionCell>
+                  <button class="btn btn-sm" type="button" :disabled="busy" @click="removing = binding">解除绑定</button>
+                </TableActionCell>
+              </tr>
+            </tbody>
+          </DataTable>
+        </div>
+      </template>
+      <form v-else id="product-github-binding" class="product-form-grid binding-form" @submit.prevent="save">
         <label class="form-group">
           <span class="form-label">发布端</span>
           <SelectMenu v-model="form.release_unit_id" aria-label="仓库发布端" :disabled="busy">
@@ -59,8 +60,14 @@
       </form>
     </template>
     <template #actions>
-      <button class="btn" type="button" :disabled="busy" @click="$emit('close')">关闭</button>
-      <button class="btn btn-primary" type="submit" form="product-github-binding" :disabled="busy || loading || !canBind">绑定仓库</button>
+      <template v-if="adding">
+        <button class="btn" type="button" :disabled="busy" @click="adding = false">返回列表</button>
+        <button class="btn btn-primary" type="submit" form="product-github-binding" :disabled="busy || loading || !canBind">绑定仓库</button>
+      </template>
+      <template v-else>
+        <button class="btn" type="button" :disabled="busy" @click="$emit('close')">关闭</button>
+        <button class="btn btn-primary" type="button" :disabled="busy" @click="adding = true">添加绑定</button>
+      </template>
     </template>
   </BaseModal>
   <ConfirmDialog teleport :open="Boolean(removing)" title="解除仓库绑定" :message="`解除 ${removing?.component || ''} 的仓库绑定？已录入的版本仍可查看其来源。`" confirm-text="解除绑定" :busy="busy" @cancel="removing = null" @confirm="remove" />
@@ -95,6 +102,7 @@ const repoLoading = ref(false)
 const busy = ref(false)
 const removing = ref(null)
 const error = ref('')
+const adding = ref(false)
 const installationOptions = computed(() => installations.value.map(item => ({ value: item.id, label: item.account.login })))
 const canBind = computed(() => Boolean(form.value.component && (source.value === 'public'
   ? form.value.public_repository
@@ -110,6 +118,7 @@ watch(() => [props.open, props.productId], async ([open, productId], _, onCleanu
   const options = { signal: controller.signal }
   form.value = { release_unit_id: 0, component: '', installation_id: '', repository_id: '', public_repository: '' }
   source.value = 'installation'
+  adding.value = false
   bindings.value = []
   installations.value = []
   loading.value = true
@@ -198,6 +207,7 @@ async function save() {
     const repository = source.value === 'public' ? { public_repository } : { installation_id, repository_id }
     const item = await bindGitHubRepository(props.productId, { release_unit_id, component, ...repository })
     bindings.value.push(item)
+    adding.value = false
     form.value.component = ''
     form.value.repository_id = ''
     form.value.public_repository = ''

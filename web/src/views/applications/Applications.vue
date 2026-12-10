@@ -1,6 +1,14 @@
 <template>
   <div @click="closeWorkspacePicker" @keydown.esc="closeWorkspacePicker">
-    <SectionTabsHeader v-if="section === 'workspace'" title="应用部署" :tabs="workspaceTabs" :active-tab="activeWorkspaceTab" test-id-prefix="workspace-tab" @select="selectWorkspaceTab">
+    <SectionTabsHeader
+      v-if="section === 'workspace'"
+      :class="{ 'workspace-header-with-back': sourceProjectPath }"
+      title="应用部署"
+      :tabs="workspaceTabs"
+      :active-tab="activeWorkspaceTab"
+      test-id-prefix="workspace-tab"
+      @select="selectWorkspaceTab"
+    >
       <template v-if="sourceProjectPath" #title>
         <div class="workspace-heading">
           <PageBackLink :to="sourceProjectPath">返回项目</PageBackLink>
@@ -158,8 +166,32 @@
       <div v-if="releaseTemplates.length" class="form-group"><label class="form-label">上线模板</label><SelectMenu v-model.number="releaseForm.template_id" class="form-select" required><option v-for="template in releaseTemplates" :key="template.id" :value="template.id">{{ template.name }}{{ template.is_default ? '（默认）' : '' }}</option></SelectMenu></div>
       <div v-if="selectedReleaseTemplate" class="template-summary"><span>模板 v{{ selectedReleaseTemplate.revision }}</span><strong>{{ selectedReleaseTemplate.spec.image }}</strong><small>{{ selectedReleaseTemplate.spec.replicas }} 副本 · Service {{ selectedReleaseTemplate.spec.service?.port }} · {{ selectedReleaseTemplate.spec.node_name || '自动调度' }}</small><small v-for="volume in selectedReleaseTemplate.spec.volumes || []" :key="volume.claim_name">PVC {{ volume.claim_name }} → {{ volume.mount_path }}</small><small v-for="mount in selectedReleaseTemplate.spec.file_mounts || []" :key="`${mount.source_type}-${mount.source_name}-${mount.key}`">{{ mount.source_type }} {{ mount.source_name || '当前应用' }} / {{ mount.key }}</small><small>提交时检查命名空间、存储与配置依赖；运行状态依据 Pod 就绪情况。</small></div>
       <p v-else class="template-intro">当前应用尚未配置上线模板，请先在应用详情中创建模板。</p>
-      <div class="form-group"><label class="form-label">版本号</label><input v-model.trim="releaseForm.version" class="form-input" :required="!selectedReleaseTemplate?.default_version" :placeholder="selectedReleaseTemplate?.default_version || '1.4.2'" pattern="[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}" :disabled="!releaseTemplates.length" /><p class="form-hint">{{ selectedReleaseTemplate?.default_version ? `留空则使用模板默认版本 ${selectedReleaseTemplate.default_version}。` : '当前模板未设置默认版本号，请填写镜像版本号。' }}</p></div>
-      <label v-if="selectedReleaseTemplate?.spec?.migration?.enabled" class="form-group"><span class="form-label">数据库迁移目标</span><input v-model.trim="releaseForm.migration_target" class="form-input" required pattern="[0-9]{1,32}" maxlength="32" aria-label="数据库迁移目标" placeholder="202611220001" /><span class="form-hint">先迁移至此版本，再更新应用。已成功的脚本不会重复执行；失败会中止发布。</span></label>
+      <div class="form-group">
+        <label class="form-label">版本</label>
+        <SelectMenu
+          v-if="releaseProductVersions.length"
+          :model-value="releaseForm.version_mode === 'manual' ? 'manual' : releaseForm.product_version_id || ''"
+          :options="releaseVersionOptions"
+          class="form-select"
+          searchable
+          aria-label="正式版本"
+          search-label="搜索正式版本"
+          @update:model-value="selectReleaseVersion"
+        />
+        <input
+          v-if="!releaseProductVersions.length || releaseForm.version_mode === 'manual'"
+          v-model.trim="releaseForm.version"
+          class="form-input"
+          :required="!selectedReleaseTemplate?.default_version"
+          :placeholder="selectedReleaseTemplate?.default_version || '1.4.2'"
+          pattern="[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+          :disabled="!releaseTemplates.length"
+          :aria-label="releaseProductVersions.length ? '手动镜像版本号' : '镜像版本号'"
+        />
+        <p v-if="releaseForm.product_version_id" class="form-hint">镜像 Tag 将使用 {{ releaseForm.version }}，发布成功后会自动关联到该正式版本。</p>
+        <p v-else-if="!releaseProductVersions.length && selectedReleaseTemplate?.default_version && !releaseForm.version" class="form-hint">留空则使用模板默认版本 {{ selectedReleaseTemplate.default_version }}。</p>
+      </div>
+      <p v-if="selectedReleaseTemplate?.spec?.migration?.enabled" class="release-migration-status">数据库迁移目标将从所选镜像自动读取，成功后再更新应用。</p>
       <div v-if="releasePreflight" class="release-preflight"><div v-for="check in releasePreflight.checks" :key="check.name" class="release-preflight-row"><span class="badge" :class="check.ok ? 'badge-online' : 'badge-danger'">{{ check.ok ? '通过' : '待处理' }}</span><strong>{{ check.name }}</strong><span>{{ check.detail }}</span></div></div>
       <div class="modal-actions"><button type="button" class="btn" @click="releaseApp = null">取消</button><button v-if="!releaseTemplates.length" type="button" class="btn btn-primary" @click="openTemplateManagement(releaseApp)">管理模板</button><template v-else><button type="button" class="btn" :disabled="submitting || preflightLoading" @click="checkRelease">{{ preflightLoading ? '检查中...' : '检查配置' }}</button><button class="btn btn-primary" :disabled="submitting || !releasePreflight?.ready">{{ submitting ? '提交中...' : '开始发布' }}</button></template></div>
     </form></div></div></Teleport>
@@ -183,6 +215,7 @@ import {
   createApplication as createApplicationRequest,
   createProject,
   createRelease as createReleaseRequest,
+  getApplicationProductVersions,
   preflightRelease,
   deleteApplication as deleteApplicationRequest,
   deleteProject as deleteProjectRequest,
@@ -234,6 +267,7 @@ const deleteApplicationTarget = ref(null)
 const releaseApp = ref(null)
 const releasePreflight = ref(null), preflightLoading = ref(false)
 const releaseTemplates = ref([])
+const releaseProductVersions = ref([])
 const imageRegistries = ref([])
 const createForm = ref(newApplicationForm())
 const projectForm = ref({ name: '', slug: '', description: '', defaultImageRegistryID: 0 })
@@ -302,6 +336,14 @@ const catalogConflicts = computed(() => {
   return names.filter((name, index) => existing.has(name) || names.indexOf(name) !== index)
 })
 const selectedReleaseTemplate = computed(() => releaseTemplates.value.find(template => template.id === releaseForm.value.template_id) || null)
+const releaseVersionOptions = computed(() => [
+  ...releaseProductVersions.value.map(version => ({
+    value: version.id,
+    label: `${version.name} · ${version.product_name}${version.release_unit ? ` / ${version.release_unit}` : ''}`,
+    description: `发行日期 ${version.released_on}`,
+  })),
+  { value: 'manual', label: '手动输入镜像 Tag', description: '用于临时构建或未登记的版本' },
+])
 const workspaceReleaseResource = usePaginatedResource(getWorkspaceReleasePage, 'items')
 const { items: workspaceReleases, total: workspaceReleaseTotal, page: workspaceReleasePage, pageSize: workspaceReleasePageSize, loading: workspaceReleasesLoading, changePage: changeWorkspaceReleasePage, changePageSize: changeWorkspaceReleasePageSize } = workspaceReleaseResource
 watch(workspaceReleaseResource.error, cause => { if (cause) readError.value = cause.message || '读取发布记录失败' })
@@ -349,7 +391,7 @@ async function loadWorkspaceTemplates() {
 }
 
 function newApplicationForm() { return { projectID: 0, environmentID: 0, applicationName: '' } }
-function newReleaseForm() { return { template_id: 0, version: '', migration_target: '' } }
+function newReleaseForm() { return { template_id: 0, product_version_id: 0, version_mode: 'formal', version: '' } }
 function releaseBadge(status) { return status === 'succeeded' ? 'badge-online' : status === 'failed' ? 'badge-danger' : 'badge-offline' }
 function releaseLabel(status) { return status === 'succeeded' ? '成功' : status === 'failed' ? '失败' : status === 'migrating' ? '数据库迁移中' : '发布中' }
 function applicationCount(projectID) { return applications.value.filter(app => app.project_id === projectID).length }
@@ -491,16 +533,75 @@ async function openRelease(app) {
   releasePreflight.value = null
   releaseForm.value = newReleaseForm()
   releaseTemplates.value = []
+  releaseProductVersions.value = []
   const result = await releaseTemplatesResource.refresh(app.id)
   if (result !== undefined) {
     releaseTemplates.value = (result || []).filter(template => template.enabled)
     const defaultTemplate = releaseTemplates.value.find(template => template.is_default) || releaseTemplates.value[0]
     releaseForm.value.template_id = defaultTemplate?.id || 0
   } else if (releaseTemplatesResource.error.value) readError.value = releaseTemplatesResource.error.value.message || '加载上线模板失败'
+  try {
+    releaseProductVersions.value = await getApplicationProductVersions(app.id, app)
+    if (!releaseProductVersions.value.length) releaseForm.value.version_mode = 'default'
+  } catch (error) {
+    readError.value = error.message || '读取正式版本失败'
+    releaseForm.value.version_mode = 'default'
+  }
   releaseApp.value = app
 }
-async function checkRelease() { if (!releaseApp.value || !releaseForm.value.template_id) return; const appID = releaseApp.value.id; const payload = releasePayload(releaseForm.value, selectedReleaseTemplate.value); preflightLoading.value = true; mutationError.value = ''; releasePreflight.value = null; try { const result = await preflightRelease(appID, payload); if (releaseApp.value?.id === appID && payload.template_id === releaseForm.value.template_id && payload.version === releaseForm.value.version && (payload.migration?.target || '') === (selectedReleaseTemplate.value?.spec?.migration?.enabled ? releaseForm.value.migration_target : '')) releasePreflight.value = result } catch (e) { mutationError.value = e.message || '检查发布配置失败' } finally { preflightLoading.value = false } }
-async function createRelease() { mutationError.value = ''; if (!releasePreflight.value?.ready) { mutationError.value = '请先检查并修复发布配置'; return } if (!releaseForm.value.template_id || (!releaseForm.value.version && !selectedReleaseTemplate.value?.default_version)) { mutationError.value = '请选择上线模板并填写版本号，或设置模板默认版本号'; return } submitting.value = true; try { const applicationID = releaseApp.value.id; const release = await createReleaseRequest(applicationID, releasePayload(releaseForm.value, selectedReleaseTemplate.value)); releaseApp.value = null; await openReleaseDetails({ application_id: applicationID, id: release.id }); fetchWorkspace() } catch (e) { mutationError.value = e.message || '创建发布失败' } finally { submitting.value = false } }
+function selectReleaseVersion(value) {
+	if (value === 'manual') {
+		releaseForm.value.product_version_id = 0
+		releaseForm.value.version_mode = 'manual'
+		releaseForm.value.version = ''
+		return
+	}
+  const productVersionID = Number(value) || 0
+  releaseForm.value.product_version_id = productVersionID
+  releaseForm.value.version_mode = 'formal'
+  if (productVersionID) {
+    const selected = releaseProductVersions.value.find(version => version.id === productVersionID)
+    if (selected) releaseForm.value.version = selected.name
+  }
+}
+async function checkRelease() {
+  if (!releaseApp.value || !releaseForm.value.template_id) return
+  if (releaseProductVersions.value.length && !releaseForm.value.product_version_id && releaseForm.value.version_mode !== 'manual') {
+    mutationError.value = '请选择正式版本，或改为手动输入镜像 Tag'
+    return
+  }
+  const appID = releaseApp.value.id
+  const payload = releasePayload(releaseForm.value)
+  preflightLoading.value = true
+  mutationError.value = ''
+  releasePreflight.value = null
+  try {
+    const result = await preflightRelease(appID, payload)
+    if (releaseApp.value?.id === appID && payload.template_id === releaseForm.value.template_id && payload.version === releaseForm.value.version && payload.product_version_id === (releaseForm.value.product_version_id || undefined)) releasePreflight.value = result
+  } catch (error) {
+    mutationError.value = error.message || '检查发布配置失败'
+  } finally {
+    preflightLoading.value = false
+  }
+}
+async function createRelease() {
+  mutationError.value = ''
+  if (!releasePreflight.value?.ready) { mutationError.value = '请先检查并修复发布配置'; return }
+  if (!releaseForm.value.template_id || (!releaseForm.value.version && !selectedReleaseTemplate.value?.default_version)) { mutationError.value = '请选择上线模板并填写版本号，或设置模板默认版本号'; return }
+  if (releaseProductVersions.value.length && !releaseForm.value.product_version_id && releaseForm.value.version_mode !== 'manual') { mutationError.value = '请选择正式版本，或改为手动输入镜像 Tag'; return }
+  submitting.value = true
+  try {
+    const applicationID = releaseApp.value.id
+    const release = await createReleaseRequest(applicationID, releasePayload(releaseForm.value))
+    releaseApp.value = null
+    await openReleaseDetails({ application_id: applicationID, id: release.id })
+    fetchWorkspace()
+  } catch (error) {
+    mutationError.value = error.message || '创建发布失败'
+  } finally {
+    submitting.value = false
+  }
+}
 async function openTemplateManagement(app) { releaseApp.value = null; await openDetails(app) }
 async function openDetails(app) { await openApplicationTab(app, 'runtime') }
 async function openApplicationTab(app, tab) { await router.push({ path: `/applications/${app.id}`, query: { tab, return_to: workspaceReturnPath.value } }) }
@@ -521,12 +622,14 @@ watch(() => [props.section, route.query.project_id, route.query.environment_id, 
   if (showRegistries.value) sectionLoadID++
   else void loadSection(props.section)
 }, { immediate: true })
-watch(() => [releaseForm.value.template_id, releaseForm.value.version, releaseForm.value.migration_target], () => { releasePreflight.value = null })
+watch(() => [releaseForm.value.template_id, releaseForm.value.product_version_id, releaseForm.value.version_mode, releaseForm.value.version], () => { releasePreflight.value = null })
 </script>
 
 <style scoped>
+.section-tabs-header.workspace-header-with-back { height: auto; min-height: var(--tabbed-page-header-height); }
 .workspace-heading { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; margin-bottom: 23px; }
 .workspace-heading .page-title { margin: 0; font-size: var(--tabbed-page-header-title-size); }
+.release-migration-status { margin: 0 0 var(--space-16); color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
 @media (max-width: 640px) { .workspace-heading { width: 100%; margin-bottom: 0; } }
 .workspace-applications-table-wrap{padding:0 20px 12px}.workspace-applications-table{min-width:760px}.workspace-applications-table th:first-child,.workspace-applications-table td:first-child{min-width:200px;overflow-wrap:anywhere}.workspace-applications-table th:nth-child(2),.workspace-applications-table td:nth-child(2){min-width:120px;white-space:nowrap}.page-header { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--space-16); }
 .page-subtitle { margin:var(--space-4) 0 0; color:var(--text-secondary); font-size:13px; }

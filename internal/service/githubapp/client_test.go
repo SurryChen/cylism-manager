@@ -9,12 +9,42 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type testTransport func(*http.Request) (*http.Response, error)
 
 func (transport testTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return transport(req)
+}
+
+func TestReleasePublishedAtUsesPublishedReleaseForTag(t *testing.T) {
+	client := NewClient()
+	mode := "published"
+	client.http.Transport = testTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.EscapedPath() != "/repos/org/project/releases/tags/api%2Fv1" {
+			t.Fatalf("unexpected release path: %s", req.URL.EscapedPath())
+		}
+		status, body := http.StatusOK, "{\"published_at\":\"2026-12-10T09:30:00Z\"}"
+		if mode == "draft" {
+			body = "{\"draft\":true,\"published_at\":\"2026-12-10T09:30:00Z\"}"
+		} else if mode == "missing" {
+			status, body = http.StatusNotFound, "{}"
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	session := RepositorySession{client: client, Repository: Repository{FullName: "org/project"}}
+	ctx := context.Background()
+	got, err := session.ReleasePublishedAt(ctx, "api/v1")
+	want := time.Date(2026, time.December, 10, 9, 30, 0, 0, time.UTC)
+	if err != nil || got == nil || !got.Equal(want) {
+		t.Fatalf("published release: %v, %v", got, err)
+	}
+	for _, mode = range []string{"draft", "missing"} {
+		if got, err := session.ReleasePublishedAt(ctx, "api/v1"); got != nil || err != nil {
+			t.Fatalf("%s release: %v, %v", mode, got, err)
+		}
+	}
 }
 
 func TestConvertManifest(t *testing.T) {

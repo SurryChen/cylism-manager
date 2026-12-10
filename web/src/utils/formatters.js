@@ -5,6 +5,10 @@ const SHORT_DATE_TIME_OPTIONS = { month: 'short', day: 'numeric', hour: '2-digit
 const CLOCK_TIME_OPTIONS = { hour: '2-digit', minute: '2-digit', second: '2-digit' }
 const BYTE_UNITS = ['KiB', 'MiB', 'GiB', 'TiB']
 
+export function localDate(now = new Date()) {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
 function parseDate(value) {
   if (!value) return null
   const date = value instanceof Date ? value : new Date(value)

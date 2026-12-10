@@ -77,7 +77,7 @@ network.public_host 只为明确指定节点的 hostNetwork 模板解析公网 I
 
 在“部署配置 → 编辑上线模板 → 数据库迁移”启用迁移，填写镜像内命令、SQL 目录、数据库变量前缀和超时（30–3600 秒）。默认使用 `/usr/local/bin/cylism-migrate`、`/app/migrations`、`DATABASE` 和 600 秒。配置保存于现有模板 JSON，目标保存于发布快照；平台自身 SQLite 无需手工建表。
 
-启用后，每次手动发布和 CI 回调都必须声明 `migration.target`。没有新 SQL 时也声明镜像所需的当前目标，工具核实记录后不会重复执行。未启用迁移的模板保持原有发布方式，回调不能临时开启迁移。
+启用后，手动发布和 CI 回调默认从所选镜像运行迁移命令的 `target` 子命令，读取该镜像中的目标版本。该命令必须只向标准输出写入一个 1 至 32 位正整数。目标探测 Job 不注入业务数据库凭据；解析成功后，平台才创建数据库迁移 Job。已有迁移目标的 CI 回调可以继续显式传入 `migration.target` 覆盖自动解析。目标版本和执行结果会记录到发布快照。未启用迁移的模板保持原有发布方式，回调不能临时开启迁移。
 
 ### 镜像与脚本
 
@@ -94,7 +94,7 @@ COPY --chmod=0555 cylism-migrate /usr/local/bin/cylism-migrate
 COPY migrations/ /app/migrations/
 ```
 
-平台自身镜像也在 `/usr/local/bin/cylism-migrate` 提供该工具。脚本文件按正整数版本排序：
+平台自身镜像也在 `/usr/local/bin/cylism-migrate` 提供该工具，并支持 `/usr/local/bin/cylism-migrate target` 输出迁移目录中的最高脚本版本。Account 镜像的 `/app/account-migrate target` 使用 Goose SQL 文件解析同一信息。自定义迁移命令需实现相同的 `target` 子命令约定。脚本文件按正整数版本排序：
 
 ```text
 migrations/
@@ -164,7 +164,7 @@ body=$(jq -cn --arg version "$version" --arg target "$target" '{version:$version
 # 对这个 body 计算签名，并按前述示例原样发送。
 ```
 
-请求体示例：`{"version":"1.2.3","migration":{"target":"202611220002"}}`。目标必须为字符串。缺少目标、目标无效或额外提供执行命令/数据库参数均拒绝。预检只校验配置，不连接业务库或执行 SQL；SQL 校验在迁移 Job 中完成。
+请求体示例：`{"version":"1.2.3"}`，也可通过 `{"version":"1.2.3","migration":{"target":"202611220002"}}` 显式指定目标。未指定时，发布 Job 从镜像解析目标。目标无效或额外提供执行命令/数据库参数均拒绝。预检只校验配置，不连接业务库或执行 SQL；镜像目标解析和 SQL 校验在发布 Job 中完成。
 
 成功时返回 HTTP 202 和新发布记录，表示接受任务，不代表迁移或应用已成功。相同 nonce 的请求会被拒绝；重新触发需要新的时间戳和 nonce。发布进度在“发布记录”中查看。
 

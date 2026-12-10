@@ -5,7 +5,8 @@
       <button type="button" class="icon-button" :title="`添加待办到${group.name}`" :aria-label="`添加待办到${group.name}`" :disabled="busy" @click="emit('add', group.id)"><Plus :size="16" /></button>
       <button v-if="group.id" type="button" class="icon-button" :title="`管理分组：${group.name}`" :aria-label="`管理分组：${group.name}`" :disabled="busy" @click="emit('manage', group)"><Ellipsis :size="16" /></button>
     </header>
-    <EmptyState v-if="active.error.value || done.error.value" class="task-column-empty" message="待办读取失败">
+    <EmptyState v-if="loading" class="task-column-empty" variant="loading" message="正在读取…" />
+    <EmptyState v-else-if="active.error.value || done.error.value" class="task-column-empty" message="待办读取失败">
       <template #action><button type="button" class="btn btn-sm" @click="reload">重试</button></template>
     </EmptyState>
     <EmptyState v-else-if="active.loading.value && !active.items.value.length" class="task-column-empty" variant="loading" message="正在读取…" />
@@ -38,6 +39,7 @@ const props = defineProps({
   productId: { type: Number, required: true },
   group: { type: Object, required: true },
   groupingAvailable: Boolean,
+  loading: Boolean,
   showEmpty: Boolean,
   revision: { type: Number, required: true },
   busy: Boolean,
@@ -55,7 +57,9 @@ function reload() {
     done.filters.value.status ? done.refresh() : done.load({ status: 'done' }),
   ])
 }
-watch(() => props.revision, reload, { immediate: true })
+watch(() => [props.revision, props.groupingAvailable, props.loading, props.group.id], () => {
+  if (!props.loading) void reload()
+}, { immediate: true })
 </script>
 
 <style scoped>

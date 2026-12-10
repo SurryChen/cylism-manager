@@ -45,10 +45,15 @@ func NewReleaseWorkflow(repository repository.ReleaseWorkflowRepository, encKey 
 }
 
 func (w *ReleaseWorkflow) CreateFromTemplate(ctx context.Context, app *model.Application, template *model.ApplicationDeploymentTemplate, version string, userID uint, migration ...*MigrationRequest) (*PreparedRelease, error) {
+	return w.CreateFromProductVersion(ctx, app, template, version, userID, 0, migration...)
+}
+
+func (w *ReleaseWorkflow) CreateFromProductVersion(ctx context.Context, app *model.Application, template *model.ApplicationDeploymentTemplate, version string, userID, productVersionID uint, migration ...*MigrationRequest) (*PreparedRelease, error) {
 	spec, err := w.PrepareTemplateSpec(app, template, version, migration...)
 	if err != nil {
 		return nil, err
 	}
+	spec.ProductVersionID = productVersionID
 	return w.create(ctx, app, template, userID, spec)
 }
 

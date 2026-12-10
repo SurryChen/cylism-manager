@@ -7,6 +7,7 @@ import (
 
 	"github.com/cylism/cylism-manager/internal/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // RecoverInterruptedMigrationReleases never replays SQL after a manager restart.
@@ -46,17 +47,43 @@ func (s *Store) CreateRelease(release *model.Release) error {
 		if err := ensureNoNamespaceMaintenance(tx, release.ApplicationID); err != nil {
 			return err
 		}
-		if release.ExpectedEnvironmentID == 0 {
-			return tx.Create(release).Error
+		if release.ExpectedEnvironmentID != 0 {
+			var app model.Application
+			if err := tx.Select("environment_id").First(&app, release.ApplicationID).Error; err != nil {
+				return err
+			}
+			if app.EnvironmentID != release.ExpectedEnvironmentID {
+				return model.ErrApplicationNamespaceMoveChanged
+			}
 		}
-		var app model.Application
-		if err := tx.Select("environment_id").First(&app, release.ApplicationID).Error; err != nil {
+		if err := tx.Create(release).Error; err != nil {
 			return err
 		}
-		if app.EnvironmentID != release.ExpectedEnvironmentID {
-			return model.ErrApplicationNamespaceMoveChanged
+		if release.ProductVersionID == 0 {
+			return nil
 		}
-		return tx.Create(release).Error
+		var count int64
+		if err := tx.Raw(`
+			SELECT COUNT(*)
+			FROM product_versions pv
+			JOIN products p ON p.id = pv.product_id
+			JOIN applications a ON a.id = ?
+			JOIN projects owner_project ON owner_project.id = a.project_id
+			WHERE pv.id = ? AND pv.name = ? AND p.owner_id = owner_project.owner_id
+			AND (
+				p.project_id = COALESCE(NULLIF(a.management_project_id, 0), a.project_id)
+				OR EXISTS (SELECT 1 FROM product_projects pp WHERE pp.product_id = p.id AND pp.project_id = COALESCE(NULLIF(a.management_project_id, 0), a.project_id))
+				OR EXISTS (SELECT 1 FROM product_applications pa WHERE pa.product_id = p.id AND pa.application_id = a.id)
+			)`, release.ApplicationID, release.ProductVersionID, release.Version).Scan(&count).Error; err != nil {
+			return err
+		}
+		if count != 1 {
+			return model.ErrProductResourceAccess
+		}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.ProductVersionDeployment{VersionID: release.ProductVersionID, ReleaseID: release.ID}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.ProductVersion{}).Where("id = ?", release.ProductVersionID).UpdateColumn("revision", gorm.Expr("revision + 1")).Error
 	})
 }
 

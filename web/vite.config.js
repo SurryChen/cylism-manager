@@ -23,7 +23,7 @@ const fixedIpAgent = new HttpsAgent({ lookup })
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const proxyTarget = env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8080'
+  const proxyTarget = env.VITE_API_PROXY_TARGET || 'https://cylism.crazycoding.top'
   const targetURL = new URL(proxyTarget)
   const proxy = {
     target: proxyTarget,

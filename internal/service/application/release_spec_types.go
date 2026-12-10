@@ -38,12 +38,13 @@ const (
 )
 
 type ReleaseSpec struct {
-	Migration  *MigrationSpec `json:"migration,omitempty"`
-	Image      string         `json:"image"`
-	Version    string         `json:"version,omitempty"`
-	Command    []string       `json:"command,omitempty"`
-	Args       []string       `json:"args,omitempty"`
-	RegistryID uint           `json:"registry_id,omitempty"`
+	Migration        *MigrationSpec `json:"migration,omitempty"`
+	ProductVersionID uint           `json:"-"`
+	Image            string         `json:"image"`
+	Version          string         `json:"version,omitempty"`
+	Command          []string       `json:"command,omitempty"`
+	Args             []string       `json:"args,omitempty"`
+	RegistryID       uint           `json:"registry_id,omitempty"`
 	// 以下字段只在发布执行期存在，禁止写入 API 响应或发布快照。
 	RegistryEndpoint   string            `json:"-"`
 	RegistryAuthType   string            `json:"-"`

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/cylism/cylism-manager/internal/model"
@@ -16,6 +17,10 @@ type ResourceApplier interface {
 	Preflight(ctx context.Context, application ApplicationContext, spec ReleaseSpec) error
 	Apply(ctx context.Context, resources *RenderedResources) error
 	WaitReady(ctx context.Context, application ApplicationContext, spec ReleaseSpec) error
+}
+
+type MigrationTargetResolver interface {
+	ResolveMigrationTarget(context.Context, ApplicationContext, ReleaseSpec) (string, error)
 }
 
 type Service struct {
@@ -32,6 +37,7 @@ func (s *Service) CreateRelease(ctx context.Context, applicationID, userID uint,
 	if err != nil {
 		return nil, err
 	}
+	release.ProductVersionID = spec.ProductVersionID
 	if err := s.repository.CreateRelease(release); err != nil {
 		return nil, fmt.Errorf("创建发布记录: %w", err)
 	}
@@ -39,9 +45,6 @@ func (s *Service) CreateRelease(ctx context.Context, applicationID, userID uint,
 }
 
 func (s *Service) prepareRelease(applicationID, userID uint, spec ReleaseSpec) (*model.Release, error) {
-	if spec.Migration != nil && spec.Migration.Enabled && spec.Migration.Target == "" {
-		return nil, fmt.Errorf("请提供数据库迁移目标版本")
-	}
 	application, err := s.repository.GetApplication(applicationID)
 	if err != nil {
 		return nil, fmt.Errorf("读取应用: %w", err)
@@ -141,11 +144,28 @@ func (s *Service) executeRelease(ctx context.Context, releaseID uint, applicatio
 	if err := s.runStep(releaseID, "preflight", func() error { return s.applier.Preflight(ctx, applicationContext, spec) }); err != nil {
 		return s.failRelease(releaseID, "preflight", err)
 	}
-	if spec.Migration != nil && spec.Migration.Enabled && spec.Migration.Target != "" {
+	if spec.Migration != nil && spec.Migration.Enabled {
 		if err := s.transition(release, model.ReleaseStatusMigrating); err != nil {
 			return err
 		}
 		if err := s.runStepWithDetail(releaseID, "database_migration", func() (string, error) {
+			if spec.Migration.Target == "" {
+				resolver, ok := s.applier.(MigrationTargetResolver)
+				if !ok {
+					return "", fmt.Errorf("发布器不支持从镜像解析数据库迁移目标")
+				}
+				target, err := resolver.ResolveMigrationTarget(ctx, applicationContext, spec)
+				if err != nil {
+					return "", fmt.Errorf("从发布镜像解析数据库迁移目标失败: %w", err)
+				}
+				if !migrationTargetPattern.MatchString(target) || strings.Trim(target, "0") == "" {
+					return "", fmt.Errorf("镜像返回的数据库迁移目标无效")
+				}
+				spec.Migration.Target = target
+				if err := s.persistMigrationTarget(release, spec); err != nil {
+					return "", fmt.Errorf("保存数据库迁移目标失败: %w", err)
+				}
+			}
 			executor, ok := s.applier.(MigrationExecutor)
 			if !ok {
 				return "", fmt.Errorf("Kubernetes 发布器不支持数据库迁移")
@@ -173,6 +193,15 @@ func (s *Service) executeRelease(ctx context.Context, releaseID uint, applicatio
 		return s.failRelease(releaseID, "wait_ready", err)
 	}
 	return s.transition(release, model.ReleaseStatusSucceeded)
+}
+
+func (s *Service) persistMigrationTarget(release *model.Release, spec ReleaseSpec) error {
+	snapshot, err := json.Marshal(SanitizeReleaseSpec(spec))
+	if err != nil {
+		return err
+	}
+	release.DesiredSpec = string(snapshot)
+	return s.repository.UpdateRelease(release)
 }
 
 // RetryRelease 从既有 Release 的脱敏快照生成一个新的发布版本。

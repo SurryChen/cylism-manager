@@ -77,6 +77,7 @@ type applicationManagementRepository interface {
 	UpdateApplication(*model.Application) error
 	ReplaceApplicationCapabilities(uint, []string) (*model.Application, error)
 	GetLatestSuccessfulRelease(uint) (*model.Release, error)
+	ListApplicationProductVersions(uint, uint) ([]model.ApplicationProductVersion, error)
 	ListApplicationDeploymentTemplates(uint) ([]model.ApplicationDeploymentTemplate, error)
 	GetApplicationDeploymentTemplate(uint, uint) (*model.ApplicationDeploymentTemplate, error)
 	GetDatabaseBindingForTemplate(uint) (*model.DatabaseBinding, error)

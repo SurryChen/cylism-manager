@@ -32,7 +32,7 @@
             <tr v-for="environment in environments" :key="environment.id">
               <td>
                 <div class="environment-name">
-                  <router-link class="environment-link" :aria-label="'查看 ' + environment.name + ' 的应用与部署'" :to="workspaceLink(props.projectID, environment.id)">{{ environment.name }}</router-link>
+                  <span class="cell-primary">{{ environment.name }}</span>
                   <span class="badge badge-offline">{{ environmentKindLabel(environment.kind) }}</span>
                 </div>
               </td>
@@ -53,7 +53,17 @@
                   ><RefreshCw :size="15" :class="{ 'is-spinning': syncingEnvironmentID === environment.id }" /></button>
                 </div>
               </td>
-              <td>{{ environmentApplicationCount(environment.id) }}<div v-if="environmentIngressCount(environment.id)" class="cell-secondary">另有 {{ environmentIngressCount(environment.id) }} 个应用的域名入口</div></td>
+              <td>
+                <router-link
+                  class="environment-link"
+                  :aria-label="'查看 ' + environment.name + ' 的关联应用'"
+                  :to="workspaceLink(props.projectID, environment.id)"
+                >
+                  {{ environmentApplicationCount(environment.id) }} 个应用
+                  <ArrowRight :size="13" aria-hidden="true" />
+                </router-link>
+                <div v-if="environmentIngressCount(environment.id)" class="cell-secondary">另有 {{ environmentIngressCount(environment.id) }} 个应用的域名入口</div>
+              </td>
               <TableActionCell>
                 <button class="icon-button" title="编辑环境" :aria-label="'编辑环境 ' + environment.name" @click="openEnvironmentEditor(environment)"><Pencil :size="15" aria-hidden="true" /></button>
               </TableActionCell>
@@ -112,7 +122,7 @@ import ResourcePagination from '../../components/ResourcePagination.vue'
 import { useListPage } from '../../composables/useListPage.js'
 import { PAGE_SIZE_OPTIONS } from '../../composables/usePagination.js'
 import { computed, ref, watch } from 'vue'
-import { Pencil, RefreshCw, Settings } from 'lucide-vue-next'
+import { ArrowRight, Pencil, RefreshCw, Settings } from 'lucide-vue-next'
 import PageBackLink from '../../components/PageBackLink.vue'
 import { getImageRegistries, updateProject, createProjectEnvironment, deleteProjectEnvironment, getProjectEnvironmentResources, syncProjectEnvironmentNamespace, updateProjectEnvironment } from '../../api/applications.js'
 import { getClusters } from '../../api/clusters.js'
@@ -228,7 +238,7 @@ watch(() => props.projectID, () => { listPage.reset(); environments.value = []; 
 .project-environments { min-width: 0; }
 .environment-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-8); margin-inline-start: auto; }
 .environment-name, .environment-namespace-state { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8); }
-.environment-link { font-weight: 650; text-decoration: none; }
+.environment-link { display: inline-flex; align-items: center; gap: var(--space-4); color: var(--action-primary); font-weight: 650; text-decoration: none; white-space: nowrap; }
 .environment-link:hover { text-decoration: underline; }
 .environment-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .environment-namespace { overflow-wrap: anywhere; }

@@ -36,6 +36,11 @@ func (h *ApplicationHandler) PreflightRelease(c *gin.Context) {
 		apiShared.NotFound(c, "应用不存在")
 		return
 	}
+	version, err := h.selectedProductVersion(apiShared.UserID(c), applicationID, req.ProductVersionID, req.Version)
+	if err != nil {
+		apiShared.ValidationError(c, err.Error())
+		return
+	}
 	template, err := h.resources.GetApplicationDeploymentTemplate(applicationID, req.TemplateID)
 	if err != nil || !template.Enabled {
 		apiShared.ValidationError(c, "上线模板不存在或已停用")
@@ -49,14 +54,18 @@ func (h *ApplicationHandler) PreflightRelease(c *gin.Context) {
 			checks = append(checks, releasePreflightCheck{Name: name, OK: true, Detail: detail})
 		}
 	}
-	spec, err := h.releaseWorkflow().PrepareTemplateSpec(app, template, strings.TrimSpace(req.Version), req.Migration)
+	spec, err := h.releaseWorkflow().PrepareTemplateSpec(app, template, version, req.Migration)
 	if err != nil {
 		add("模板与密钥", err, "")
 		apiShared.Success(c, gin.H{"ready": false, "checks": checks})
 		return
 	}
 	if spec.Migration != nil && spec.Migration.Enabled {
-		add("数据库迁移", nil, fmt.Sprintf("目标 %s；超时 %d 秒。将在独立 Job 中校验 SQL 与历史，预检不会执行 SQL", spec.Migration.Target, spec.Migration.TimeoutSeconds))
+		targetDetail := "发布时从所选镜像解析"
+		if spec.Migration.Target != "" {
+			targetDetail = "目标 " + spec.Migration.Target
+		}
+		add("数据库迁移", nil, fmt.Sprintf("%s；超时 %d 秒。将在独立 Job 中校验 SQL 与历史，预检不会执行 SQL", targetDetail, spec.Migration.TimeoutSeconds))
 	}
 	configKeys := make([]string, 0, len(spec.Config))
 	disabledConfig := stringSet(spec.ConfigDisabled)

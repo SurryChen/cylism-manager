@@ -52,6 +52,7 @@ func registerApplicationRoutes(r *gin.Engine, apiGroup *gin.RouterGroup, h *appl
 	applications.GET("/:id/pods", h.HandleApplication((*applicationapi.ApplicationHandler).ListApplicationPods))
 	applications.GET("/:id/pods/:pod/logs", h.HandleApplication((*applicationapi.ApplicationHandler).GetApplicationPodLogs))
 	applications.GET("/:id/deployment-templates", h.ListDeploymentTemplates)
+	applications.GET("/:id/product-versions", h.HandleApplication((*applicationapi.ApplicationHandler).ListReleaseProductVersions))
 	applications.POST("/:id/deployment-templates", h.HandleApplication((*applicationapi.ApplicationHandler).CreateDeploymentTemplate))
 	applications.GET("/:id/deployment-templates/:templateID", h.GetDeploymentTemplate)
 	applications.POST("/:id/deployment-templates/:templateID/files/inspect", h.InspectDeploymentTemplateFile)

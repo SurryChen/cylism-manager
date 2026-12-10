@@ -1,85 +1,112 @@
 <template>
-  <EmptyState v-if="loading" variant="loading" message="正在读取仓库绑定" />
-  <EmptyState v-else-if="!rows.length" :message="releaseUnitId === '' ? '请先选择发布端' : '可在「版本设置 → GitHub 仓库」绑定仓库'" />
-  <div v-else class="github-versions">
-    <div v-for="row in rows" :key="row.id" class="github-version-row" role="group" :aria-label="row.component">
-      <div class="github-version-component">
-        <strong>{{ row.component }}</strong>
-        <div class="cell-secondary">{{ row.repository }}</div>
-      </div>
-      <div v-if="row.source" class="github-version-selection">
-        <div>
-          <div v-if="row.source.tag">{{ row.source.tag }}</div>
-          <code class="cell-secondary" :title="row.source.sha">{{ row.source.sha.slice(0, 12) }}</code>
-        </div>
-        <button type="button" class="icon-button" :aria-label="'移除 ' + row.component + ' 的版本来源'" title="移除版本来源" :disabled="disabled" @click="removeRevision(row.id)"><X :size="15" aria-hidden="true" /></button>
-      </div>
-      <div v-else-if="row.bound" class="github-version-revision">
-        <GitHubRevisionMenu :key="row.id" :product-id="productId" :binding-id="row.id" :disabled="disabled" @select="selectRevision(row, $event)" @error="$emit('error', $event)" />
-      </div>
-    </div>
-  </div>
+  <SelectMenu
+    :id="id"
+    :model-value="selectedTag"
+    v-model:search.trim="keyword"
+    searchable
+    :options="filteredTagOptions"
+    aria-label="GitHub Tag"
+    search-label="搜索 Tag"
+    :placeholder="loading ? (selectedTag || '正在读取 Tag…') : releaseUnitId === '' ? '请先选择发布端' : '选择 GitHub Tag'"
+    :disabled="disabled || loading || releaseUnitId === ''"
+    @change="selectTag"
+  >
+    <template #feedback>
+      <span v-if="error" class="cell-secondary" role="status">Tag 读取失败</span>
+      <span v-else-if="!bindings.length" class="cell-secondary" role="status">该发布端尚未绑定 GitHub 仓库</span>
+      <span v-else-if="!tagOptions.length" class="cell-secondary" role="status">所选仓库没有共同 Tag</span>
+      <span v-else-if="keyword && !filteredTagOptions.length" class="cell-secondary" role="status">没有匹配的 Tag</span>
+    </template>
+  </SelectMenu>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { X } from 'lucide-vue-next'
-import EmptyState from '../../components/EmptyState.vue'
-import GitHubRevisionMenu from './GitHubRevisionMenu.vue'
-import { getGitHubBindings } from '../../api/github.js'
+import SelectMenu from '../../components/SelectMenu.vue'
+import { getGitHubBindings, getGitHubRevisions } from '../../api/github.js'
 
-const props = defineProps({ modelValue: { type: Array, default: () => [] }, productId: Number, releaseUnitId: [Number, String], disabled: Boolean })
-const emit = defineEmits(['update:modelValue', 'error'])
+const props = defineProps({ id: String, modelValue: { type: Array, default: () => [] }, productId: Number, releaseUnitId: [Number, String], disabled: Boolean })
+const emit = defineEmits(['select', 'error'])
 const bindings = ref([])
-const loading = ref(false)
-const rows = computed(() => {
-  const byID = new Map(bindings.value.map(binding => [binding.id, { ...binding, bound: true }]))
-  for (const source of props.modelValue) {
-    byID.set(source.binding_id, { id: source.binding_id, component: source.component, repository: source.repository, source })
-  }
-  return [...byID.values()]
+const revisionsByBinding = ref(new Map())
+const selectedTag = computed(() => {
+  const tags = new Set(props.modelValue.map(source => source.tag))
+  return tags.size === 1 ? props.modelValue[0].tag || '' : ''
 })
+const keyword = ref('')
+const loading = ref(false)
+const error = ref(false)
 
 watch(() => [props.productId, props.releaseUnitId], async ([productId, releaseUnitId], _, onCleanup) => {
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   bindings.value = []
+  revisionsByBinding.value = new Map()
+  keyword.value = ''
+  error.value = false
   if (releaseUnitId === '') {
     loading.value = false
     return
   }
+
   loading.value = true
   try {
     const items = await getGitHubBindings(productId, { signal: controller.signal })
-    if (!controller.signal.aborted) {
-      bindings.value = items.filter(item => item.release_unit_id === Number(releaseUnitId))
-    }
+    if (controller.signal.aborted) return
+    const matchingBindings = items.filter(item => item.release_unit_id === Number(releaseUnitId))
+    bindings.value = matchingBindings
+    const revisions = await Promise.all(matchingBindings.map(binding => loadAllRevisions(productId, binding.id, controller.signal)))
+    if (controller.signal.aborted) return
+    revisionsByBinding.value = new Map(matchingBindings.map((binding, index) => [binding.id, revisions[index]]))
   } catch (cause) {
-    if (!controller.signal.aborted) emit('error', cause.message)
+    if (!controller.signal.aborted) {
+      error.value = true
+      emit('error', cause.message)
+    }
   } finally {
     if (!controller.signal.aborted) loading.value = false
   }
 }, { immediate: true })
 
-function selectRevision(row, revision) {
-  emit('update:modelValue', [...props.modelValue, {
-    binding_id: row.id, component: row.component, repository: row.repository, tag: revision.tag || '', sha: revision.sha,
-  }])
+function selectTag(tag) {
+  if (!tagOptions.value.some(option => option.value === tag)) return
+  const sources = bindings.value.flatMap(binding => {
+    const revision = revisionsByBinding.value.get(binding.id)?.find(item => item.tag === tag)
+    return revision ? [{ binding_id: binding.id, component: binding.component, repository: binding.repository, tag, sha: revision.sha }] : []
+  })
+  emit('select', sources)
 }
 
-function removeRevision(id) {
-  emit('update:modelValue', props.modelValue.filter(source => source.binding_id !== id))
+const tagOptions = computed(() => {
+  const revisionLists = bindings.value.map(binding => revisionsByBinding.value.get(binding.id) || [])
+  if (!revisionLists.length || revisionLists.some(revisions => !revisions.length)) return []
+  const commonTags = new Set(revisionLists[0].map(revision => revision.tag).filter(Boolean))
+  for (const revisions of revisionLists.slice(1)) {
+    const tags = new Set(revisions.map(revision => revision.tag).filter(Boolean))
+    for (const tag of commonTags) if (!tags.has(tag)) commonTags.delete(tag)
+  }
+  return [...commonTags].map(tag => ({ value: tag, label: tag }))
+})
+const filteredTagOptions = computed(() => {
+  const query = keyword.value.toLowerCase()
+  const options = tagOptions.value.filter(option => option.value === selectedTag.value || option.label.toLowerCase().includes(query))
+  if (selectedTag.value && !tagOptions.value.some(option => option.value === selectedTag.value)) {
+    options.unshift({ value: selectedTag.value, label: selectedTag.value, description: '已保存的 Tag', disabled: true })
+  }
+  return options
+})
+
+async function loadAllRevisions(productId, bindingId, signal) {
+  const revisions = []
+  let page = 1
+  let hasMore = true
+  while (hasMore) {
+    const result = await getGitHubRevisions(productId, bindingId, page, { signal })
+    signal.throwIfAborted()
+    revisions.push(...result.items)
+    hasMore = result.has_more
+    page += 1
+  }
+  return revisions
 }
 </script>
-
-<style scoped>
-.github-version-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center; gap: var(--space-12); padding: var(--space-8) 0; }
-.github-version-row + .github-version-row { border-top: 1px solid var(--border-muted); }
-.github-version-component, .github-version-selection { overflow-wrap: anywhere; font-size: var(--button-font-size); }
-.github-version-revision, .github-version-selection { display: grid; align-items: center; gap: var(--space-8); }
-.github-version-revision { grid-template-columns: minmax(0, 1fr); }
-.github-version-selection { grid-template-columns: minmax(0, 1fr) auto; }
-@media (max-width: 500px) {
-  .github-version-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-8); }
-}
-</style>

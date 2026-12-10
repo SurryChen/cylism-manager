@@ -20,8 +20,8 @@ vi.mock('../../api/index.js', () => ({
 describe('ProjectEnvironments view', () => {
   it('renders project environments on a dedicated drill-down page with a back link', async () => {
     const wrapper = mount(ProjectEnvironments, {
-      props: { projectID: '1' },
-      global: { stubs: { Teleport: true, RouterLink: { template: '<a><slot /></a>' } } },
+      props: { projectID: '1', returnTo: '/projects/1?tab=environments' },
+      global: { stubs: { Teleport: true, RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' } } },
     })
     await new Promise(resolve => setTimeout(resolve, 0))
 
@@ -34,7 +34,13 @@ describe('ProjectEnvironments view', () => {
     expect(wrapper.text()).toContain('关联应用')
     expect(wrapper.text()).toContain('新建环境')
     expect(wrapper.text()).not.toContain('复制环境并切流')
-    expect(wrapper.get('.environment-link').text()).toBe('production')
+    expect(wrapper.get('.environment-name .cell-primary').text()).toBe('production')
+    expect(wrapper.get('.environment-link').text()).toBe('1 个应用')
+    const applicationLink = wrapper.findAllComponents({ name: 'RouterLink' }).find(link => link.classes().includes('environment-link'))
+    expect(applicationLink.props('to')).toEqual({
+      path: '/applications',
+      query: { project_id: '1', environment_id: 2, return_to: '/projects/1?tab=environments' },
+    })
     expect(wrapper.findAll('.data-table thead th').map(cell => cell.text())).toEqual(['环境', '集群', '命名空间', '命名空间状态', '关联应用', '操作'])
     const cells = wrapper.findAll('.data-table tbody td')
     expect(cells[1].text()).toBe('生产集群')
@@ -201,7 +207,7 @@ describe('ProjectEnvironments view', () => {
       global: { stubs: { Teleport: true, RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' } } },
     })
     await flushPromises()
-    const link = wrapper.findAllComponents({ name: 'RouterLink' }).find(item => item.text() === 'testing-0')
+    const link = wrapper.findAllComponents({ name: 'RouterLink' }).find(item => item.attributes('aria-label') === '查看 testing-0 的关联应用')
     expect(link.props('to')).toEqual({ path: '/applications', query: { project_id: '1', environment_id: 2 } })
     expect(wrapper.find('[aria-label="项目环境分页"]').exists()).toBe(true)
     expect(wrapper.find('.product-list-count').exists()).toBe(false)
@@ -209,7 +215,7 @@ describe('ProjectEnvironments view', () => {
     await wrapper.get('[aria-label="下一页"]').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('.data-table tbody tr')).toHaveLength(1)
-    expect(wrapper.get('.environment-link').text()).toBe('testing-10')
+    expect(wrapper.get('.environment-name .cell-primary').text()).toBe('testing-10')
     expect(wrapper.find('.product-list-count').exists()).toBe(false)
     await wrapper.get('select[aria-label="每页条数"]').setValue(20)
     await flushPromises()

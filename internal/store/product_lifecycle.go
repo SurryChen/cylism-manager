@@ -727,6 +727,36 @@ func (s *Store) ProductVersionOptions(ownerID, productID uint) ([]model.ProductV
 	return rows, err
 }
 
+func (s *Store) ListApplicationProductVersions(ownerID, applicationID uint) ([]model.ApplicationProductVersion, error) {
+	rows := []model.ApplicationProductVersion{}
+	err := s.db.Raw(`
+		SELECT pv.id, pv.product_id, p.name AS product_name, pv.release_unit_id,
+		       COALESCE(ru.name, '') AS release_unit, pv.name, pv.released_on
+		FROM product_versions pv
+	JOIN products p ON p.id = pv.product_id
+	LEFT JOIN product_release_units ru ON ru.id = pv.release_unit_id
+	JOIN applications a ON a.id = ?
+	JOIN projects owner_project ON owner_project.id = a.project_id
+	WHERE p.owner_id = owner_project.owner_id AND pv.released_on <> ''
+	  AND (
+		p.project_id = COALESCE(NULLIF(a.management_project_id, 0), a.project_id)
+		OR EXISTS (SELECT 1 FROM product_projects pp WHERE pp.product_id = p.id AND pp.project_id = COALESCE(NULLIF(a.management_project_id, 0), a.project_id))
+		OR EXISTS (SELECT 1 FROM product_applications pa WHERE pa.product_id = p.id AND pa.application_id = a.id)
+	  )
+	ORDER BY p.name, ru.name, pv.released_on DESC, pv.id DESC`, applicationID).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	var count int64
+	if err := s.db.Table("applications").Joins("JOIN projects ON projects.id = applications.project_id").Where("applications.id = ? AND projects.owner_id = ?", applicationID, ownerID).Count(&count).Error; err != nil {
+		return nil, err
+	}
+	if count != 1 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return rows, nil
+}
+
 func (s *Store) ProductWorkbench(ownerID uint) (*model.ProductWorkbench, error) {
 	result := &model.ProductWorkbench{Tasks: []model.ProductTask{}, Versions: []model.ProductVersion{}, Distributions: []model.ProductDistribution{}}
 	var err error

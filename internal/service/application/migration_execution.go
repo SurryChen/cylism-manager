@@ -23,7 +23,7 @@ type MigrationExecutor interface {
 func releaseExecutionTimeout(spec ReleaseSpec) time.Duration {
 	timeout := 3 * time.Minute
 	if spec.Migration != nil && spec.Migration.Enabled {
-		timeout += time.Duration(spec.Migration.TimeoutSeconds+30) * time.Second
+		timeout += 2 * time.Duration(spec.Migration.TimeoutSeconds+15) * time.Second
 	}
 	return timeout
 }
@@ -39,20 +39,37 @@ func migrationResourceName(app ApplicationContext) string {
 
 // The migration uses its own ConfigMap/Secret names so the running workload
 // never observes the next release's configuration before migration succeeds.
-func renderMigrationJob(app ApplicationContext, spec ReleaseSpec) (*batchv1.Job, *RenderedResources, error) {
-	if spec.Migration == nil || !spec.Migration.Enabled || spec.Migration.Target == "" {
-		return nil, nil, fmt.Errorf("数据库迁移目标未配置")
+func renderMigrationJob(app ApplicationContext, spec ReleaseSpec, targetProbe ...bool) (*batchv1.Job, *RenderedResources, error) {
+	probe := len(targetProbe) > 0 && targetProbe[0]
+	if spec.Migration == nil || !spec.Migration.Enabled || (!probe && spec.Migration.Target == "") {
+		return nil, nil, fmt.Errorf("数据库迁移任务定义无效")
 	}
 	if issues := validateMigrationSpec(spec.Migration); len(issues) > 0 {
 		return nil, nil, fmt.Errorf("%s", issues[0].Message)
 	}
-	if err := validateMigrationConnection(spec); err != nil {
-		return nil, nil, err
+	if !probe {
+		if err := validateMigrationConnection(spec); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		spec.Config = map[string]string{}
+		spec.Secrets = map[string]string{}
+		spec.ConfigDisabled = nil
+		spec.SecretsDisabled = nil
+		spec.ConfigFileKeys = nil
+		spec.SecretFileKeys = nil
+		spec.ConfigManagedKeys = nil
+		spec.SecretManagedKeys = nil
+		spec.FileMounts = nil
 	}
 	migration := *spec.Migration
 	originalApplication := app.ApplicationName
-	app.ApplicationName = migrationResourceName(app)
-	spec.Volumes = nil // A migration never competes with the live workload's RWO volumes.
+	if probe {
+		app.ApplicationName = migrationTargetResourceName(app)
+	} else {
+		app.ApplicationName = migrationResourceName(app)
+	}
+	spec.Volumes = nil
 	resources, err := RenderResources(app, spec)
 	if err != nil {
 		return nil, nil, err
@@ -67,12 +84,17 @@ func renderMigrationJob(app ApplicationContext, spec ReleaseSpec) (*batchv1.Job,
 	container.Name = "migration"
 	container.Command = append([]string(nil), migration.Command...)
 	container.Args = nil
+	if probe {
+		container.Args = []string{"target"}
+	}
 	container.ReadinessProbe = nil
 	container.LivenessProbe = nil
 	container.StartupProbe = nil
 	container.Ports = nil
-	// The executor contract is fixed; the signed callback can only select target.
-	container.Env = append(container.Env, corev1.EnvVar{Name: "CYLISM_MIGRATION_TARGET", Value: migration.Target}, corev1.EnvVar{Name: "CYLISM_MIGRATION_DIR", Value: migration.Directory}, corev1.EnvVar{Name: "CYLISM_MIGRATION_DATABASE_PREFIX", Value: migration.DatabasePrefix})
+	container.Env = append(container.Env, corev1.EnvVar{Name: "CYLISM_MIGRATION_DIR", Value: migration.Directory}, corev1.EnvVar{Name: "CYLISM_MIGRATION_DATABASE_PREFIX", Value: migration.DatabasePrefix})
+	if !probe {
+		container.Env = append(container.Env, corev1.EnvVar{Name: "CYLISM_MIGRATION_TARGET", Value: migration.Target})
+	}
 	pod.RestartPolicy = corev1.RestartPolicyNever
 	token := false
 	pod.AutomountServiceAccountToken = &token
@@ -86,20 +108,48 @@ func renderMigrationJob(app ApplicationContext, spec ReleaseSpec) (*batchv1.Job,
 	return job, resources, nil
 }
 
-func (a *KubernetesApplier) RunMigration(ctx context.Context, app ApplicationContext, spec ReleaseSpec) (string, error) {
-	if a.migrations == nil {
-		return "", fmt.Errorf("数据库迁移 Job 客户端未初始化")
+func (a *KubernetesApplier) ResolveMigrationTarget(ctx context.Context, app ApplicationContext, spec ReleaseSpec) (string, error) {
+	if spec.Migration == nil || !spec.Migration.Enabled {
+		return "", fmt.Errorf("数据库迁移未启用")
 	}
-	job, resources, err := renderMigrationJob(app, spec)
+	output, _, err := a.runMigrationJob(ctx, app, spec, true)
 	if err != nil {
 		return "", err
 	}
+	return parseMigrationTarget(output)
+}
+
+func parseMigrationTarget(output string) (string, error) {
+	target := strings.TrimSpace(output)
+	if !migrationTargetPattern.MatchString(target) || strings.Trim(target, "0") == "" {
+		return "", fmt.Errorf("target 命令必须只输出 1 至 32 位正整数版本号")
+	}
+	return target, nil
+}
+
+func (a *KubernetesApplier) RunMigration(ctx context.Context, app ApplicationContext, spec ReleaseSpec) (string, error) {
+	output, job, err := a.runMigrationJob(ctx, app, spec, false)
+	if err != nil {
+		return "", err
+	}
+	if output != "" {
+		return fmt.Sprintf("目标 %s；Job %s\n%s", spec.Migration.Target, job.Name, output), nil
+	}
+	return fmt.Sprintf("目标 %s；Job %s 已成功", spec.Migration.Target, job.Name), nil
+}
+
+func (a *KubernetesApplier) runMigrationJob(ctx context.Context, app ApplicationContext, spec ReleaseSpec, targetProbe bool) (string, *batchv1.Job, error) {
+	if a.migrations == nil {
+		return "", nil, fmt.Errorf("数据库迁移 Job 客户端未初始化")
+	}
+	job, resources, err := renderMigrationJob(app, spec, targetProbe)
+	if err != nil {
+		return "", nil, err
+	}
 	jobs := a.migrations.BatchV1().Jobs(app.Namespace)
-	// A previous Job may still run after the manager timed out or restarted.
-	// Wait for its Kubernetes deadline instead of racing another image's SQL.
 	previous, err := jobs.List(ctx, metav1.ListOptions{LabelSelector: "cylism.io/task=database-migration,cylism.io/migration-application=" + app.ApplicationName})
 	if err != nil {
-		return "", fmt.Errorf("检查现有迁移任务: %w", err)
+		return "", nil, fmt.Errorf("检查现有迁移任务: %w", err)
 	}
 	for _, candidate := range previous.Items {
 		if candidate.Name == job.Name {
@@ -112,52 +162,51 @@ func (a *KubernetesApplier) RunMigration(ctx context.Context, app ApplicationCon
 			}
 		}
 		if !terminal {
-			return "", fmt.Errorf("先前迁移任务 %s 尚未结束，请核实任务状态后重试", candidate.Name)
+			return "", nil, fmt.Errorf("先前迁移任务 %s 尚未结束，请核实任务状态后重试", candidate.Name)
 		}
 	}
 	existing, err := jobs.Get(ctx, job.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		// Create the owner first; missing configuration keeps the Pod pending.
 		existing, err = jobs.Create(ctx, job, metav1.CreateOptions{})
 		if apierrors.IsAlreadyExists(err) {
 			existing, err = jobs.Get(ctx, job.Name, metav1.GetOptions{})
 		}
 		if err != nil {
-			return "", fmt.Errorf("创建数据库迁移任务: %w", err)
+			return "", nil, fmt.Errorf("创建数据库迁移任务: %w", err)
 		}
 		if err = validateMigrationJobOwner(existing, job); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		owner := metav1.NewControllerRef(existing, batchv1.SchemeGroupVersion.WithKind("Job"))
 		for _, secret := range []*corev1.Secret{resources.ImagePullSecret, resources.Secret} {
 			if secret != nil {
 				secret.OwnerReferences = []metav1.OwnerReference{*owner}
 				if err = a.resources.ApplySecret(ctx, secret); err != nil {
-					return "", err
+					return "", nil, err
 				}
 			}
 		}
 		if resources.ConfigMap != nil {
 			resources.ConfigMap.OwnerReferences = []metav1.OwnerReference{*owner}
 			if err = a.resources.ApplyConfigMap(ctx, resources.ConfigMap); err != nil {
-				return "", err
+				return "", nil, err
 			}
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("提交数据库迁移任务: %w", err)
+		return "", nil, fmt.Errorf("提交数据库迁移任务: %w", err)
 	}
 	if err = validateMigrationJobOwner(existing, job); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	job = existing
 	timeout := time.Duration(spec.Migration.TimeoutSeconds+15) * time.Second
 	var terminalFailure bool
 	var failureReason string
 	err = wait.PollUntilContextTimeout(ctx, time.Second, timeout, true, func(ctx context.Context) (bool, error) {
-		current, e := jobs.Get(ctx, job.Name, metav1.GetOptions{})
-		if e != nil {
-			return false, e
+		current, getErr := jobs.Get(ctx, job.Name, metav1.GetOptions{})
+		if getErr != nil {
+			return false, getErr
 		}
 		if current.UID != job.UID {
 			return false, fmt.Errorf("迁移任务已被替换，拒绝继续发布")
@@ -181,17 +230,17 @@ func (a *KubernetesApplier) RunMigration(ctx context.Context, app ApplicationCon
 		return false, nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("迁移任务 %s 未确认完成；请检查任务状态后再重试: %w", job.Name, err)
+		return "", nil, fmt.Errorf("迁移任务 %s 未确认完成；请检查任务状态后再重试: %w", job.Name, err)
 	}
-	logText := migrationJobLogs(ctx, a.migrations, job)
-	logText = redactMigrationLog(logText, spec)
+	logText := redactMigrationLog(migrationJobLogs(ctx, a.migrations, job), spec)
 	if terminalFailure {
-		return "", fmt.Errorf("迁移任务 %s 失败（%s），应用未更新；需核实数据库状态后重试。%s", job.Name, redactMigrationLog(failureReason, spec), logText)
+		return logText, nil, fmt.Errorf("迁移任务 %s 失败（%s），应用未更新；需核实数据库状态后重试。%s", job.Name, redactMigrationLog(failureReason, spec), logText)
 	}
-	if logText != "" {
-		return fmt.Sprintf("目标 %s；Job %s\n%s", spec.Migration.Target, job.Name, logText), nil
-	}
-	return fmt.Sprintf("目标 %s；Job %s 已成功", spec.Migration.Target, job.Name), nil
+	return logText, job, nil
+}
+
+func migrationTargetResourceName(app ApplicationContext) string {
+	return migrationResourceName(app) + "-target"
 }
 
 func validateMigrationJobOwner(existing, desired *batchv1.Job) error {

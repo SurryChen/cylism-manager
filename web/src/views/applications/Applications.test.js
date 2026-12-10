@@ -444,7 +444,7 @@ describe('Applications view', () => {
     wrapper.unmount()
   })
 
-  it('includes the migration target in both preflight and release requests', async () => {
+  it('resolves the migration target from the selected image at release time', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation((path) => {
       if (path === '/projects') return Promise.resolve([{ id: 1, name: 'commerce', environments: [{ id: 2, name: 'production', namespace: 'commerce-prod' }] }])
@@ -462,10 +462,8 @@ describe('Applications view', () => {
     expect(releaseModal.textContent).toContain('模板 v2')
     expect(releaseModal.querySelector('input[type="number"]')).toBeNull()
     const version = releaseModal.querySelector('input[placeholder="1.4.2"]')
-    const target = releaseModal.querySelector('[aria-label="数据库迁移目标"]')
-    expect(target.required).toBe(true)
-    target.value = '202611220001'
-    target.dispatchEvent(new Event('input'))
+    expect(releaseModal.querySelector('[aria-label="数据库迁移目标版本"]')).toBeNull()
+    expect(releaseModal.textContent).toContain('数据库迁移目标将从所选镜像自动读取')
     version.value = '1.2.3'
     version.dispatchEvent(new Event('input'))
     await flushPromises()
@@ -474,8 +472,8 @@ describe('Applications view', () => {
     await releaseModal.querySelector('form').dispatchEvent(new Event('submit'))
     await new Promise(resolve => setTimeout(resolve, 0))
 
-    expect(api.post).toHaveBeenCalledWith('/applications/3/releases', { template_id: 8, version: '1.2.3', migration: { target: '202611220001' } })
-    expect(api.post).toHaveBeenCalledWith('/applications/3/releases/preflight', { template_id: 8, version: '1.2.3', migration: { target: '202611220001' } })
+    expect(api.post).toHaveBeenCalledWith('/applications/3/releases', { template_id: 8, version: '1.2.3' })
+    expect(api.post).toHaveBeenCalledWith('/applications/3/releases/preflight', { template_id: 8, version: '1.2.3' })
     wrapper.unmount()
   })
 

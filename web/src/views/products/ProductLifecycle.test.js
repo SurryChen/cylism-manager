@@ -5,9 +5,10 @@ import ProductLifecycle from './ProductLifecycle.vue'
 import LifecycleEditor from './LifecycleEditor.vue'
 import ProductTaskBoard from './ProductTaskBoard.vue'
 import { deploymentCount, deploymentPath } from './lifecycle-utils.js'
-const mocks = vi.hoisted(() => ({ page: vi.fn(), options: vi.fn(), save: vi.fn(), remove: vi.fn(), removeGroup: vi.fn(), events: vi.fn(), import: vi.fn(), bindings: vi.fn(), revisions: vi.fn(), connection: vi.fn(), bind: vi.fn() }))
+import { localDate } from '../../utils/formatters.js'
+const mocks = vi.hoisted(() => ({ page: vi.fn(), options: vi.fn(), save: vi.fn(), remove: vi.fn(), removeGroup: vi.fn(), events: vi.fn(), import: vi.fn(), bindings: vi.fn(), revisions: vi.fn(), releaseDate: vi.fn(), connection: vi.fn(), bind: vi.fn() }))
 vi.mock('../../api/product-lifecycle.js', () => ({ getLifecyclePage: mocks.page, getLifecycleOptions: mocks.options, saveLifecycleRecord: mocks.save, deleteProductTask: mocks.remove, deleteProductTaskGroup: mocks.removeGroup, getDistributionEvents: mocks.events, importProductNextAction: mocks.import }))
-vi.mock('../../api/github.js', () => ({ getGitHubBindings: mocks.bindings, getGitHubRevisions: mocks.revisions, getGitHubConnection: mocks.connection, bindGitHubRepository: mocks.bind }))
+vi.mock('../../api/github.js', () => ({ getGitHubBindings: mocks.bindings, getGitHubRevisions: mocks.revisions, getGitHubReleaseDate: mocks.releaseDate, getGitHubConnection: mocks.connection, bindGitHubRepository: mocks.bind }))
 const product = { id: 7, name: 'App', channels: [{ id: 9, platform: 'app_store' }] }
 const mountPage = kind => mount(ProductLifecycle, { props: { product, kind }, global: { stubs: { Teleport: true, RouterLink: { template: '<a><slot /></a>' } } } })
 async function showTaskList(page) {
@@ -22,6 +23,9 @@ beforeEach(() => {
  mocks.remove.mockResolvedValue(null)
  mocks.removeGroup.mockResolvedValue({ deleted: 1 })
  mocks.events.mockResolvedValue({ items: [{ id: 1, status: 'in_review', platform_version: '1.0', notes: 'original', created_at: '2026-11-17T00:00:00Z' }], total: 1 })
+ mocks.bindings.mockResolvedValue([])
+ mocks.revisions.mockResolvedValue({ items: [], has_more: false })
+ mocks.releaseDate.mockResolvedValue({ published_at: null })
 })
 describe('product lifecycle workflows', () => {
  it('binds an external public GitHub repository without a connected app', async () => {
@@ -38,6 +42,9 @@ describe('product lifecycle workflows', () => {
      await page.findAll('button').find(button => button.text() === 'GitHub 仓库').trigger('click')
      expect(settings.element.open).toBe(false)
      await flushPromises()
+     expect(page.find('[aria-label="已绑定的 GitHub 仓库"]').exists()).toBe(false)
+     expect(page.find('#product-github-binding').exists()).toBe(false)
+     await page.findAll('button').find(button => button.text() === '添加绑定').trigger('click')
      await page.get('select[aria-label="仓库来源"]').setValue('public')
      await page.get('input[placeholder="例如 API、管理台"]').setValue('依赖')
      await page.get('input[aria-label="公开仓库地址"]').setValue('upstream/tool')
@@ -170,9 +177,10 @@ describe('product lifecycle workflows', () => {
    await table.get('.version-detail-link').trigger('click')
    await page.findAll('.version-detail-actions button').find(button => button.text() === '编辑版本').trigger('click'); await flushPromises()
    const editor = page.getComponent(LifecycleEditor)
-   expect(editor.get('[aria-label="版本号"]').element.value).toBe('')
+   expect(editor.get('button[aria-label="GitHub Tag"]').text()).toBe('选择 GitHub Tag')
    expect(editor.get('[aria-label="版本说明"]').element.value).toBe(record.notes)
-   expect(editor.findAll('label.form-group').map(field => field.get('.form-label').text())).toEqual(['版本号', '正式发版日期（历史记录可留空）', '版本说明（可选）'])
+   expect(editor.get('label[for$="-release-date"]').text()).toBe('正式发版日期')
+   expect(editor.find('input[type="date"]').exists()).toBe(false)
    await editor.get('[aria-label="版本说明"]').setValue('更新版本说明')
    await editor.get('form').trigger('submit'); await flushPromises()
    expect(mocks.save).not.toHaveBeenCalled()
@@ -190,7 +198,9 @@ describe('product lifecycle workflows', () => {
    const editor = page.getComponent(LifecycleEditor)
    expect(editor.props()).toMatchObject({ open: true, record })
    expect(page.find('.product-detail-list').exists()).toBe(false)
-   expect(editor.get('[aria-label="版本号"]').element.value).toBe('v1.0.0')
+   expect(editor.get('button[aria-label="GitHub Tag"]').text()).toBe('v1.0.0')
+   expect(editor.get('button[id$="-release-date"]').text()).toBe('2026-11-25')
+   expect(mocks.releaseDate).not.toHaveBeenCalled()
    await editor.get('[aria-label="版本说明"]').setValue('候选版本已验证')
    await editor.get('form').trigger('submit'); await flushPromises()
    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(7, 'versions', expect.objectContaining({ ...record, name: 'v1.0.0', notes: '候选版本已验证' }))
@@ -210,34 +220,20 @@ describe('product lifecycle workflows', () => {
    expect(page.emitted('select-version')[0]).toEqual([8])
    page.unmount()
  })
- it('keeps application and platform selections separate even when their IDs match', async () => {
-   mocks.page.mockImplementation(async (_id, kind) => kind === 'deployments'
-     ? { items: [{ id: 1, source: 'application', application_name: 'API', version: '1.0' }, { id: 1, source: 'platform', application_name: 'Cylism Manager', version: 'manager:1.1' }], total: 2 }
-     : { items: [], total: 0 })
-   const record = { id: 8, name: 'v1.0', github_sources: [{ binding_id: 4, component: 'API', repository: 'example/api', tag: 'v1.0', sha: 'a'.repeat(40) }] }
+ it('does not show deployment association controls in version editor and preserves existing associations', async () => {
+   const record = { id: 8, name: 'v1.0', deployment_ids: [1], platform_release_ids: [1], github_sources: [{ binding_id: 4, component: 'API', repository: 'example/api', tag: 'v1.0', sha: 'a'.repeat(40) }] }
    const page = mount(LifecycleEditor, { props: { open: true, kind: 'versions', productId: 7, record }, global: { stubs: { Teleport: true } } }); await flushPromises()
    expect(mocks.page).not.toHaveBeenCalledWith(7, 'deployments', expect.anything(), expect.anything())
-   const toggle = page.findAll('button').find(button => button.text() === '关联部署记录')
-   expect(toggle.text()).toBe('关联部署记录')
-   await toggle.trigger('click'); await flushPromises()
-   const checkboxes = page.findAll('input[type="checkbox"]')
-   await checkboxes[0].setValue(true)
-   await checkboxes[1].setValue(true)
-   expect(page.text()).toContain('已选择 2 条')
+   expect(page.text()).not.toContain('关联部署记录')
+   expect(page.find('[aria-label="搜索部署记录"]').exists()).toBe(false)
    await page.get('form').trigger('submit')
    expect(page.emitted('save')[0][0]).toMatchObject({ deployment_ids: [1], platform_release_ids: [1] })
-   await checkboxes[0].setValue(false)
-   await page.get('form').trigger('submit')
-   expect(page.emitted('save')[1][0]).toMatchObject({ deployment_ids: [], platform_release_ids: [1] })
-   await page.findAll('button').find(button => button.text() === '清空选择').trigger('click')
-   await page.get('form').trigger('submit')
-   expect(page.emitted('save')[2][0]).toMatchObject({ deployment_ids: [], platform_release_ids: [] })
    expect(deploymentCount({ platform_release_ids: [1] })).toBe(1)
    expect(deploymentPath({ source: 'platform', id: 1 })).toBe('/settings/system?tab=release')
    expect(deploymentPath({ source: 'application', id: 1, application_id: 2 })).toBe('/applications/2/releases/1')
    page.unmount()
  })
- it('requires the same GitHub Tag across all selected components', async () => {
+ it('selects one shared GitHub Tag and stores the matching SHA for each component', async () => {
    const apiSHA = 'a'.repeat(40)
    const webSHA = 'b'.repeat(40)
    mocks.bindings.mockResolvedValue([
@@ -245,7 +241,12 @@ describe('product lifecycle workflows', () => {
      { id: 2, release_unit_id: 2, component: 'Web', repository: 'example/web' },
      { id: 3, release_unit_id: 0, component: 'Default', repository: 'example/other' },
    ])
-   mocks.revisions.mockImplementation(async (_product, id) => ({ items: [id === 1 ? { tag: 'api/v2', sha: apiSHA } : { tag: 'web/v3', sha: webSHA }], has_more: false }))
+   mocks.revisions.mockImplementation(async (_product, id) => ({ items: [
+     { tag: 'v2.0.0', sha: id === 1 ? apiSHA : webSHA },
+     { tag: id === 1 ? 'api-only' : 'web-only', sha: id === 1 ? 'c'.repeat(40) : 'd'.repeat(40) },
+   ], has_more: false }))
+   const publishedAt = '2026-11-27T12:00:00Z'
+   mocks.releaseDate.mockImplementation(async (_product, id) => ({ published_at: id === 1 ? '2026-11-25T12:00:00Z' : publishedAt }))
    const page = mount(LifecycleEditor, {
      props: { open: true, kind: 'versions', productId: 7, releaseUnits: [{ id: 2, name: 'Web' }] },
      attachTo: document.body,
@@ -254,22 +255,27 @@ describe('product lifecycle workflows', () => {
    try {
      await flushPromises()
      expect(page.text()).not.toContain('example/other')
-     for (const [index, tag] of ['api/v2', 'web/v3'].entries()) {
-       const menu = page.findAll('button[aria-label="GitHub Tag"]')[0]
-       await menu.trigger('click')
-       await flushPromises()
-       expect(mocks.revisions).toHaveBeenCalledWith(7, index + 1, 1, expect.anything())
-       const options = new DOMWrapper(document.body).findAll('button[role="option"]')
-       expect(options.map(option => option.text())).toContainEqual(expect.stringContaining(tag))
-       await options.find(option => option.text().includes(tag)).trigger('click')
-     }
+     expect(page.findAll('button[aria-label="GitHub Tag"]')).toHaveLength(1)
+     expect(mocks.revisions).toHaveBeenCalledWith(7, 1, 1, expect.anything())
+     expect(mocks.revisions).toHaveBeenCalledWith(7, 2, 1, expect.anything())
+     const menu = page.get('button[aria-label="GitHub Tag"]')
+     await menu.trigger('click')
+     const options = new DOMWrapper(document.body).findAll('button[role="option"]')
+     expect(options.map(option => option.text())).toEqual(['v2.0.0'])
+     await options[0].trigger('click')
+     await flushPromises()
+     const datePicker = page.get('button[id$="-release-date"]')
+     const suggested = localDate(new Date(publishedAt))
+     expect(datePicker.text()).toBe(suggested)
+     await datePicker.trigger('click')
+     await page.get('button[aria-label="上个月"]').trigger('click')
+     await page.get('button[aria-label="2026-10-20"]').trigger('click')
      await page.get('form').trigger('submit')
-     expect(page.emitted('save')).toBeUndefined()
-     expect(page.emitted('error').at(-1)).toEqual(['一个版本关联的所有组件必须使用同一个 GitHub Tag'])
-     await page.get('[aria-label="移除 Web 的版本来源"]').trigger('click')
-     expect(page.get('[aria-label="版本号"]').element.value).toBe('api/v2')
-     await page.get('form').trigger('submit')
-     expect(page.emitted('save')[0][0]).toMatchObject({ name: 'api/v2', github_sources: [{ binding_id: 1, tag: 'api/v2', sha: apiSHA }] })
+     expect(page.get('button[aria-label="GitHub Tag"]').text()).toBe('v2.0.0')
+     expect(page.emitted('save')[0][0]).toMatchObject({ name: 'v2.0.0', released_on: '2026-10-20', github_sources: [
+       { binding_id: 1, tag: 'v2.0.0', sha: apiSHA },
+       { binding_id: 2, tag: 'v2.0.0', sha: webSHA },
+     ] })
    } finally {
      page.unmount()
    }
@@ -284,11 +290,10 @@ describe('product lifecycle workflows', () => {
    await button.trigger('click'); await flushPromises()
    expect(mocks.page).toHaveBeenCalledWith(7, 'deployments', expect.objectContaining({ version_id: 8 }), expect.anything())
    expect(page.text()).toContain('平台发布与更新')
-   await page.findAll('button').find(button => button.text() === '编辑关联').trigger('click'); await flushPromises()
-   expect(page.get('[aria-label="搜索部署记录"]').exists()).toBe(true)
+   expect(page.findAll('button').some(button => button.text() === '编辑关联')).toBe(false)
    page.unmount()
  })
- it('opens the deployment picker from an unlinked version detail', async () => {
+ it('shows an unlinked version without offering deployment association editing', async () => {
    const version = { id: 8, name: '1.1', goal: '历史目标', status: 'completed', github_sources: [{ binding_id: 4, component: 'API', repository: 'example/api', tag: '1.1', sha: 'a'.repeat(40) }] }
    mocks.page.mockImplementation(async (_id, kind) => {
      if (kind === 'versions') return { items: [version], total: 1 }
@@ -300,12 +305,9 @@ describe('product lifecycle workflows', () => {
    expect(table.get('.lifecycle-version-preview').text()).toBe(version.goal)
    expect(table.text()).toContain('未关联')
    await table.get('.version-detail-link').trigger('click')
-   await page.get('.product-detail-list .version-detail-link').trigger('click'); await flushPromises()
-   const editor = page.getComponent(LifecycleEditor)
-   expect(editor.get('[aria-label="搜索部署记录"]').exists()).toBe(true)
-   await editor.get('input[type="checkbox"]').setValue(true)
-   await editor.get('form').trigger('submit'); await flushPromises()
-   expect(mocks.save).toHaveBeenCalledWith(7, 'versions', expect.objectContaining({ id: 8, deployment_ids: [6] }))
+   expect(page.get('.product-detail-list').text()).toContain('未关联')
+   expect(page.getComponent(LifecycleEditor).props('open')).toBe(false)
+   expect(mocks.save).not.toHaveBeenCalled()
    page.unmount()
  })
  it('creates a task and preserves entered fields on a failed save', async () => {
@@ -341,6 +343,21 @@ describe('product lifecycle workflows', () => {
      page.unmount()
    }
  })
+ it('keeps the selected board visible while the task groups are loading', async () => {
+   let resolveOptions
+   mocks.options.mockImplementationOnce(() => new Promise(resolve => { resolveOptions = resolve }))
+   const page = mountPage('tasks')
+   expect(page.find('.task-board').exists()).toBe(true)
+   expect(page.find('.task-list-card').exists()).toBe(false)
+   expect(page.get('.task-column-heading').text()).toContain('未分组')
+   expect(page.get('.task-column-empty').text()).toContain('正在读取')
+   resolveOptions({ versions: [], task_groups: [] })
+   await flushPromises()
+   expect(page.find('.task-board').exists()).toBe(true)
+   expect(page.find('.task-list-card').exists()).toBe(false)
+   expect(page.get('.task-column-heading').text()).toContain('未分组')
+   page.unmount()
+ })
  it('uses backend pagination with default ten rows and supports changing pages', async () => {
    mocks.page.mockImplementation(async (_id, _kind, query) => ({ items: [{ id: Number(query.offset) + 1, title: 'task', status: 'todo', kind: 'action', priority: 'normal' }], total: 25 }))
    const page = mountPage('tasks'); await showTaskList(page)
@@ -373,7 +390,7 @@ describe('product lifecycle workflows', () => {
    expect(page.get('.task-board-toolbar').get('button[title="更新后端后可新建待办分组"]').attributes('disabled')).toBeDefined()
    expect(page.findAll('.task-column .task-title').map(button => button.text())).toEqual(tasks.map(task => task.title))
    expect(page.get('.task-column').classes()).toContain('surface-card')
-   expect(mocks.page).toHaveBeenCalledTimes(2)
+   expect(mocks.page).toHaveBeenCalledTimes(1)
    expect(mocks.page).toHaveBeenLastCalledWith(7, 'tasks', { limit: 10, offset: 0 }, expect.anything())
    await page.get('[aria-label="添加待办到全部待办"]').trigger('click')
    expect(page.find('[aria-label="待办分组"]').exists()).toBe(false)
@@ -518,17 +535,20 @@ describe('product lifecycle workflows', () => {
    mocks.page.mockImplementation(async (_id, kind, query) => {
      if (kind !== 'tasks') return { items: [], total: 0 }
      const id = query.keyword ? 12 : query.offset ? 11 : 10
-     return { items: [{ id, title: query.keyword || '原事项', kind: 'action', status: 'done' }], total: query.keyword ? 1 : 2 }
+     return { items: [{ id, title: query.keyword || (query.offset ? '第二事项' : '原事项'), details: id === 11 ? '已有说明' : '', kind: 'action', status: 'done' }], total: query.keyword ? 1 : 2 }
    })
    const record = { id: 8, name: '1.0', status: 'releasing', task_ids: [10, 11], github_sources: [{ binding_id: 4, component: 'API', repository: 'example/api', tag: '1.0', sha: 'a'.repeat(40) }] }
    const editor = mount(LifecycleEditor, { props: { open: true, kind: 'versions', productId: 7, record }, attachTo: document.body })
    await flushPromises()
    const body = new DOMWrapper(document.body)
    expect(body.find('[aria-label="搜索可选事项"]').exists()).toBe(false)
-   const trigger = body.get('button[aria-label="纳入版本的事项，已选 2 项"]')
+   const trigger = body.get('button[aria-label^="纳入版本的事项，"]')
+   expect(trigger.text()).toBe('原事项、第二事项')
+   expect(body.find('[aria-label="已选事项"]').exists()).toBe(false)
    await trigger.trigger('click'); await flushPromises()
    const list = body.get('[aria-multiselectable="true"]')
-   expect(list.get('[role="option"]').attributes('aria-selected')).toBe('true')
+   expect(list.findAll('[role="option"]').map(option => option.attributes('aria-selected'))).toEqual(['true', 'true'])
+   expect(list.text()).toContain('已有说明')
    await list.get('[role="option"]').trigger('click')
    Object.defineProperties(list.element, {
      scrollTop: { value: 250, writable: true },
@@ -538,13 +558,17 @@ describe('product lifecycle workflows', () => {
    list.element.dispatchEvent(new Event('scroll'))
    await flushPromises()
    expect(mocks.page).toHaveBeenCalledWith(7, 'tasks', expect.objectContaining({ offset: 1 }), expect.anything())
-   expect(list.findAll('[role="option"]').map(option => option.attributes('aria-selected'))).toEqual(['false', 'true'])
+   expect(list.findAll('[role="option"]').map(option => option.attributes('aria-selected'))).toEqual(['true', 'false'])
    expect(body.find('[aria-label="可选事项分页"]').exists()).toBe(false)
    await body.get('[aria-label="搜索可选事项"]').setValue('新事项'); await flushPromises()
    expect(mocks.page).toHaveBeenCalledWith(7, 'tasks', expect.objectContaining({ assignable: true, version_id: 8, keyword: '新事项' }), expect.anything())
    await list.get('[role="option"]').trigger('click')
    await body.get('[aria-label="搜索可选事项"]').trigger('keydown', { key: 'Escape' })
    expect(body.find('[aria-multiselectable="true"]').exists()).toBe(false)
+   expect(trigger.text()).toBe('第二事项、新事项')
+   await trigger.trigger('click'); await flushPromises()
+   expect(body.get('[aria-label="搜索可选事项"]').element.value).toBe('')
+   expect(body.findAll('[role="option"][aria-selected="true"] .select-menu-option-label').map(option => option.text())).toEqual(['第二事项', '新事项'])
    await body.get('form').trigger('submit')
    expect(editor.emitted('save')[0][0].task_ids).toEqual([11, 12])
    expect(record.task_ids).toEqual([10, 11])
@@ -628,7 +652,7 @@ describe('product lifecycle workflows', () => {
  it('edits a version without mutating reactive source and keeps hidden-page deployment selections', async () => {
    const record = reactive({ id: 1, name: '1.0', status: 'testing', deployment_ids: [99], platform_release_ids: [42], github_sources: [{ binding_id: 4, component: 'API', repository: 'example/api', tag: '1.0', sha: 'a'.repeat(40) }] })
    const page = mount(LifecycleEditor, { props: { open: true, kind: 'versions', productId: 7, record }, global: { stubs: { Teleport: true } } }); await flushPromises()
-   await page.get('[aria-label="版本号"]').setValue('1.1')
+   await page.get('[aria-label="版本说明"]').setValue('补充说明')
    await page.get('form').trigger('submit')
    expect(page.emitted('save')[0][0]).toMatchObject({ name: '1.0', deployment_ids: [99], platform_release_ids: [42] })
    expect(record.name).toBe('1.0')

@@ -308,6 +308,11 @@ func (h *Handler) GitHubRevisions(c *gin.Context) {
 	if !ok {
 		return
 	}
+	tag := c.Query("release_date_for_tag")
+	if len(tag) > 128 {
+		shared.ValidationError(c, "GitHub Tag 无效")
+		return
+	}
 	ownerID := shared.UserID(c)
 	binding, err := h.github.repository.ProductGitHubRepository(ownerID, productID, bindingID)
 	if err != nil {
@@ -317,6 +322,15 @@ func (h *Handler) GitHubRevisions(c *gin.Context) {
 	session, err := h.github.openBinding(c.Request.Context(), ownerID, binding)
 	if err != nil {
 		githubError(c, err)
+		return
+	}
+	if tag != "" {
+		publishedAt, err := session.ReleasePublishedAt(c.Request.Context(), tag)
+		if err != nil {
+			respondGitHubSourceError(c, err)
+			return
+		}
+		shared.Success(c, gin.H{"published_at": publishedAt})
 		return
 	}
 	items, more, err := session.Revisions(c.Request.Context(), page)

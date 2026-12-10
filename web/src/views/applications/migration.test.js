@@ -10,10 +10,13 @@ describe('migration configuration', () => {
   expect(migrationPayload(form)).toEqual({ enabled: true, command: ['migrate', '--up'], directory: '/app/migrations', database_prefix: 'DATABASE', timeout_seconds: 600 })
   expect(migrationPayload(migrationForm())).toBeUndefined()
  })
- it('only sends a target for enabled templates and preserves large versions as strings', () => {
-  const form = { template_id: 2, version: '1.0', migration_target: '20261122000112345678901234567890' }
-  expect(releasePayload(form, { spec: { migration: { enabled: true } } }).migration.target).toBe(form.migration_target)
-  expect(releasePayload(form, { spec: {} })).toEqual({ template_id: 2, version: '1.0' })
+ it('leaves the migration target to the selected image and preserves release versions as strings', () => {
+  const form = { template_id: 2, version: '1.0' }
+  expect(releasePayload(form)).toEqual({ template_id: 2, version: '1.0' })
+ })
+ it('sends the selected formal product version with the matching tag', () => {
+  const form = { template_id: 2, product_version_id: 17, version: 'v1.0.0' }
+  expect(releasePayload(form)).toEqual({ template_id: 2, version: 'v1.0.0', product_version_id: 17 })
  })
  it('reveals editable configuration only when enabled', async () => {
   const form = reactive(migrationForm())

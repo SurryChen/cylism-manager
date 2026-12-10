@@ -380,6 +380,62 @@ func TestProductVersionDeploymentOwnershipAndPagination(t *testing.T) {
 		t.Fatalf("revocation: %#v %v", versions, err)
 	}
 }
+
+func TestApplicationReleaseCanSelectAndAssociateFormalProductVersion(t *testing.T) {
+	s := setupTestDB(t)
+	product := lifecycleProduct(t, s, 1, "release-linked")
+	project := model.Project{Name: "release project", OwnerID: 1}
+	if err := s.CreateProject(&project); err != nil {
+		t.Fatal(err)
+	}
+	app := model.Application{ProjectID: project.ID, EnvironmentID: 1, Name: "api", CreatedBy: 1}
+	if err := s.CreateApplication(&app); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveProduct(&product, nil, []uint{app.ID}); err != nil {
+		t.Fatal(err)
+	}
+	version := model.ProductVersion{ProductID: product.ID, Name: "v1.0.0", ReleasedOn: "2026-12-10", Status: "completed"}
+	if err := s.SaveProductVersion(1, &version); err != nil {
+		t.Fatal(err)
+	}
+	options, err := s.ListApplicationProductVersions(1, app.ID)
+	if err != nil || len(options) != 1 || options[0].ID != version.ID || options[0].ProductName != product.Name {
+		t.Fatalf("formal version options: %#v err=%v", options, err)
+	}
+
+	release := model.Release{
+		ApplicationID: app.ID, Sequence: 1, Image: "registry.example/api:v1.0.0", Version: "v1.0.0",
+		DesiredSpec: "{}", Status: model.ReleaseStatusDraft, CreatedBy: 1, ProductVersionID: version.ID,
+	}
+	if err := s.CreateRelease(&release); err != nil {
+		t.Fatal(err)
+	}
+	var association model.ProductVersionDeployment
+	if err := s.DB().Where("version_id = ? AND release_id = ?", version.ID, release.ID).First(&association).Error; err != nil {
+		t.Fatalf("release association missing: %v", err)
+	}
+	var savedVersion model.ProductVersion
+	if err := s.DB().First(&savedVersion, version.ID).Error; err != nil || savedVersion.Revision != version.Revision+1 {
+		t.Fatalf("formal version revision was not advanced: %#v err=%v", savedVersion, err)
+	}
+
+	unlinked := lifecycleProduct(t, s, 1, "unlinked")
+	unlinkedVersion := model.ProductVersion{ProductID: unlinked.ID, Name: "v2.0.0", ReleasedOn: "2026-12-10", Status: "completed"}
+	if err := s.SaveProductVersion(1, &unlinkedVersion); err != nil {
+		t.Fatal(err)
+	}
+	invalid := model.Release{
+		ApplicationID: app.ID, Sequence: 2, Image: "registry.example/api:v2.0.0", Version: "v2.0.0",
+		DesiredSpec: "{}", Status: model.ReleaseStatusDraft, CreatedBy: 1, ProductVersionID: unlinkedVersion.ID,
+	}
+	if err := s.CreateRelease(&invalid); !errors.Is(err, model.ErrProductResourceAccess) {
+		t.Fatalf("unrelated formal version should be rejected: %v", err)
+	}
+	if err := s.DB().Where("application_id = ? AND sequence = ?", app.ID, 2).First(&model.Release{}).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("invalid selection left a release record: %v", err)
+	}
+}
 func TestProductLifecycleMigrationAndLegacyAction(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy.db")
 	s, err := New(path)

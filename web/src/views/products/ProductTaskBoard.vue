@@ -7,12 +7,13 @@
           <button type="button" class="icon-button" title="向左滚动" aria-label="向左滚动" :aria-controls="boardID" :disabled="!canScrollLeft" @click="scrollBoard(-1)"><ChevronLeft :size="16" /></button>
           <button type="button" class="icon-button" title="向右滚动" aria-label="向右滚动" :aria-controls="boardID" :disabled="!canScrollRight" @click="scrollBoard(1)"><ChevronRight :size="16" /></button>
         </div>
-        <span v-if="!groupingAvailable" class="product-muted">分组功能需更新后端</span>
-        <button type="button" class="btn btn-sm" :title="groupingAvailable ? '新建待办分组' : '更新后端后可新建待办分组'" :disabled="busy || saving || !groupingAvailable" @click="openGroup()"><Plus :size="15" />新建分组</button>
+        <span v-if="!loading && !groupingAvailable" class="product-muted">分组功能需更新后端</span>
+        <button type="button" class="btn btn-sm" :title="groupingAvailable ? '新建待办分组' : loading ? '正在读取分组' : '更新后端后可新建待办分组'" :disabled="busy || loading || saving || !groupingAvailable" @click="openGroup()"><Plus :size="15" />新建分组</button>
       </div>
     </div>
+    <EmptyState v-if="error" message="待办分组读取失败"><template #action><button type="button" class="btn btn-sm" @click="emit('retry')">重试</button></template></EmptyState>
     <div
-      v-if="active" :id="boardID" ref="viewport" class="task-board"
+      v-else-if="active" :id="boardID" ref="viewport" class="task-board"
       :class="{ 'task-board--pannable': canScrollLeft || canScrollRight, 'task-board--dragging': dragging }"
       role="region" aria-label="待办分组看板" :tabindex="canScrollLeft || canScrollRight ? 0 : undefined"
       @scroll.passive="updateScroll" @wheel="onBoardWheel"
@@ -24,6 +25,7 @@
         <ProductTaskColumn
           v-for="group in columns" :key="groupingAvailable ? group.id : 'all'"
           :product-id="productId" :group="group" :grouping-available="groupingAvailable" :show-empty="!groups?.length" :revision="revision" :busy="busy || saving"
+          :loading="loading"
           @add="emit('add', $event)" @edit="emit('edit', $event)" @toggle="forwardToggle" @manage="openGroup"
         />
       </div>
@@ -51,23 +53,27 @@ import { computed, ref, useId, watchEffect } from 'vue'
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-vue-next'
 import BaseModal from '../../components/BaseModal.vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
+import EmptyState from '../../components/EmptyState.vue'
 import { deleteProductTaskGroup, saveLifecycleRecord } from '../../api/product-lifecycle.js'
 import ProductTaskColumn from './ProductTaskColumn.vue'
 
 const props = defineProps({
   active: Boolean,
   productId: { type: Number, required: true },
-  groups: { type: [Array, null], required: true },
+  groups: { type: [Array, null], default: undefined },
+  loading: Boolean,
+  error: { type: String, default: '' },
   revision: { type: Number, required: true },
   busy: Boolean,
 })
-const emit = defineEmits(['add', 'edit', 'toggle', 'changed', 'error'])
+const emit = defineEmits(['add', 'edit', 'toggle', 'changed', 'error', 'retry'])
 const formID = `task-group-${useId()}`
 const boardID = `task-board-${useId()}`
-const groupingAvailable = computed(() => props.groups !== null)
-const columns = computed(() => groupingAvailable.value
-  ? [{ id: 0, name: '未分组' }, ...props.groups]
-  : [{ id: 0, name: '全部待办' }])
+const groupingAvailable = computed(() => !props.loading && !props.error && Array.isArray(props.groups))
+const columns = computed(() => {
+  if (props.loading) return [{ id: 0, name: '未分组' }]
+  return groupingAvailable.value ? [{ id: 0, name: '未分组' }, ...(props.groups || [])] : [{ id: 0, name: '全部待办' }]
+})
 const viewport = ref(null)
 const strip = ref(null)
 const canScrollLeft = ref(false)

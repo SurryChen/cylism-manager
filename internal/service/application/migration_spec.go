@@ -50,15 +50,15 @@ func bindMigrationRequest(spec *ReleaseSpec, requests ...*MigrationRequest) erro
 		req = requests[0]
 	}
 	if req == nil {
-		if spec.Migration != nil && spec.Migration.Enabled {
-			return fmt.Errorf("此模板已启用数据库迁移，请提供 migration.target")
-		}
 		return nil
 	}
 	if spec.Migration == nil || !spec.Migration.Enabled {
 		return fmt.Errorf("上线模板尚未启用数据库迁移")
 	}
 	target := strings.TrimSpace(req.Target)
+	if target == "" {
+		return nil
+	}
 	if !migrationTargetPattern.MatchString(target) || strings.Trim(target, "0") == "" {
 		return fmt.Errorf("数据库迁移目标必须为 1 至 32 位数字")
 	}

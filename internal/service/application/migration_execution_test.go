@@ -31,13 +31,18 @@ type migrationApplier struct {
 	fakeApplier
 	called bool
 	err    error
+	target string
 }
 
-func (a *migrationApplier) RunMigration(context.Context, ApplicationContext, ReleaseSpec) (string, error) {
+func (a *migrationApplier) ResolveMigrationTarget(context.Context, ApplicationContext, ReleaseSpec) (string, error) {
+	return "202611220001", nil
+}
+func (a *migrationApplier) RunMigration(_ context.Context, _ ApplicationContext, spec ReleaseSpec) (string, error) {
 	if a.applied {
 		return "", errors.New("workload changed before migration")
 	}
 	a.called = true
+	a.target = spec.Migration.Target
 	return "Migration 202611220001 completed", a.err
 }
 func TestMigrationFailureStopsBeforeWorkloadApply(t *testing.T) {
@@ -104,10 +109,32 @@ func TestMigrationJobIsIsolatedAndDoesNotAutomaticallyRetry(t *testing.T) {
 		t.Fatalf("resume completed job: detail=%s err=%v", detail, err)
 	}
 }
-func TestMigrationRequestCannotSilentlySkipEnabledTemplate(t *testing.T) {
+func TestMigrationTargetCanBeResolvedFromImage(t *testing.T) {
 	spec := testMigrationSpec()
-	if err := bindMigrationRequest(&spec); err == nil {
-		t.Fatal("omitted target bypassed migration")
+	spec.Migration.Target = ""
+	if err := bindMigrationRequest(&spec); err != nil {
+		t.Fatalf("omitted target should be resolved from the image: %v", err)
+	}
+	if spec.Migration.Target != "" {
+		t.Fatalf("target should remain unresolved until the image probe, got %q", spec.Migration.Target)
+	}
+	st, _ := store.New(":memory:")
+	app := createTestApplication(t, st)
+	applier := &migrationApplier{}
+	service := NewService(st, applier)
+	release, err := service.CreateRelease(context.Background(), app.ID, 1, spec)
+	if err != nil {
+		t.Fatalf("create release without a manual target: %v", err)
+	}
+	if err := service.ExecuteRelease(context.Background(), release.ID, app, spec); err != nil {
+		t.Fatalf("execute image-resolved migration: %v", err)
+	}
+	if applier.target != "202611220001" {
+		t.Fatalf("migration executor received target %q", applier.target)
+	}
+	stored, err := st.GetRelease(release.ID)
+	if err != nil || !strings.Contains(stored.DesiredSpec, `"target":"202611220001"`) {
+		t.Fatalf("resolved target missing from release history: %+v err=%v", stored, err)
 	}
 	if err := bindMigrationRequest(&spec, &MigrationRequest{Target: "0"}); err == nil {
 		t.Fatal("zero target accepted")
@@ -118,6 +145,39 @@ func TestMigrationRequestCannotSilentlySkipEnabledTemplate(t *testing.T) {
 	spec.Migration = nil
 	if err := bindMigrationRequest(&spec, &MigrationRequest{Target: "1"}); err == nil {
 		t.Fatal("callback activated unconfigured command")
+	}
+}
+
+func TestMigrationTargetProbeUsesSelectedImageWithoutDatabaseCredentials(t *testing.T) {
+	spec := testMigrationSpec()
+	spec.Migration.Target = ""
+	app := ApplicationContext{ProjectName: "p", EnvironmentName: "prod", Namespace: "apps", ApplicationName: "orders", ReleaseSequence: 2}
+	job, resources, err := renderMigrationJob(app, spec, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	container := job.Spec.Template.Spec.Containers[0]
+	if job.Name != migrationTargetResourceName(app) || len(container.Args) != 1 || container.Args[0] != "target" {
+		t.Fatalf("unexpected target probe job: %s args=%v", job.Name, container.Args)
+	}
+	if resources.Secret != nil || resources.ConfigMap != nil {
+		t.Fatalf("target probe should not receive application configuration: %+v", resources)
+	}
+	for _, env := range container.Env {
+		if env.Name == "DATABASE_PASSWORD" || env.Name == "CYLISM_MIGRATION_TARGET" {
+			t.Fatalf("target probe received migration-only value %s", env.Name)
+		}
+	}
+}
+
+func TestParseMigrationTarget(t *testing.T) {
+	if target, err := parseMigrationTarget("\n16\n"); err != nil || target != "16" {
+		t.Fatalf("target=%q err=%v", target, err)
+	}
+	for _, output := range []string{"", "0", "target: 16", "16\n17", "-1"} {
+		if _, err := parseMigrationTarget(output); err == nil {
+			t.Fatalf("accepted invalid target output %q", output)
+		}
 	}
 }
 func TestRollbackDropsMigrationTarget(t *testing.T) {

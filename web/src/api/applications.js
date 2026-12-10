@@ -1,5 +1,7 @@
 import { api } from './index.js'
 import { createClusterKubernetesApi } from './kubernetes.js'
+import { getProjectWorkspace } from './products.js'
+import { getLifecyclePage } from './product-lifecycle.js'
 
 function queryString(params) {
   const query = new URLSearchParams()
@@ -113,6 +115,30 @@ export function getApplicationPodLogs(applicationID, podName, { container, previ
 
 export function getDeploymentTemplates(applicationID, options) {
   return api.get(`/applications/${segment(applicationID)}/deployment-templates`, options)
+}
+
+export async function getApplicationProductVersions(applicationID, application, options) {
+	try {
+		return await api.get(`/applications/${segment(applicationID)}/product-versions`, options)
+	} catch (error) {
+		if (!application?.project_id) throw error
+		const projectID = application.management_project_id || application.project_id
+		const product = await getProjectWorkspace(projectID, options)
+		if (!product?.id) return []
+		const page = await getLifecyclePage(product.id, 'versions', { limit: 100, offset: 0 }, options)
+		const releaseUnits = new Map((product.release_units || []).map(unit => [unit.id, unit.name]))
+		return (page.items || [])
+			.filter(version => version.released_on && (version.github_sources || []).length > 0)
+			.map(version => ({
+				id: version.id,
+				product_id: product.id,
+				product_name: product.name,
+				release_unit_id: version.release_unit_id,
+				release_unit: releaseUnits.get(version.release_unit_id) || '',
+				name: version.name,
+				released_on: version.released_on,
+			}))
+	}
 }
 
 export function getUnusedTemplateSecretKeys(applicationID, templateID, options) {

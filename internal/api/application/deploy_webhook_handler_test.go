@@ -159,7 +159,6 @@ func TestMigrationWebhookAndPreflightContract(t *testing.T) {
 	}
 	path := fmt.Sprintf("/api/applications/%d/deployments", app.ID)
 	for i, body := range []string{
-		"{\"version\":\"1.0\"}",
 		"{\"version\":\"1.0\",\"migration\":{\"target\":\"0\"}}",
 		"{\"version\":\"1.0\",\"migration\":{\"target\":\"1\",\"command\":[\"sh\"]}}",
 		"{\"version\":\"1.0\",\"migration\":{\"target\":\"1\",\"database\":\"other\"}}",
@@ -169,7 +168,7 @@ func TestMigrationWebhookAndPreflightContract(t *testing.T) {
 			t.Fatalf("invalid migration accepted: %d %s", res.Code, res.Body.String())
 		}
 	}
-	payload := gin.H{"template_id": template.ID, "version": "1.0", "migration": gin.H{"target": "202611220001"}}
+	payload := gin.H{"template_id": template.ID, "version": "1.0"}
 	preflight := serve(router, newJSONRequest(http.MethodPost, fmt.Sprintf("/api/applications/%d/releases/preflight", app.ID), payload))
 	if preflight.Code != http.StatusOK || strings.Contains(preflight.Body.String(), "private-db-password") {
 		t.Fatalf("preflight: %d %s", preflight.Code, preflight.Body.String())

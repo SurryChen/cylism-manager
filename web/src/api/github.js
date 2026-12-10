@@ -15,3 +15,5 @@ export const bindGitHubRepository = (productId, body) => api.post(bindings(produ
 export const unbindGitHubRepository = (productId, id) => api.delete(`${bindings(productId)}/${encodeURIComponent(id)}`)
 export const getGitHubRevisions = (productId, id, page, options) =>
 	api.get(`${bindings(productId)}/${encodeURIComponent(id)}/revisions?${pageQuery(page)}`, options)
+export const getGitHubReleaseDate = (productId, id, tag, options) =>
+  api.get(`${bindings(productId)}/${encodeURIComponent(id)}/revisions?${new URLSearchParams({ release_date_for_tag: tag })}`, options)

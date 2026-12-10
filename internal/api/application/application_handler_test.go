@@ -59,6 +59,7 @@ func setupApplicationRouter(clients ...*k8sclient.Client) (*gin.Engine, *store.S
 		applications.GET("/:id/pods", h.ListApplicationPods)
 		applications.GET("/:id/pods/:pod/logs", h.GetApplicationPodLogs)
 		applications.GET("/:id/deployment-templates", h.ListDeploymentTemplates)
+		applications.GET("/:id/product-versions", h.ListReleaseProductVersions)
 		applications.POST("/:id/deployment-templates", h.CreateDeploymentTemplate)
 		applications.GET("/:id/deployment-templates/:templateID", h.GetDeploymentTemplate)
 		applications.PUT("/:id/deployment-templates/:templateID", h.UpdateDeploymentTemplate)

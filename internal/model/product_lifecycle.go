@@ -70,6 +70,17 @@ type ProductVersion struct {
 	KeepReleaseUnit    bool                  `gorm:"-" json:"-"`
 }
 
+// ApplicationProductVersion is a formal product version available to an application release.
+type ApplicationProductVersion struct {
+	ID            uint   `json:"id"`
+	ProductID     uint   `json:"product_id"`
+	ProductName   string `json:"product_name"`
+	ReleaseUnitID uint   `json:"release_unit_id"`
+	ReleaseUnit   string `json:"release_unit"`
+	Name          string `json:"name"`
+	ReleasedOn    string `json:"released_on"`
+}
+
 type ProductVersionTask struct {
 	VersionID uint `gorm:"primaryKey" json:"version_id"`
 	TaskID    uint `gorm:"primaryKey;index" json:"task_id"`

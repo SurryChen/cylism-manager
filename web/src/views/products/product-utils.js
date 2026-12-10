@@ -1,3 +1,6 @@
+import { localDate } from '../../utils/formatters.js'
+export { localDate }
+
 export const stages = [
   { id: 'idea', label: '想法' }, { id: 'developing', label: '开发中' },
   { id: 'operating', label: '运营中' }, { id: 'paused', label: '暂停' }, { id: 'archived', label: '已归档' },
@@ -32,9 +35,6 @@ export const stageClass = id => ({ operating: 'badge-online', developing: 'badge
 export const channelClass = id => ({ published: 'badge-online', approved: 'badge-online', in_review: 'badge-deploying', rejected: 'badge-danger', blocked: 'badge-danger', ready: 'badge-warn' })[id] || 'badge-offline'
 export const dueClass = state => state === 'overdue' ? 'badge-danger' : ['today', 'soon'].includes(state) ? 'badge-warn' : 'badge-offline'
 export const dateOnly = value => value ? value.slice(0, 10) : ''
-export function localDate(now = new Date()) {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-}
 export function dueState(value, now = new Date()) {
   const due = dateOnly(value)
   if (!due) return ''

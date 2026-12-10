@@ -14,9 +14,47 @@ import (
 )
 
 type releaseRequest struct {
-	Migration  *applicationservice.MigrationRequest `json:"migration,omitempty"`
-	TemplateID uint                                 `json:"template_id"`
-	Version    string                               `json:"version"`
+	Migration        *applicationservice.MigrationRequest `json:"migration,omitempty"`
+	TemplateID       uint                                 `json:"template_id"`
+	ProductVersionID uint                                 `json:"product_version_id,omitempty"`
+	Version          string                               `json:"version"`
+}
+
+func (h *ApplicationHandler) ListReleaseProductVersions(c *gin.Context) {
+	applicationID, err := apiShared.ParseID(c.Param("id"))
+	if err != nil {
+		apiShared.BadRequest(c, "应用 ID 无效")
+		return
+	}
+	if _, err := h.queries.GetApplication(applicationID); err != nil {
+		apiShared.NotFound(c, "应用不存在")
+		return
+	}
+	versions, err := h.applications.ListApplicationProductVersions(apiShared.UserID(c), applicationID)
+	if err != nil {
+		apiShared.DBError(c, "读取应用正式版本失败")
+		return
+	}
+	apiShared.Success(c, versions)
+}
+
+func (h *ApplicationHandler) selectedProductVersion(ownerID, applicationID, productVersionID uint, requestedVersion string) (string, error) {
+	if productVersionID == 0 {
+		return strings.TrimSpace(requestedVersion), nil
+	}
+	versions, err := h.applications.ListApplicationProductVersions(ownerID, applicationID)
+	if err != nil {
+		return "", err
+	}
+	for _, version := range versions {
+		if version.ID == productVersionID {
+			if requested := strings.TrimSpace(requestedVersion); requested != "" && requested != version.Name {
+				return "", fmt.Errorf("所选正式版本与镜像版本号不一致，请重新选择")
+			}
+			return version.Name, nil
+		}
+	}
+	return "", fmt.Errorf("所选正式版本不属于当前应用")
 }
 
 func (h *ApplicationHandler) CreateRelease(c *gin.Context) {
@@ -34,7 +72,11 @@ func (h *ApplicationHandler) CreateRelease(c *gin.Context) {
 		apiShared.BadRequest(c, "发布定义无效")
 		return
 	}
-	version := strings.TrimSpace(req.Version)
+	version, err := h.selectedProductVersion(apiShared.UserID(c), applicationID, req.ProductVersionID, req.Version)
+	if err != nil {
+		apiShared.ValidationError(c, err.Error())
+		return
+	}
 	if req.TemplateID == 0 {
 		apiShared.ValidationError(c, "请选择上线模板")
 		return
@@ -62,7 +104,7 @@ func (h *ApplicationHandler) CreateRelease(c *gin.Context) {
 		return
 	}
 	workflow := h.releaseWorkflow()
-	prepared, err := workflow.CreateFromTemplate(c.Request.Context(), app, template, version, apiShared.UserID(c), req.Migration)
+	prepared, err := workflow.CreateFromProductVersion(c.Request.Context(), app, template, version, apiShared.UserID(c), req.ProductVersionID, req.Migration)
 	if err != nil {
 		if errors.Is(err, applicationservice.ErrReleaseTemplateRead) {
 			apiShared.DBError(c, "读取应用上线模板失败")
