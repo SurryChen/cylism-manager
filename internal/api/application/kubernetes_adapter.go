@@ -82,6 +82,13 @@ func (d *kubernetesDependencies) RunMigration(ctx context.Context, app applicati
 	}
 	return executor.RunMigration(ctx, app, spec)
 }
+func (d *kubernetesDependencies) ResolveMigrationTarget(ctx context.Context, app applicationservice.ApplicationContext, spec applicationservice.ReleaseSpec) (string, error) {
+	resolver, ok := d.applier.(applicationservice.MigrationTargetResolver)
+	if !ok {
+		return "", fmt.Errorf("数据库迁移目标解析器未初始化")
+	}
+	return resolver.ResolveMigrationTarget(ctx, app, spec)
+}
 func (d *kubernetesDependencies) WaitReady(ctx context.Context, app applicationservice.ApplicationContext, spec applicationservice.ReleaseSpec) error {
 	return d.applier.WaitReady(ctx, app, spec)
 }
