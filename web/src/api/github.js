@@ -13,5 +13,5 @@ export const getInstallationRepositories = (id, page, options) =>
 export const getGitHubBindings = (productId, options) => api.get(bindings(productId), options)
 export const bindGitHubRepository = (productId, body) => api.post(bindings(productId), body)
 export const unbindGitHubRepository = (productId, id) => api.delete(`${bindings(productId)}/${encodeURIComponent(id)}`)
-export const getGitHubRevisions = (productId, id, kind, page, options) =>
-  api.get(`${bindings(productId)}/${encodeURIComponent(id)}/revisions?${pageQuery(page, { kind })}`, options)
+export const getGitHubRevisions = (productId, id, page, options) =>
+	api.get(`${bindings(productId)}/${encodeURIComponent(id)}/revisions?${pageQuery(page)}`, options)

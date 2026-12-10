@@ -71,7 +71,7 @@ func TestPublicRepositoryReadsWithoutCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	revisions, _, err := session.Revisions(ctx, "tags", 1)
+	revisions, _, err := session.Revisions(ctx, 1)
 	if err != nil || len(revisions) != 1 || revisions[0].Tag != "v1" {
 		t.Fatalf("public tags: %+v, %v", revisions, err)
 	}

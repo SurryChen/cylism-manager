@@ -66,9 +66,8 @@ type Repository struct {
 }
 
 type Revision struct {
-	Tag     string `json:"tag,omitempty"`
-	SHA     string `json:"sha"`
-	Message string `json:"message,omitempty"`
+	Tag string `json:"tag,omitempty"`
+	SHA string `json:"sha"`
 }
 
 type HTTPError int
@@ -303,78 +302,61 @@ func (c *Client) OpenRepository(ctx context.Context, appToken string, installati
 }
 
 var SHA = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
-var commitRef = regexp.MustCompile(`^[a-fA-F0-9]{7,40}$`)
 
 func (r *RepositorySession) read(ctx context.Context, path string, output any) (bool, error) {
 	return r.client.request(ctx, http.MethodGet, "/repos/"+r.Repository.FullName+path, r.token, nil, output)
 }
 
 type commit struct {
-	SHA    string `json:"sha"`
-	Commit struct {
-		Message string `json:"message"`
-	} `json:"commit"`
+	SHA string `json:"sha"`
 }
 
-func (r *RepositorySession) Revisions(ctx context.Context, kind string, page int) ([]Revision, bool, error) {
+func (r *RepositorySession) Revisions(ctx context.Context, page int) ([]Revision, bool, error) {
 	items := []Revision{}
-	if kind == "tags" {
-		var tags []struct {
-			Name   string `json:"name"`
-			Commit commit `json:"commit"`
-		}
-		more, err := r.read(ctx, "/tags"+pageQuery(page), &tags)
-		for _, tag := range tags {
-			if SHA.MatchString(tag.Commit.SHA) {
-				items = append(items, Revision{Tag: tag.Name, SHA: tag.Commit.SHA})
-			}
-		}
-		return items, more, err
+	var tags []struct {
+		Name   string `json:"name"`
+		Commit commit `json:"commit"`
 	}
-	var commits []commit
-	more, err := r.read(ctx, "/commits"+pageQuery(page), &commits)
-	for _, item := range commits {
-		if SHA.MatchString(item.SHA) {
-			message, _, _ := strings.Cut(item.Commit.Message, "\n")
-			items = append(items, Revision{SHA: item.SHA, Message: message})
+	more, err := r.read(ctx, "/tags"+pageQuery(page), &tags)
+	for _, tag := range tags {
+		if tag.Name != "" && SHA.MatchString(tag.Commit.SHA) {
+			items = append(items, Revision{Tag: tag.Name, SHA: tag.Commit.SHA})
 		}
 	}
 	return items, more, err
 }
 
 func (r *RepositorySession) Resolve(ctx context.Context, tag, sha string) (Revision, error) {
-	expected := sha
-	if tag != "" {
-		segments := strings.Split(tag, "/")
-		for i, part := range segments {
-			if part == "" || part == "." || part == ".." {
-				return Revision{}, InvalidRevision("GitHub Tag 无效")
-			}
-			segments[i] = url.PathEscape(part)
+	if tag == "" || !SHA.MatchString(sha) {
+		return Revision{}, InvalidRevision("请选择 GitHub Tag")
+	}
+	segments := strings.Split(tag, "/")
+	for i, part := range segments {
+		if part == "" || part == "." || part == ".." {
+			return Revision{}, InvalidRevision("GitHub Tag 无效")
 		}
-		var ref struct {
-			Object gitObject `json:"object"`
+		segments[i] = url.PathEscape(part)
+	}
+	var ref struct {
+		Object gitObject `json:"object"`
+	}
+	if _, err := r.read(ctx, "/git/ref/tags/"+strings.Join(segments, "/"), &ref); err != nil {
+		return Revision{}, err
+	}
+	for depth := 0; ref.Object.Type == "tag" && depth < 8; depth++ {
+		if !SHA.MatchString(ref.Object.SHA) {
+			return Revision{}, RequestError("GitHub Tag 对象无效")
 		}
-		if _, err := r.read(ctx, "/git/ref/tags/"+strings.Join(segments, "/"), &ref); err != nil {
+		objectID := ref.Object.SHA
+		if _, err := r.read(ctx, "/git/tags/"+objectID, &ref); err != nil {
 			return Revision{}, err
 		}
-		for depth := 0; ref.Object.Type == "tag" && depth < 8; depth++ {
-			if !SHA.MatchString(ref.Object.SHA) {
-				return Revision{}, RequestError("GitHub Tag 对象无效")
-			}
-			objectID := ref.Object.SHA
-			if _, err := r.read(ctx, "/git/tags/"+objectID, &ref); err != nil {
-				return Revision{}, err
-			}
-		}
-		if ref.Object.Type != "commit" || !SHA.MatchString(ref.Object.SHA) {
-			return Revision{}, InvalidRevision("GitHub Tag 未指向提交")
-		}
-		sha = ref.Object.SHA
 	}
-	if !commitRef.MatchString(sha) {
-		return Revision{}, InvalidRevision("请输入至少 7 位十六进制的提交 SHA")
+	if ref.Object.Type != "commit" || !SHA.MatchString(ref.Object.SHA) {
+		return Revision{}, InvalidRevision("GitHub Tag 未指向提交")
 	}
+	expected := sha
+	sha = ref.Object.SHA
 	var resolved commit
 	if _, err := r.read(ctx, "/commits/"+sha, &resolved); err != nil {
 		return Revision{}, err

@@ -185,9 +185,13 @@ func (h *Handler) save(c *gin.Context, update bool) {
 	}
 	product.ID, product.OwnerID = id, shared.UserID(c)
 	product.PlatformLinked = input.PlatformLinked
-	product.ProjectSlug = input.ProjectSlug
-	if input.ProjectSlug != "" && (len(input.ProjectSlug) > 40 || !regexp.MustCompile("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$").MatchString(input.ProjectSlug)) {
-		shared.ValidationError(c, "项目英文名格式无效")
+	product.ProjectSlug = strings.TrimSpace(input.ProjectSlug)
+	if !update && product.ProjectSlug == "" {
+		shared.ValidationError(c, "项目英文名必填")
+		return
+	}
+	if product.ProjectSlug != "" && (len(product.ProjectSlug) > 40 || !regexp.MustCompile("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$").MatchString(product.ProjectSlug)) {
+		shared.ValidationError(c, "项目英文名只能使用小写英文字母、数字和连字符，且不能以连字符开头或结尾，最长 40 位")
 		return
 	}
 	if err := h.repository.SaveProduct(product, input.ProjectIDs, input.ApplicationIDs); err != nil {

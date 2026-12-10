@@ -22,9 +22,9 @@
       </section>
       <EmptyState v-else-if="versions.loading.value" class="overview-loading" variant="loading" message="正在读取版本…" />
 
-      <section v-if="runtimeGroups.length" class="overview-runtime" aria-label="实际部署">
+      <section v-if="runtimeGroups.length" class="overview-runtime" aria-label="环境概览">
         <div class="overview-section-heading">
-          <h3 class="overview-subtitle">实际部署</h3>
+          <h3 class="overview-subtitle">环境概览</h3>
           <button type="button" class="btn btn-sm" @click="emit('select-tab', 'environments')">查看环境</button>
         </div>
         <div v-for="group in runtimeGroups" :key="group.id" class="overview-runtime-group">

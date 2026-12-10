@@ -38,17 +38,18 @@ func TestProductAPIValidationAndIsolation(t *testing.T) {
 		return res
 	}
 	for _, body := range []string{
-		`{"name":"  "}`, `{"name":"x","stage":"nonsense"}`, `{"name":"x","public_url":"javascript:alert(1)"}`,
-		`{"name":"x","next_due_date":"2026-02-30"}`, `{"name":"x","next_due_date":"2026-11-09"}`,
-		`{"name":"x","channels":[{"platform":"web","publish_status":"nonsense"}]}`,
-		`{"name":"x","links":[{"kind":"repository","url":"file:///etc/passwd"}]}`,
+		`{"name":"  ","project_slug":"x"}`, `{"name":"x","project_slug":"x","stage":"nonsense"}`, `{"name":"x","project_slug":"x","public_url":"javascript:alert(1)"}`,
+		`{"name":"x","project_slug":"x","next_due_date":"2026-02-30"}`, `{"name":"x","project_slug":"x","next_due_date":"2026-11-09"}`,
+		`{"name":"x","project_slug":"x","channels":[{"platform":"web","publish_status":"nonsense"}]}`,
+		`{"name":"x","project_slug":"x","links":[{"kind":"repository","url":"file:///etc/passwd"}]}`,
+		`{"name":"x"}`, `{"name":"x","project_slug":"  "}`, `{"name":"x","project_slug":"bad_name"}`, `{"name":"x","project_slug":"-invalid"}`,
 	} {
 		res := request("POST", "/products", body, "")
 		if res.Code != 400 {
 			t.Fatalf("expected validation failure for %s: %d %s", body, res.Code, res.Body.String())
 		}
 	}
-	res := request("POST", "/products", `{"name":"Offline","next_action":"Ship","next_due_date":"2026-11-09","public_showcase":true,"channels":[{"platform":"google_play","publish_status":"in_review"}]}`, "")
+	res := request("POST", "/products", `{"name":"Offline","project_slug":"offline-app","next_action":"Ship","next_due_date":"2026-11-09","public_showcase":true,"channels":[{"platform":"google_play","publish_status":"in_review"}]}`, "")
 	if res.Code != 200 {
 		t.Fatalf("create: %d %s", res.Code, res.Body.String())
 	}
@@ -58,7 +59,7 @@ func TestProductAPIValidationAndIsolation(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &envelope); err != nil {
 		t.Fatal(err)
 	}
-	if envelope.Data.ID != 1 || envelope.Data.OwnerID != 1 || envelope.Data.Stage != "idea" || envelope.Data.NextDueDate == nil {
+	if envelope.Data.ID != 1 || envelope.Data.OwnerID != 1 || envelope.Data.Stage != "idea" || envelope.Data.NextDueDate == nil || envelope.Data.ProjectSlug != "offline-app" {
 		t.Fatalf("bad product: %#v", envelope.Data)
 	}
 	if got := request("GET", "/products/1", "", "other"); got.Code != 404 {

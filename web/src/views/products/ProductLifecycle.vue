@@ -46,11 +46,6 @@
         <SelectMenu v-model="versionID" aria-label="记录版本筛选"><option value="">全部版本</option><option v-for="version in filteredVersionOptions" :key="version.id" :value="version.id">{{ versionLabel(releaseUnits, version) }}</option></SelectMenu>
         <SelectMenu v-model="audience" aria-label="发行分类筛选"><option value="">全部发行</option><option v-for="item in distributionAudiences" :key="item.id" :value="item.id">{{ item.label }}</option></SelectMenu>
       </div>
-      <form v-if="kind === 'tasks'" class="task-quick-add" @submit.prevent="quickAddTask">
-        <Plus :size="16" aria-hidden="true" />
-        <input v-model.trim="quickTaskTitle" class="form-input" maxlength="512" aria-label="快速添加待办" placeholder="输入待办，按回车添加" :disabled="busy" />
-        <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || !quickTaskTitle">添加</button>
-      </form>
       <EmptyState v-if="optionsError" message="版本选项读取失败"><template #action><button class="btn btn-sm" @click="loadOptions">重试</button></template></EmptyState>
       <EmptyState v-else-if="resource.loading.value && !resource.items.value.length" variant="loading" message="正在读取记录..." />
       <EmptyState v-else-if="resource.error.value" message="记录读取失败"><template #action><button class="btn btn-sm" @click="load">重试</button></template></EmptyState>
@@ -166,7 +161,7 @@ import DataTable from '../../components/DataTable.vue'
 import TableActionCell from '../../components/TableActionCell.vue'
 import { distributionAudiences, audienceLabel, environmentKindLabel } from './environment-utils.js'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
-import { Columns3, ExternalLink, Filter, History, ListTodo, Pencil, Plus, RotateCcw, Settings } from 'lucide-vue-next'
+import { Columns3, ExternalLink, Filter, History, ListTodo, Pencil, RotateCcw, Settings } from 'lucide-vue-next'
 import SurfaceCard from '../../components/SurfaceCard.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import OverflowTooltip from '../../components/OverflowTooltip.vue'
@@ -205,7 +200,6 @@ const keyword = ref(''), status = ref(''), versionID = ref(props.initialVersionI
 const detailVersion = ref(null)
 const editDeployments = ref(false)
 const taskToDelete = ref(null)
-const quickTaskTitle = ref('')
 const taskGroups = ref(undefined)
 const taskView = ref(props.initialVersionId ? 'list' : 'board')
 const boardRevision = ref(0)
@@ -215,7 +209,7 @@ const hasActiveFilters = computed(() => Boolean(keyword.value || status.value ||
 const noun = computed(() => ({ tasks: '事项', versions: '版本', distributions: '发行记录' })[props.kind])
 const emptyMessage = computed(() => {
   if (keyword.value || versionID.value || audience.value || unitID.value !== '') return '没有符合条件的记录'
-  if (props.kind === 'tasks') return status.value ? '当前状态下没有待办' : '还没有待办，试试在上方添加一条'
+  if (props.kind === 'tasks') return status.value ? '当前状态下没有待办' : '还没有待办，可点击“新增事项”创建'
   return status.value ? '没有符合条件的记录' : props.kind === 'distributions' ? '暂无发行记录' : `暂无${noun.value}，可先新增一条`
 })
 const resource = usePaginatedResource((query, options) => getLifecyclePage(props.product.id, props.kind, query, options), 'items')
@@ -289,23 +283,6 @@ async function save(record) {
   try { await saveLifecycleRecord(props.product.id, props.kind, record); editorOpen.value = false; await Promise.all([props.kind === 'tasks' ? refreshTasks() : resource.refresh(), loadOptions()]); emit('changed') }
   catch (cause) { error.value = cause.message } finally { busy.value = false }
 }
-async function quickAddTask() {
-  const title = quickTaskTitle.value.trim()
-  if (!title || busy.value) return
-  busy.value = true
-  try {
-    await saveLifecycleRecord(props.product.id, 'tasks', { title, kind: 'action', priority: 'normal', status: 'todo' })
-    quickTaskTitle.value = ''
-    const isFiltered = keyword.value || versionID.value || (status.value && status.value !== 'todo')
-    if (isFiltered) resetFilters()
-    else await load()
-    emit('changed')
-  } catch (cause) {
-    error.value = cause.message
-  } finally {
-    busy.value = false
-  }
-}
 async function toggleTask(row, event) {
   const checked = row.status === 'done'
   event.target.checked = checked
@@ -376,10 +353,6 @@ onBeforeUnmount(() => { optionsRequest++; resource.cancel(); history.cancel(); d
 .task-view-toolbar .btn { padding-inline: var(--space-12); border-color: transparent; background: transparent; color: var(--text-secondary); font-size: var(--button-font-size); transform: none; }
 .task-view-toolbar .btn:hover { color: var(--text-primary); }
 .task-view-toolbar .btn[aria-pressed="true"] { border-color: var(--border-muted); background: var(--surface-raised); color: var(--text-primary); }
-.task-quick-add { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-8); margin: 0 var(--space-20) var(--space-12); padding: var(--space-4) var(--space-8) var(--space-4) var(--space-12); border: 1px solid var(--border-muted); border-radius: var(--radius-control); background: var(--surface-input); color: var(--action-primary); }
-.task-quick-add .form-input { width: 100%; padding-inline: var(--space-4); border: 0; background: transparent; }
-.task-quick-add:focus-within { border-color: var(--focus); }
-.task-quick-add .form-input:focus-visible { outline: none; }
 .task-list-card .product-toolbar { flex-direction: row; align-items: center; flex-wrap: wrap; padding-top: var(--space-12); padding-bottom: var(--space-12); }
 .task-list-card .product-search { flex: 1 1 130px; width: auto; min-width: 0; max-width: 320px; }
 .task-list-card .product-stage-filter { width: 140px; }
@@ -427,7 +400,7 @@ onBeforeUnmount(() => { optionsRequest++; resource.cancel(); history.cancel(); d
   .task-list-card .product-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .task-list-card .product-search, .task-list-card .product-stage-filter { grid-column: 1 / -1; width: 100%; max-width: none; }
   .task-list-card .product-toolbar, .task-list { padding-inline: 14px; }
-  .task-quick-add, .task-list-card > .task-empty { margin-inline: 14px; }
+  .task-list-card > .task-empty { margin-inline: 14px; }
 }
 @media (max-width: 640px) {
 }

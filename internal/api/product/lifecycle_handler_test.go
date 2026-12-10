@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/cylism/cylism-manager/internal/model"
-	"github.com/cylism/cylism-manager/internal/store"
-	"github.com/gin-gonic/gin"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/cylism/cylism-manager/internal/model"
+	"github.com/cylism/cylism-manager/internal/store"
+	"github.com/gin-gonic/gin"
 )
 
 func TestProductLifecycleAPIContracts(t *testing.T) {
@@ -247,9 +249,13 @@ func TestProductLifecycleAPIContracts(t *testing.T) {
 		}
 	}
 	versionRes := request("POST", fmt.Sprintf("/products/%d/lifecycle/versions", p.ID), "{\"name\":\"1.0\",\"status\":\"testing\",\"owner_id\":2,\"product_id\":999}", "owner")
+	if versionRes.Code != http.StatusBadRequest || !strings.Contains(versionRes.Body.String(), "必须关联 GitHub Tag") {
+		t.Fatalf("version without GitHub Tag accepted: %d %s", versionRes.Code, versionRes.Body)
+	}
 	var version struct{ Data model.ProductVersion }
-	if err := json.Unmarshal(versionRes.Body.Bytes(), &version); err != nil || versionRes.Code != 200 || version.Data.ProductID != p.ID {
-		t.Fatalf("version: %s %v", versionRes.Body, err)
+	version.Data = model.ProductVersion{ProductID: p.ID, Name: "1.0", Status: "completed"}
+	if err := s.SaveProductVersion(1, &version.Data); err != nil {
+		t.Fatalf("test fixture version: %v", err)
 	}
 	body := fmt.Sprintf("{\"version_id\":%d,\"channel_id\":%d,\"status\":\"in_review\"}", version.Data.ID, p.Channels[0].ID)
 	res := request("POST", fmt.Sprintf("/products/%d/lifecycle/distributions", p.ID), body, "owner")
@@ -269,11 +275,8 @@ func TestProductLifecycleAPIContracts(t *testing.T) {
 	if res := request("PUT", updateURL, update, "other"); res.Code != 404 {
 		t.Fatalf("foreign write: %d", res.Code)
 	}
-	if res := request("PUT", updateURL, update, "owner"); res.Code != 200 {
-		t.Fatalf("update: %d %s", res.Code, res.Body)
-	}
-	if res := request("PUT", updateURL, update, "owner"); res.Code != 409 {
-		t.Fatalf("lost update: %d %s", res.Code, res.Body)
+	if res := request("PUT", updateURL, update, "owner"); res.Code != 400 || !strings.Contains(res.Body.String(), "必须关联 GitHub Tag") {
+		t.Fatalf("unlinked version update accepted: %d %s", res.Code, res.Body)
 	}
 	if res := request("GET", fmt.Sprintf("/products/%d/lifecycle/tasks?version_id=bad", p.ID), "", "owner"); res.Code != 400 {
 		t.Fatalf("filter validation: %d", res.Code)
@@ -292,34 +295,26 @@ func TestProductLifecycleAPIContracts(t *testing.T) {
 		}
 		taskURL := fmt.Sprintf("%s/%d", tasks, task.Data.ID)
 		versionBody := fmt.Sprintf(`{"name":"2.0","status":"releasing","task_ids":[%d]}`, task.Data.ID)
-		res = request("POST", versions, versionBody, "owner")
-		var release struct{ Data model.ProductVersion }
-		if err := json.Unmarshal(res.Body.Bytes(), &release); err != nil || res.Code != 200 || len(release.Data.TaskIDs) != 1 {
-			t.Fatalf("assign task: %d %s %v", res.Code, res.Body, err)
+		if res = request("POST", versions, versionBody, "owner"); res.Code != http.StatusBadRequest {
+			t.Fatalf("unbound version accepted: %d %s", res.Code, res.Body)
+		}
+		binding := model.ProductGitHubRepository{ProductID: p.ID, Component: "API", Repository: "owner/api", RepositoryID: 55}
+		if err := s.SaveProductGitHubRepository(1, &binding); err != nil {
+			t.Fatal(err)
+		}
+		release := model.ProductVersion{ProductID: p.ID, Name: "v2.0", Status: "releasing", TaskIDs: []uint{task.Data.ID}, GitHubSources: []model.ProductGitHubSource{{BindingID: binding.ID, Component: binding.Component, Repository: binding.Repository, RepositoryID: binding.RepositoryID, Tag: "v2.0", SHA: strings.Repeat("a", 40)}}}
+		if err := s.SaveProductVersion(1, &release); err != nil {
+			t.Fatalf("create tagged fixture release: %v", err)
 		}
 		if res := request("GET", tasks+"?assignable=true", "", "owner"); res.Code != 200 || !strings.Contains(res.Body.String(), `"total":1`) {
 			t.Fatalf("shared task missing from the release picker: %d %s", res.Code, res.Body)
 		}
-		candidates := fmt.Sprintf("%s?assignable=true&version_id=%d", tasks, release.Data.ID)
+		candidates := fmt.Sprintf("%s?assignable=true&version_id=%d", tasks, release.ID)
 		if res := request("GET", candidates, "", "owner"); res.Code != 200 || !strings.Contains(res.Body.String(), `"total":1`) {
 			t.Fatalf("assigned task missing from its version: %d %s", res.Code, res.Body)
 		}
-		var unit struct{ Data model.ProductReleaseUnit }
-		res = request("POST", fmt.Sprintf("/products/%d/lifecycle/release-units", p.ID), `{"name":"Android"}`, "owner")
-		if err := json.Unmarshal(res.Body.Bytes(), &unit); err != nil || res.Code != 200 || unit.Data.ID == 0 {
-			t.Fatalf("create release unit: %d %s %v", res.Code, res.Body, err)
-		}
-		otherVersionBody := fmt.Sprintf(`{"name":"2.0","released_on":"2026-11-24","release_unit_id":%d,"task_ids":[%d]}`, unit.Data.ID, task.Data.ID)
-		var secondRelease struct{ Data model.ProductVersion }
-		res = request("POST", versions, otherVersionBody, "owner")
-		if err := json.Unmarshal(res.Body.Bytes(), &secondRelease); err != nil || res.Code != 200 || secondRelease.Data.Status != "completed" {
-			t.Fatalf("second release: %d %s %v", res.Code, res.Body, err)
-		}
-		for _, id := range []uint{release.Data.ID, secondRelease.Data.ID} {
-			path := fmt.Sprintf("%s?version_id=%d", tasks, id)
-			if res := request("GET", path, "", "owner"); res.Code != 200 || !strings.Contains(res.Body.String(), `"total":1`) {
-				t.Fatalf("task missing from release %d: %d %s", id, res.Code, res.Body)
-			}
+		if res := request("GET", candidates, "", "owner"); res.Code != 200 || !strings.Contains(res.Body.String(), `"total":1`) {
+			t.Fatalf("task missing from its version: %d %s", res.Code, res.Body)
 		}
 		for user, status := range map[string]int{"": 401, "other": 404} {
 			if res := request("DELETE", taskURL, "", user); res.Code != status {
@@ -332,8 +327,8 @@ func TestProductLifecycleAPIContracts(t *testing.T) {
 		if res := request("GET", candidates, "", "owner"); res.Code != 200 || !strings.Contains(res.Body.String(), `"total":0`) {
 			t.Fatalf("deleted task still visible: %d %s", res.Code, res.Body)
 		}
-		releaseURL := fmt.Sprintf("%s/%d", versions, release.Data.ID)
-		staleBody := fmt.Sprintf(`{"name":"2.0","status":"releasing","revision":%d}`, release.Data.Revision)
+		releaseURL := fmt.Sprintf("%s/%d", versions, release.ID)
+		staleBody := fmt.Sprintf(`{"status":"releasing","revision":%d}`, release.Revision)
 		if res := request("PUT", releaseURL, staleBody, "owner"); res.Code != 409 {
 			t.Fatalf("deletion did not invalidate the stale version: %d %s", res.Code, res.Body)
 		}

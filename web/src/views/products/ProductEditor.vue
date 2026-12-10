@@ -5,7 +5,21 @@
       <fieldset :disabled="busy" class="product-editor-fields">
         <div v-if="tab === 'basics'" class="product-form-grid">
           <label class="form-group product-full-width"><span class="form-label">名称 *</span><input v-model.trim="form.name" class="form-input" maxlength="128" required :aria-label="projectMode ? '项目名称' : '产品名称'" /></label>
-          <label v-if="projectMode" class="form-group product-full-width"><span class="form-label">项目英文名（可选）</span><input v-model.trim="form.project_slug" class="form-input" maxlength="40" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="留空自动生成，用于部署命名空间" :disabled="Boolean(product?.projects?.find(item => item.id === product.project_id)?.environments?.length)" /></label>
+          <label v-if="projectMode" class="form-group product-full-width">
+            <span class="form-label">项目英文名{{ product?.id ? '' : ' *' }}</span>
+            <input
+              v-model.trim="form.project_slug"
+              class="form-input"
+              aria-label="项目英文名"
+              :required="!product?.id"
+              maxlength="40"
+              pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+              placeholder="例如 cylism-account"
+              title="仅支持小写英文字母、数字和连字符，且不能以连字符开头或结尾，最长 40 位"
+              :disabled="Boolean(product?.projects?.find(item => item.id === product.project_id)?.environments?.length)"
+            />
+            <span class="form-hint">用于生成部署环境的命名空间。</span>
+          </label>
           <label class="form-group"><span class="form-label">阶段</span><SelectMenu v-model="form.stage" aria-label="产品阶段"><option v-for="item in stages" :key="item.id" :value="item.id">{{ item.label }}</option></SelectMenu></label>
           <div class="form-group product-full-width">
             <label :for="iconInputID" class="form-label">{{ iconLookupOpen ? '网站地址' : iconFile ? '图标文件' : '图标地址（可选）' }}</label>

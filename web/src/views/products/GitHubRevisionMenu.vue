@@ -3,9 +3,9 @@
     v-model:search.trim="keyword"
     searchable
     :options="options"
-    :aria-label="kind === 'tags' ? 'GitHub Tag' : 'GitHub 提交'"
-    :search-label="kind === 'tags' ? '搜索 Tag' : '搜索提交'"
-    :placeholder="kind === 'tags' ? '选择 Tag' : '选择提交'"
+    aria-label="GitHub Tag"
+    search-label="搜索 Tag"
+    placeholder="选择 Tag"
     :disabled="disabled"
     @open="loadFirst"
     @load-more="loadMore"
@@ -24,7 +24,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 import { getGitHubRevisions } from '../../api/github.js'
 
-const props = defineProps({ productId: Number, bindingId: Number, kind: String, disabled: Boolean })
+const props = defineProps({ productId: Number, bindingId: Number, disabled: Boolean })
 const emit = defineEmits(['select', 'error'])
 const controller = new AbortController()
 const items = ref([])
@@ -34,14 +34,14 @@ const hasMore = ref(false)
 let page = 0
 const keyOf = item => item.tag || item.sha
 const options = computed(() => items.value
-  .filter(item => [item.tag, item.sha, item.message].some(value => value?.toLowerCase().includes(keyword.value.toLowerCase())))
-  .map(item => ({ value: keyOf(item), label: item.tag || item.sha.slice(0, 12), description: item.message || item.sha.slice(0, 12) })))
+  .filter(item => [item.tag, item.sha].some(value => value?.toLowerCase().includes(keyword.value.toLowerCase())))
+  .map(item => ({ value: keyOf(item), label: item.tag, description: item.sha.slice(0, 12) })))
 
 async function load(nextPage) {
   if (loading.value) return
   loading.value = true
   try {
-    const result = await getGitHubRevisions(props.productId, props.bindingId, props.kind, nextPage, { signal: controller.signal })
+    const result = await getGitHubRevisions(props.productId, props.bindingId, nextPage, { signal: controller.signal })
     if (controller.signal.aborted) return
     const merged = new Map([...items.value, ...result.items].map(item => [keyOf(item), item]))
     items.value = [...merged.values()]

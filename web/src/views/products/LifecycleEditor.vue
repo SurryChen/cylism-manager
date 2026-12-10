@@ -8,9 +8,14 @@
           <label class="form-group"><span class="form-label">优先级</span><SelectMenu v-model="form.priority" aria-label="事项优先级"><option v-for="item in priorities" :key="item.id" :value="item.id">{{ item.label }}</option></SelectMenu></label>
         </template>
         <template v-else-if="kind === 'versions'">
-          <label class="form-group"><span class="form-label">版本号 *</span><input v-model.trim="form.name" class="form-input" maxlength="128" placeholder="例如 1.1.0" required /></label>
-          <label class="form-group"><span class="form-label">正式发版日期{{ form.id && !record?.released_on ? '（历史记录可留空）' : ' *' }}</span><input v-model="form.released_on" class="form-input" type="date" aria-label="正式发版日期" :required="!form.id || Boolean(record?.released_on)" /></label>
           <label v-if="releaseUnits.length" class="form-group product-full-width"><span class="form-label">发布端 *</span><SelectMenu v-model="form.release_unit_id" aria-label="版本发布端"><option value="" disabled>请选择发布端</option><option :value="0">项目默认</option><option v-for="unit in releaseUnits" :key="unit.id" :value="unit.id">{{ unit.name }}</option></SelectMenu></label>
+          <div class="form-group product-full-width">
+            <span class="form-label">GitHub Tag *</span>
+            <VersionGitHubPicker v-if="open" v-model="form.github_sources" :product-id="productId" :release-unit-id="form.release_unit_id" :disabled="busy" @error="$emit('error', $event)" />
+            <span class="form-hint">版本号由所选 Tag 自动确定。一个版本关联多个组件时，各组件必须使用相同 Tag。</span>
+          </div>
+          <label class="form-group"><span class="form-label">版本号</span><input :value="form.name" class="form-input" aria-label="版本号" placeholder="选择 GitHub Tag 后自动填写" readonly required /></label>
+          <label class="form-group"><span class="form-label">正式发版日期{{ form.id && !record?.released_on ? '（历史记录可留空）' : ' *' }}</span><input v-model="form.released_on" class="form-input" type="date" aria-label="正式发版日期" :required="!form.id || Boolean(record?.released_on)" /></label>
         </template>
         <div v-if="kind === 'tasks' && form.id" class="form-group">
           <label class="form-label" :for="taskVersionsID">关联发版（可选）</label>
@@ -84,16 +89,6 @@
             :disabled="busy"
           />
           <div class="version-association">
-            <button type="button" class="version-association-toggle" aria-label="关联 GitHub 版本" :aria-expanded="githubOpen" :aria-controls="githubPanelID" @click="githubOpen = !githubOpen">
-              <span>关联 GitHub 版本</span>
-              <span v-if="form.github_sources?.length" class="cell-secondary">已关联 {{ form.github_sources.length }} 个组件</span>
-              <ChevronDown :size="15" aria-hidden="true" />
-            </button>
-            <div v-show="githubOpen" :id="githubPanelID" class="version-association-body">
-              <VersionGitHubPicker v-if="githubOpen && open" v-model="form.github_sources" :product-id="productId" :release-unit-id="form.release_unit_id" :disabled="busy" @error="$emit('error', $event)" />
-            </div>
-          </div>
-          <div class="version-association">
             <button type="button" class="version-association-toggle" aria-label="关联部署记录" :aria-expanded="deploymentsOpen" :aria-controls="deploymentPanelID" @click="deploymentsOpen = !deploymentsOpen">
               <span>关联部署记录</span>
               <span v-if="deploymentCount(form)" class="cell-secondary">已选择 {{ deploymentCount(form) }} 条</span>
@@ -141,7 +136,6 @@ const taskGroups = computed(() => props.groups || [])
 const emit = defineEmits(['close', 'save', 'remove', 'error'])
 const formID = `lifecycle-${useId()}`
 const deploymentPanelID = `${formID}-deployments`
-const githubPanelID = `${formID}-github`
 const channelFieldsID = `${formID}-channel-version`
 const taskVersionsID = `${formID}-task-versions`
 const form = ref({})
@@ -156,7 +150,6 @@ const channelVersions = computed(() => {
   return props.versions.filter(version => unitID == null || (version.release_unit_id ?? 0) === unitID || version.id === props.record?.version_id)
 })
 const deploymentsOpen = ref(false)
-const githubOpen = ref(false)
 const deploymentSearch = ref(null)
 const deploymentKeyword = ref('')
 function channelOptionLabel(channel) {
@@ -194,12 +187,11 @@ watch([deploymentsOpen, deploymentKeyword, () => form.value.environment_id], ([e
 })
 watch(() => props.open, open => {
   deploymentsOpen.value = false
-  githubOpen.value = false
   versionKeyword.value = ''
   if (!open) { deployments.cancel(); return }
   const defaults = {
     tasks: { title: '', kind: 'action', priority: 'normal', status: 'todo', version_id: '', due_date: '', details: '' },
-    versions: { name: '', released_on: props.record ? '' : localDate(), release_unit_id: props.record ? 0 : props.releaseUnits.length < 2 ? (props.releaseUnits[0]?.id || 0) : '', notes: '' },
+    versions: { name: '', released_on: props.record ? '' : localDate(), release_unit_id: props.record ? 0 : props.releaseUnits.length < 2 ? (props.releaseUnits[0]?.id || 0) : '', github_sources: [], notes: '' },
     distributions: { audience: 'testing', channel_id: 0, version_id: '', environment_id: 0, deployment_ids: [], platform_version: '', build_identifier: '', status: 'draft', notes: '' },
   }[props.kind]
   form.value = { ...defaults, ...JSON.parse(JSON.stringify(props.record || {})) }
@@ -226,10 +218,23 @@ watch(() => props.open, open => {
     if (props.expandDeployments) void nextTick(() => deploymentSearch.value?.focus())
   }
 }, { immediate: true })
+watch(() => form.value.github_sources, sources => {
+  if (props.kind !== 'versions') return
+  const tags = [...new Set((sources || []).map(source => source.tag).filter(Boolean))]
+  form.value.name = tags.length === 1 ? tags[0] : ''
+}, { deep: true })
 function submit() {
-  if (props.kind === 'versions' && (form.value.release_unit_id === '' || (!form.value.id && !form.value.released_on))) {
-    emit('error', '请选择发布端并填写正式发版日期')
-    return
+  if (props.kind === 'versions') {
+    const tags = [...new Set((form.value.github_sources || []).map(source => source.tag).filter(Boolean))]
+    if (form.value.release_unit_id === '' || (!form.value.id && !form.value.released_on)) {
+      emit('error', '请选择发布端并填写正式发版日期')
+      return
+    }
+    if (tags.length !== 1) {
+      emit('error', form.value.github_sources?.length ? '一个版本关联的所有组件必须使用同一个 GitHub Tag' : '请选择 GitHub Tag 设置版本号')
+      return
+    }
+    form.value.name = tags[0]
   }
   if (props.kind === 'distributions' && (!form.value.channel_id || (!form.value.version_id && !form.value.platform_version))) {
     emit('error', '请选择发行渠道，并关联正式版本或填写渠道版本号')

@@ -15,11 +15,7 @@
         <button type="button" class="icon-button" :aria-label="'移除 ' + row.component + ' 的版本来源'" title="移除版本来源" :disabled="disabled" @click="removeRevision(row.id)"><X :size="15" aria-hidden="true" /></button>
       </div>
       <div v-else-if="row.bound" class="github-version-revision">
-        <SelectMenu v-model="revisionKinds[row.id]" :aria-label="row.component + ' 来源类型'" :disabled="disabled">
-          <option value="tags">Tag</option>
-          <option value="commits">提交</option>
-        </SelectMenu>
-        <GitHubRevisionMenu :key="row.id + ':' + (revisionKinds[row.id] || 'tags')" :product-id="productId" :binding-id="row.id" :kind="revisionKinds[row.id] || 'tags'" :disabled="disabled" @select="selectRevision(row, $event)" @error="$emit('error', $event)" />
+        <GitHubRevisionMenu :key="row.id" :product-id="productId" :binding-id="row.id" :disabled="disabled" @select="selectRevision(row, $event)" @error="$emit('error', $event)" />
       </div>
     </div>
   </div>
@@ -29,7 +25,6 @@
 import { computed, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 import EmptyState from '../../components/EmptyState.vue'
-import SelectMenu from '../../components/SelectMenu.vue'
 import GitHubRevisionMenu from './GitHubRevisionMenu.vue'
 import { getGitHubBindings } from '../../api/github.js'
 
@@ -37,7 +32,6 @@ const props = defineProps({ modelValue: { type: Array, default: () => [] }, prod
 const emit = defineEmits(['update:modelValue', 'error'])
 const bindings = ref([])
 const loading = ref(false)
-const revisionKinds = ref({})
 const rows = computed(() => {
   const byID = new Map(bindings.value.map(binding => [binding.id, { ...binding, bound: true }]))
   for (const source of props.modelValue) {
@@ -50,7 +44,6 @@ watch(() => [props.productId, props.releaseUnitId], async ([productId, releaseUn
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   bindings.value = []
-  revisionKinds.value = {}
   if (releaseUnitId === '') {
     loading.value = false
     return
@@ -60,7 +53,6 @@ watch(() => [props.productId, props.releaseUnitId], async ([productId, releaseUn
     const items = await getGitHubBindings(productId, { signal: controller.signal })
     if (!controller.signal.aborted) {
       bindings.value = items.filter(item => item.release_unit_id === Number(releaseUnitId))
-      revisionKinds.value = Object.fromEntries(bindings.value.map(binding => [binding.id, 'tags']))
     }
   } catch (cause) {
     if (!controller.signal.aborted) emit('error', cause.message)
@@ -85,7 +77,7 @@ function removeRevision(id) {
 .github-version-row + .github-version-row { border-top: 1px solid var(--border-muted); }
 .github-version-component, .github-version-selection { overflow-wrap: anywhere; font-size: var(--button-font-size); }
 .github-version-revision, .github-version-selection { display: grid; align-items: center; gap: var(--space-8); }
-.github-version-revision { grid-template-columns: 84px minmax(0, 1fr); }
+.github-version-revision { grid-template-columns: minmax(0, 1fr); }
 .github-version-selection { grid-template-columns: minmax(0, 1fr) auto; }
 @media (max-width: 500px) {
   .github-version-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-8); }

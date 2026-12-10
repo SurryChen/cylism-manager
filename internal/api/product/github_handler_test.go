@@ -128,11 +128,28 @@ func TestGitHubConnectionAndVersionSourceOwnership(t *testing.T) {
 	path := fmt.Sprintf("/products/%d/lifecycle/versions/%d", product.ID, version.ID)
 	payload := fmt.Sprintf(`{"name":"1","status":"completed","revision":1,"github_sources":[{"binding_id":%d,"tag":"v1","sha":"%s","repository":"forged/repo"}]}`, binding.ID, source.SHA)
 	result := request(http.MethodPut, path, payload, "owner")
-	if result.Code != http.StatusOK || !strings.Contains(result.Body.String(), source.Repository) || strings.Contains(result.Body.String(), "forged/repo") {
+	if result.Code != http.StatusOK || !strings.Contains(result.Body.String(), source.Repository) || !strings.Contains(result.Body.String(), `"name":"v1"`) || strings.Contains(result.Body.String(), "forged/repo") {
 		t.Fatalf("stored version source was not reused: %d %s", result.Code, result.Body.String())
 	}
 	stale := request(http.MethodPut, path, payload, "owner")
 	if stale.Code != http.StatusConflict {
 		t.Fatalf("stale version update accepted: %d %s", stale.Code, stale.Body.String())
+	}
+	secondBinding := model.ProductGitHubRepository{ProductID: product.ID, Component: "web", AppID: connection.AppID, RepositoryID: 13, InstallationID: 14, Repository: "team/web"}
+	if err := repo.SaveProductGitHubRepository(1, &secondBinding); err != nil {
+		t.Fatal(err)
+	}
+	current, err := repo.ProductVersionGitHubSources(1, product.ID, version.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.ID, current.ProductID, current.Name, current.Status = version.ID, product.ID, source.Tag, "completed"
+	current.GitHubSources = append(current.GitHubSources, model.ProductGitHubSource{BindingID: secondBinding.ID, Component: secondBinding.Component, Repository: secondBinding.Repository, RepositoryID: secondBinding.RepositoryID, Tag: "v2", SHA: strings.Repeat("b", 40)})
+	if err := repo.SaveProductVersion(1, &current); err != nil {
+		t.Fatal(err)
+	}
+	mismatchedTags := fmt.Sprintf(`{"status":"completed","revision":%d,"github_sources":[{"binding_id":%d,"tag":"v1","sha":"%s"},{"binding_id":%d,"tag":"v2","sha":"%s"}]}`, current.Revision, binding.ID, source.SHA, secondBinding.ID, strings.Repeat("b", 40))
+	if mismatched := request(http.MethodPut, path, mismatchedTags, "owner"); mismatched.Code != http.StatusBadRequest || !strings.Contains(mismatched.Body.String(), "相同 Tag") {
+		t.Fatalf("different GitHub Tags were accepted as one version: %d %s", mismatched.Code, mismatched.Body.String())
 	}
 }

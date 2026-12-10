@@ -20,6 +20,7 @@ type LifecycleRepository interface {
 	ListProductDistributionEvents(uint, uint, uint, model.ProductLifecycleFilter) ([]model.ProductDistributionEvent, int64, error)
 	ProductDeploymentPage(uint, uint, model.ProductLifecycleFilter) ([]model.ProductDeploymentOption, int64, error)
 	ProductVersionOptions(uint, uint) ([]model.ProductVersion, error)
+	ProductVersionGitHubSources(uint, uint, uint) (model.ProductVersion, error)
 	SaveProductTask(uint, *model.ProductTask) error
 	DeleteProductTask(uint, uint, uint) error
 	ProductTaskGroups(uint, uint) ([]model.ProductTaskGroup, error)
@@ -257,6 +258,10 @@ func (h *Handler) SaveLifecycle(c *gin.Context) {
 		}
 		result = &input
 	case "versions":
+		if _, err := h.repository.ProductVersionOptions(shared.UserID(c), productID); err != nil {
+			respondError(c, err)
+			return
+		}
 		var payload struct {
 			model.ProductVersion
 			ReleaseUnitID *uint               `json:"release_unit_id"`
@@ -280,7 +285,7 @@ func (h *Handler) SaveLifecycle(c *gin.Context) {
 			shared.ValidationError(c, "版本状态无效或关联部署过多")
 			return
 		}
-		err = lifecycleText(input.Name, 128, true)
+		err = lifecycleText(input.Name, 128, false)
 		for _, field := range []struct {
 			value string
 			max   int
@@ -306,6 +311,35 @@ func (h *Handler) SaveLifecycle(c *gin.Context) {
 		if err == nil {
 			if sourceErr := resolveGitHubSources(c.Request.Context(), h.github, shared.UserID(c), &input, payload.GitHubSources); sourceErr != nil {
 				respondGitHubSourceError(c, sourceErr)
+				return
+			}
+		}
+		if err == nil && payload.GitHubSources == nil && input.ID != 0 {
+			current, sourceErr := h.repository.ProductVersionGitHubSources(shared.UserID(c), productID, input.ID)
+			if sourceErr != nil {
+				respondGitHubSourceError(c, sourceErr)
+				return
+			}
+			input.GitHubSources = current.GitHubSources
+		}
+		if err == nil {
+			tags := map[string]bool{}
+			for _, source := range input.GitHubSources {
+				if source.Tag == "" {
+					shared.ValidationError(c, "版本必须关联 GitHub Tag")
+					return
+				}
+				tags[source.Tag] = true
+			}
+			if len(tags) != 1 {
+				shared.ValidationError(c, "版本必须关联 GitHub Tag，且所有组件来源使用相同 Tag")
+				return
+			}
+			for tag := range tags {
+				input.Name = tag
+			}
+			if err = lifecycleText(input.Name, 128, true); err != nil {
+				shared.ValidationError(c, err.Error())
 				return
 			}
 		}

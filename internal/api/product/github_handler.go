@@ -308,11 +308,6 @@ func (h *Handler) GitHubRevisions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	kind := c.DefaultQuery("kind", "tags")
-	if !oneOf(kind, "tags", "commits") {
-		shared.BadRequest(c, "请选择 Tag 或提交")
-		return
-	}
 	ownerID := shared.UserID(c)
 	binding, err := h.github.repository.ProductGitHubRepository(ownerID, productID, bindingID)
 	if err != nil {
@@ -324,7 +319,7 @@ func (h *Handler) GitHubRevisions(c *gin.Context) {
 		githubError(c, err)
 		return
 	}
-	items, more, err := session.Revisions(c.Request.Context(), kind, page)
+	items, more, err := session.Revisions(c.Request.Context(), page)
 	if err != nil {
 		shared.Error(c, http.StatusBadGateway, shared.CodeBadRequest, err.Error())
 		return
@@ -401,7 +396,7 @@ func resolveGitHubSources(ctx context.Context, g *githubIntegration, ownerID uin
 	}
 	components := make(map[string]bool, len(inputs))
 	for _, input := range inputs {
-		if input.BindingID == 0 || len(input.Tag) > 512 || len(input.SHA) > 40 {
+		if input.BindingID == 0 || input.Tag == "" || len(input.Tag) > 128 || len(input.SHA) > 40 {
 			return githubSourceError("GitHub 版本来源无效")
 		}
 		index := slices.IndexFunc(current.GitHubSources, func(source model.ProductGitHubSource) bool {

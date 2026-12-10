@@ -159,6 +159,18 @@ describe('personal products workflows', () => {
     page.unmount()
   })
 
+  it('requires a namespace prefix when creating a project', async () => {
+    const editor = mount(ProductEditor, { props: { open: true, projectMode: true }, global: { stubs: { Teleport: true } } })
+    const slug = editor.get('[aria-label="项目英文名"]')
+    expect(slug.element.required).toBe(true)
+    expect(slug.element.validity.valueMissing).toBe(true)
+    await slug.setValue('cylism-account')
+    expect(slug.element.checkValidity()).toBe(true)
+    await editor.get('form').trigger('submit')
+    expect(editor.emitted('save')[0][0].project_slug).toBe('cylism-account')
+    editor.unmount()
+  })
+
   it('opens a new standalone product and navigates to its detail after saving', async () => {
     const page = mountPage(ProductCenter)
     await flushPromises()
@@ -585,9 +597,9 @@ describe('project workspace workflows', () => {
     await flushPromises()
     expect(page.get('[aria-label="项目版本"]').text()).toContain('发版候选')
     expect(page.get('[aria-label="项目版本"]').text()).toContain('v1.14.4')
-    expect(page.get('[aria-label="实际部署"]').text()).toContain('testing')
-    expect(page.get('[aria-label="实际部署"]').text()).toContain('v1.13.18')
-    expect(page.get('[aria-label="实际部署"]').text()).toContain('legacy-app')
+    expect(page.get('[aria-label="环境概览"]').text()).toContain('testing')
+    expect(page.get('[aria-label="环境概览"]').text()).toContain('v1.13.18')
+    expect(page.get('[aria-label="环境概览"]').text()).toContain('legacy-app')
     expect(page.findAllComponents({ name: 'RouterLink' }).find(link => link.text() === 'testing').props('to')).toEqual({
       path: '/applications', query: { project_id: 12, environment_id: 11, return_to: '/projects/12?tab=overview' },
     })
