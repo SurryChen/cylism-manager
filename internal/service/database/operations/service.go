@@ -93,15 +93,19 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 		if req.ClusterID != 0 && req.ClusterID != environment.ClusterID {
 			return nil, fmt.Errorf("数据库任务集群与应用环境集群不一致")
 		}
-		var binding model.EnvironmentDatabaseBinding
-		if err := s.store.DB().Where("environment_id = ?", environment.ID).First(&binding).Error; err != nil {
-			return nil, fmt.Errorf("请先为应用环境绑定 MySQL 实例")
-		}
-		if req.EnvironmentDatabaseInstanceID != 0 && binding.InstanceID != req.EnvironmentDatabaseInstanceID {
-			return nil, fmt.Errorf("环境数据库实例已变更，请重新绑定并检查")
-		}
 		req.ClusterID = environment.ClusterID
-		req.Target = Reference(binding.InstanceID)
+		if req.DatabaseInstanceID != 0 {
+			req.Target = Reference(req.DatabaseInstanceID)
+		} else {
+			var binding model.EnvironmentDatabaseBinding
+			if err := s.store.DB().Where("environment_id = ?", environment.ID).First(&binding).Error; err != nil {
+				return nil, fmt.Errorf("请先为应用环境绑定 MySQL 实例")
+			}
+			if req.EnvironmentDatabaseInstanceID != 0 && binding.InstanceID != req.EnvironmentDatabaseInstanceID {
+				return nil, fmt.Errorf("环境数据库实例已变更，请重新绑定并检查")
+			}
+			req.Target = Reference(binding.InstanceID)
+		}
 		if req.ApplicationID == 0 && len(req.Applications) == 0 {
 			var apps []model.Application
 			if err := s.store.DB().Where("environment_id = ?", environment.ID).Order("id").Find(&apps).Error; err != nil {
@@ -179,8 +183,27 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 		if req.DatabaseName != "" && !identifier.MatchString(req.DatabaseName) {
 			return nil, fmt.Errorf("数据库名只能由字母、数字和下划线组成，且需以字母开头")
 		}
+		if req.UseExistingDatabase && systemSchemas[strings.ToLower(req.DatabaseName)] {
+			return nil, fmt.Errorf("不能将 MySQL 系统数据库绑定给应用")
+		}
 		if req.DatabaseName != "" && !req.UseExistingDatabase {
 			return nil, fmt.Errorf("只有选择“数据库已存在”时才能指定数据库名")
+		}
+		if req.ApplicationID != 0 && req.UseExistingDatabase && req.DatabaseName == "" {
+			return nil, fmt.Errorf("请填写要绑定的现有数据库名")
+		}
+		if req.UseExistingAccount {
+			if req.ApplicationID == 0 || !req.UseExistingDatabase || req.DatabaseName == "" {
+				return nil, fmt.Errorf("使用已有账号时必须指定应用和已存在的数据库")
+			}
+			if !identifier.MatchString(req.DatabaseUser) || len(req.DatabaseUser) > 32 || req.DatabasePassword == "" {
+				return nil, fmt.Errorf("请填写有效的 MySQL 账号和密码，账号最多 32 个字符")
+			}
+			if len(req.DatabasePassword) > 256 {
+				return nil, fmt.Errorf("数据库账号密码不能超过 256 个字符")
+			}
+		} else if req.DatabasePassword != "" {
+			return nil, fmt.Errorf("仅选择使用已有账号时才能提交数据库账号密码")
 		}
 	}
 	if req.Kind == "switch" && (len(req.Connections) == 0 || len(req.Connections) > 50) {
@@ -316,9 +339,18 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 				}
 				input.Target = &endpoint{Host: host, Port: port}
 			} else {
-				ep, e := s.resolve(ctx, tx, req.Target, req.ClusterID)
-				if e != nil {
-					return e
+				var ep *endpoint
+				if req.Kind == "provision" && req.UseExistingAccount {
+					host, port, addressErr := s.endpointAddress(tx, &target, req.ClusterID)
+					if addressErr != nil {
+						return addressErr
+					}
+					ep = &endpoint{Host: host, Port: port}
+				} else {
+					ep, e = s.resolve(ctx, tx, req.Target, req.ClusterID)
+					if e != nil {
+						return e
+					}
 				}
 				input.Target = ep
 				if req.Kind == "provision" {
@@ -332,7 +364,7 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					if len(applications) == 0 {
 						applications = []ProvisionApplicationRequest{{ApplicationID: req.ApplicationID, TemplateID: req.TemplateID}}
 					}
-					if req.EnvironmentID != 0 {
+					if req.EnvironmentID != 0 && req.DatabaseInstanceID == 0 {
 						environmentRef := fmt.Sprintf("environment-database:%d", req.EnvironmentID)
 						if e = AssertUnlocked(tx, environmentRef); e != nil {
 							return e
@@ -356,12 +388,8 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 						var existing model.DatabaseBinding
 						e = tx.Where("template_id = ?", template.ID).First(&existing).Error
 						if e == nil {
-							if existing.InstanceID == target.ID {
-								continue
-							}
-							return fmt.Errorf("%s：模板已绑定其他数据库，请先迁移并解除旧绑定", app.Name)
-						}
-						if !errors.Is(e, gorm.ErrRecordNotFound) {
+							refs = append(refs, Reference(existing.InstanceID))
+						} else if !errors.Is(e, gorm.ErrRecordNotFound) {
 							return e
 						}
 						if target.Mode == "managed" && target.ClusterID != app.Environment.ClusterID {
@@ -378,19 +406,43 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 						if req.ApplicationID != 0 && req.UseExistingDatabase && req.DatabaseName != "" {
 							databaseName = req.DatabaseName
 						}
+						if req.ApplicationID != 0 && req.UseExistingAccount {
+							username = req.DatabaseUser
+						}
+						if existing.ID != 0 && existing.InstanceID == target.ID && existing.DatabaseName == databaseName {
+							return fmt.Errorf("%s：该模板已绑定此数据库", app.Name)
+						}
 						var nameBinding model.DatabaseBinding
-						e = tx.Where("instance_id = ? AND (database_name = ? OR username = ?)", target.ID, databaseName, username).First(&nameBinding).Error
+						e = tx.Where("instance_id = ? AND (database_name = ? OR username = ?) AND template_id <> ?", target.ID, databaseName, username, template.ID).First(&nameBinding).Error
 						if e == nil {
 							return fmt.Errorf("%s：数据库实例已登记相同库名或账号，请检查环境隔离", app.Name)
 						}
 						if !errors.Is(e, gorm.ErrRecordNotFound) {
 							return e
 						}
-						password, passwordErr := newApplicationDatabasePassword()
-						if passwordErr != nil {
-							return fmt.Errorf("生成应用数据库密码失败")
+						password := ""
+						if req.ApplicationID != 0 && req.UseExistingAccount {
+							password = req.DatabasePassword
+						} else if existing.ID != 0 && existing.InstanceID == target.ID && existing.Username == username {
+							secrets := map[string]string{}
+							if template.EncryptedSecrets != "" {
+								plain, decryptErr := security.Decrypt(s.key, template.EncryptedSecrets)
+								if decryptErr != nil || json.Unmarshal([]byte(plain), &secrets) != nil {
+									return fmt.Errorf("%s：无法安全读取当前应用账号凭据", app.Name)
+								}
+							}
+							password = secrets[existing.Prefix+"_PASSWORD"]
+							if password == "" {
+								return fmt.Errorf("%s：当前模板缺少已绑定账号的密码，不能安全复用该账号", app.Name)
+							}
+						} else {
+							var passwordErr error
+							password, passwordErr = newApplicationDatabasePassword()
+							if passwordErr != nil {
+								return fmt.Errorf("生成应用数据库密码失败")
+							}
 						}
-						input.Provisions = append(input.Provisions, provisionInput{ApplicationID: app.ID, TemplateID: template.ID, Prefix: req.Prefix, DatabaseName: databaseName, Username: username, Password: password, UseExistingDatabase: req.UseExistingDatabase || req.ApplicationID == 0, AppHost: appHost, AppPort: appPort})
+						input.Provisions = append(input.Provisions, provisionInput{ApplicationID: app.ID, TemplateID: template.ID, Prefix: req.Prefix, DatabaseName: databaseName, Username: username, Password: password, UseExistingDatabase: req.UseExistingDatabase || req.ApplicationID == 0, RequireExistingDatabase: req.ApplicationID != 0 && req.UseExistingDatabase, UseExistingAccount: req.ApplicationID != 0 && req.UseExistingAccount, AppHost: appHost, AppPort: appPort})
 						if len(applications) == 1 {
 							singleTemplateRevision = template.Revision
 						}
@@ -410,6 +462,7 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 		}
 		req.ReplicationPassword = ""
 		req.ReplicationUser = ""
+		req.DatabasePassword = ""
 		for i := range req.Connections {
 			req.Connections[i].Password = ""
 		}

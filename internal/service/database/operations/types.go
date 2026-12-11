@@ -32,13 +32,16 @@ type SwitchConnection struct {
 type Request struct {
 	ApplicationID                 uint                          `json:"application_id,omitempty"`
 	EnvironmentID                 uint                          `json:"environment_id,omitempty"`
+	DatabaseInstanceID            uint                          `json:"database_instance_id,omitempty"`
 	EnvironmentDatabaseInstanceID uint                          `json:"environment_database_instance_id,omitempty"`
 	TemplateID                    uint                          `json:"template_id,omitempty"`
 	TemplateRevision              uint                          `json:"template_revision,omitempty"`
 	Prefix                        string                        `json:"prefix,omitempty"`
 	DatabaseName                  string                        `json:"database_name,omitempty"`
 	DatabaseUser                  string                        `json:"database_user,omitempty"`
+	DatabasePassword              string                        `json:"database_password,omitempty"`
 	UseExistingDatabase           bool                          `json:"use_existing_database,omitempty"`
+	UseExistingAccount            bool                          `json:"use_existing_account,omitempty"`
 	Applications                  []ProvisionApplicationRequest `json:"applications,omitempty"`
 	CPULimit                      string                        `json:"cpu_limit,omitempty"`
 	MemoryLimit                   string                        `json:"memory_limit,omitempty"`
@@ -78,16 +81,18 @@ type jobInput struct {
 }
 
 type provisionInput struct {
-	ApplicationID       uint   `json:"application_id"`
-	TemplateID          uint   `json:"template_id"`
-	Prefix              string `json:"prefix"`
-	DatabaseName        string `json:"database_name"`
-	Username            string `json:"username"`
-	Password            string `json:"password"`
-	UseExistingDatabase bool   `json:"use_existing_database"`
-	ResumePartial       bool   `json:"resume_partial,omitempty"`
-	AppHost             string `json:"app_host"`
-	AppPort             int    `json:"app_port"`
+	ApplicationID           uint   `json:"application_id"`
+	TemplateID              uint   `json:"template_id"`
+	Prefix                  string `json:"prefix"`
+	DatabaseName            string `json:"database_name"`
+	Username                string `json:"username"`
+	Password                string `json:"password"`
+	UseExistingDatabase     bool   `json:"use_existing_database"`
+	RequireExistingDatabase bool   `json:"require_existing_database,omitempty"`
+	UseExistingAccount      bool   `json:"use_existing_account,omitempty"`
+	ResumePartial           bool   `json:"resume_partial,omitempty"`
+	AppHost                 string `json:"app_host"`
+	AppPort                 int    `json:"app_port"`
 }
 
 type ProvisionApplicationRequest struct {

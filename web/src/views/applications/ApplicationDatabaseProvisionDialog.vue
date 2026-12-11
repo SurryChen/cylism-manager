@@ -1,20 +1,26 @@
 <template>
   <BaseModal :open="open" title="接入数据库" size="medium" teleport @close="close">
     <div class="database-provision-form">
-      <p class="form-hint">为 {{ application?.name }} · {{ template?.name }} 创建数据库连接。任务完成后，账号密码会加密注入这个上线模板。</p>
-      <EmptyState v-if="loading" variant="loading" message="正在读取环境数据库与执行节点..." />
-      <p v-else-if="!environmentBinding?.instance" class="form-hint">当前环境尚未绑定数据库实例。请返回应用部署页顶部，点击“绑定数据库”先为环境选择 MySQL 实例。</p>
-      <template v-if="environmentBinding?.instance">
-        <div class="database-target-summary"><strong>{{ environmentBinding.instance.name }}</strong><span>{{ environmentBinding.instance.host }}:{{ environmentBinding.instance.port }}</span></div>
-        <label class="check-line"><input v-model="useExistingDatabase" type="checkbox" :disabled="submitting" />数据库已存在，只创建并授权应用账号</label>
+      <p class="form-hint">为 {{ application?.name }} · {{ template?.name }} 选择数据库目标。任务会为应用单独创建账号并授权，连接密码加密注入此模板。</p>
+      <EmptyState v-if="loading" variant="loading" message="正在读取数据库实例与执行节点..." />
+      <template v-else-if="selectedInstance">
+        <label class="form-group"><span class="form-label">数据库实例</span><SelectMenu v-model.number="databaseInstanceID" aria-label="目标数据库实例" :options="instanceOptions" :disabled="submitting" /></label>
+        <div class="database-target-summary"><strong>{{ selectedInstance.name }}</strong><span>{{ selectedInstance.host }}:{{ selectedInstance.port }}</span></div>
+        <label class="check-line"><input v-model="useExistingDatabase" type="checkbox" :disabled="submitting" />使用已存在的数据库（保留库内数据）</label>
         <label v-if="useExistingDatabase" class="form-group"><span class="form-label">现有数据库名</span><input v-model.trim="databaseName" class="form-input" aria-label="现有数据库名" maxlength="64" /></label>
-        <div class="database-name-preview"><span class="form-label">将创建的数据库与账号</span><code>{{ databaseName || generatedDatabaseName }}</code><code>{{ generatedUsername }}</code></div>
-        <p class="form-hint">新库按应用名生成，账号只授权访问该库。创建后需发布此模板，应用才会使用新连接。</p>
+        <label v-if="useExistingDatabase" class="check-line"><input v-model="useExistingAccount" type="checkbox" :disabled="submitting" />使用已有数据库账号</label>
+        <template v-if="useExistingDatabase && useExistingAccount">
+          <label class="form-group"><span class="form-label">数据库账号</span><input v-model.trim="databaseUsername" class="form-input" aria-label="已有数据库账号" maxlength="32" autocomplete="off" /></label>
+          <label class="form-group"><span class="form-label">账号密码</span><input v-model="databasePassword" class="form-input" aria-label="已有数据库账号密码" type="password" autocomplete="new-password" /></label>
+        </template>
+        <div v-else class="database-name-preview"><span class="form-label">{{ useExistingDatabase ? '将创建的应用账号' : '将创建的数据库与账号' }}</span><code v-if="!useExistingDatabase">{{ generatedDatabaseName }}</code><code>{{ generatedUsername }}</code></div>
+        <p class="form-hint">{{ useExistingDatabase ? useExistingAccount ? 'Manager 会验证该账号能访问指定数据库，并将凭据加密注入模板。平台不会修改该账号或授权。库内数据不会迁移、覆盖或删除。' : 'Manager 会验证指定数据库存在，再创建应用账号并仅授权访问该库。库内数据不会迁移、覆盖或删除。' : 'Manager 会按应用名创建数据库和独立账号。' }}任务完成后需发布此模板，应用才会使用新连接。</p>
       </template>
+      <p v-else-if="!loading" class="form-hint">当前环境没有可用于应用接入的数据库实例。请先登记或部署 MySQL，并配置管理凭据。</p>
     </div>
     <template #actions>
       <button class="btn" type="button" :disabled="submitting" @click="close">取消</button>
-      <button class="btn btn-primary" type="button" :disabled="loading || submitting || !environmentBinding?.instance || !executionNode" @click="submit">{{ submitting ? '创建中...' : '创建并注入模板' }}</button>
+      <button class="btn btn-primary" type="button" :disabled="loading || submitting || !selectedInstance || !executionNode || (useExistingDatabase && !databaseName.trim()) || (useExistingAccount && (!databaseUsername.trim() || !databasePassword))" @click="submit">{{ submitting ? '提交中...' : useExistingAccount ? '绑定已有数据库和账号' : useExistingDatabase ? '绑定已有数据库' : '创建数据库并绑定' }}</button>
     </template>
   </BaseModal>
   <ErrorNoticeModal :open="Boolean(error)" :message="error" teleport @close="error = ''" />
@@ -22,17 +28,23 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { createDatabaseOperation, getDatabaseExecutionNodes, getEnvironmentDatabaseBinding } from '../../api/databases.js'
+import { createDatabaseOperation, getDatabaseExecutionNodes, getDatabases, getEnvironmentDatabaseBinding } from '../../api/databases.js'
 import BaseModal from '../../components/BaseModal.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
+import SelectMenu from '../../components/SelectMenu.vue'
 
 const props = defineProps({ open: Boolean, application: { type: Object, default: null }, template: { type: Object, default: null } })
 const emit = defineEmits(['close', 'created'])
 const environmentBinding = ref(null)
+const instances = ref([])
+const databaseInstanceID = ref(0)
 const executionNode = ref('')
 const databaseName = ref('')
 const useExistingDatabase = ref(false)
+const useExistingAccount = ref(false)
+const databaseUsername = ref('')
+const databasePassword = ref('')
 const loading = ref(false)
 const submitting = ref(false)
 const error = ref('')
@@ -46,11 +58,28 @@ const flowName = computed(() => {
 })
 const generatedDatabaseName = computed(() => flowName.value)
 const generatedUsername = computed(() => flowName.value ? `svc_${flowName.value}` : '')
+const availableInstances = computed(() => instances.value.filter(item => {
+  if (!['ready', 'registered'].includes(item.status)) return false
+  if (item.mode === 'managed') return Number(item.cluster_id) === environmentClusterID.value
+  if (item.connection_mode === 'gateway') return Number(item.private_gateway?.cluster_id) === environmentClusterID.value && ['ready', 'degraded'].includes(item.private_gateway?.status)
+  return true
+}))
+const selectedInstance = computed(() => availableInstances.value.find(item => Number(item.id) === databaseInstanceID.value) || null)
+const instanceOptions = computed(() => availableInstances.value.map(item => ({
+  value: item.id,
+  label: `${item.name}${Number(item.id) === Number(environmentBinding.value?.instance?.id) ? ' · 环境默认' : ''}`,
+  description: `${item.host}:${item.port}`,
+})))
 function reset() {
   environmentBinding.value = null
+  instances.value = []
+  databaseInstanceID.value = 0
   executionNode.value = ''
   databaseName.value = generatedDatabaseName.value
   useExistingDatabase.value = false
+  useExistingAccount.value = false
+  databaseUsername.value = generatedUsername.value
+  databasePassword.value = ''
   error.value = ''
 }
 
@@ -70,12 +99,16 @@ watch(() => props.open, async open => {
   }
   loading.value = true
   try {
-    const [binding, nodes] = await Promise.all([
+    const [binding, instanceList, nodes] = await Promise.all([
       getEnvironmentDatabaseBinding(props.application.environment_id),
+      getDatabases(),
       getDatabaseExecutionNodes(environmentClusterID.value),
     ])
     if (current !== requestID) return
     environmentBinding.value = binding
+    instances.value = instanceList || []
+    const boundID = Number(binding?.instance?.id) || 0
+    databaseInstanceID.value = availableInstances.value.some(item => Number(item.id) === boundID) ? boundID : Number(availableInstances.value[0]?.id) || 0
     executionNode.value = [...(nodes || [])].filter(node => node.database_allowed).sort((left, right) => left.name.localeCompare(right.name))[0]?.name || ''
     if (!executionNode.value) error.value = '当前环境集群没有可运行数据库任务的节点'
   } catch (cause) {
@@ -88,12 +121,21 @@ watch(() => props.open, async open => {
 watch(generatedDatabaseName, () => {
   useExistingDatabase.value = false
   databaseName.value = generatedDatabaseName.value
+  databaseUsername.value = generatedUsername.value
+})
+
+watch(useExistingDatabase, enabled => {
+  if (!enabled) useExistingAccount.value = false
 })
 
 async function submit() {
-  if (submitting.value || !environmentBinding.value?.instance || !executionNode.value || !props.application || !props.template) return
+  if (submitting.value || !selectedInstance.value || !executionNode.value || !props.application || !props.template) return
   if (useExistingDatabase.value && !databaseName.value.trim()) {
     error.value = '请填写要授权的现有数据库名'
+    return
+  }
+  if (useExistingAccount.value && (!databaseUsername.value.trim() || !databasePassword.value)) {
+    error.value = '请填写已有数据库账号和密码'
     return
   }
   submitting.value = true
@@ -102,11 +144,14 @@ async function submit() {
     const task = await createDatabaseOperation({
       kind: 'provision',
       environment_id: Number(props.application.environment_id),
+      database_instance_id: selectedInstance.value.id,
       node_name: executionNode.value,
       application_id: props.application.id,
       template_id: props.template.id,
       prefix: 'DATABASE',
       use_existing_database: useExistingDatabase.value,
+      use_existing_account: useExistingAccount.value,
+      ...(useExistingAccount.value ? { database_user: databaseUsername.value.trim(), database_password: databasePassword.value } : {}),
       ...(useExistingDatabase.value ? { database_name: databaseName.value.trim() } : {}),
     })
     emit('created', task.id)

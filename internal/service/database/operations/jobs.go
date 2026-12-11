@@ -384,6 +384,9 @@ func errorMessage(code string) string {
 			step = "初始化任务"
 		}
 		if errno == "1045" || errno == "1044" {
+			if stage == "provision_verify_account" {
+				return "验证目标实例已有应用账号失败：平台未修改该账号，请确认账号归属和凭据"
+			}
 			return step + "失败：MySQL 拒绝了账号或权限（错误码 " + errno + "）"
 		}
 		if errno != "" && errno != "0" {
@@ -406,7 +409,7 @@ func errorMessage(code string) string {
 	if code == "load_objects_mismatch" {
 		return "导入后的表、视图、存储过程、触发器或事件清单不一致，请检查目标数据"
 	}
-	values := map[string]string{"same_server": "源和目标实际为同一数据库服务器", "version_mismatch": "仅支持相同 MySQL 8.0 或 8.4 系列，请检查源与目标版本", "schema_missing": "源库清单变化或无可迁移数据库", "target_schema_exists": "目标已有同名数据库，拒绝覆盖", "target_has_replication": "目标已有复制通道，拒绝改写", "target_not_empty": "复制初始化要求全新空目标", "gtid_required": "源与目标须启用 GTID", "binlog_required": "源库未开启 binlog", "target_gtid_not_empty": "目标已有 GTID 历史，请使用全新实例", "inconsistent_gtid": "源快照 GTID 不一致，禁止建立复制", "snapshot_gtid_missing": "快照缺少 GTID 位点", "replication_missing": "复制通道不存在", "replication_not_running": "复制线程未全部运行", "replication_thread_error": "复制线程报错，请检查 binlog 保留、复制权限和网络", "load_schema_missing": "导入后缺少所选数据库", "database_exists_confirm_existing": "目标已存在该数据库。确认它属于此应用后，勾选“数据库已存在”再重试", "provision_partial_exists": "数据库与应用账号状态不一致。为避免接管现有资源，任务已停止，请检查 MySQL 后再处理"}
+	values := map[string]string{"same_server": "源和目标实际为同一数据库服务器", "version_mismatch": "仅支持相同 MySQL 8.0 或 8.4 系列，请检查源与目标版本", "schema_missing": "源库清单变化或无可迁移数据库", "target_schema_exists": "目标已有同名数据库，拒绝覆盖", "target_has_replication": "目标已有复制通道，拒绝改写", "target_not_empty": "复制初始化要求全新空目标", "gtid_required": "源与目标须启用 GTID", "binlog_required": "源库未开启 binlog", "target_gtid_not_empty": "目标已有 GTID 历史，请使用全新实例", "inconsistent_gtid": "源快照 GTID 不一致，禁止建立复制", "snapshot_gtid_missing": "快照缺少 GTID 位点", "replication_missing": "复制通道不存在", "replication_not_running": "复制线程未全部运行", "replication_thread_error": "复制线程报错，请检查 binlog 保留、复制权限和网络", "load_schema_missing": "导入后缺少所选数据库", "database_missing": "目标实例中不存在指定数据库。请检查实例和库名，或改用创建新数据库", "database_exists_confirm_existing": "目标已存在该数据库。确认它属于此应用后，勾选“数据库已存在”再重试", "provision_partial_exists": "数据库与应用账号状态不一致。为避免接管现有资源，任务已停止，请检查 MySQL 后再处理"}
 	if value := values[code]; value != "" {
 		return value
 	}

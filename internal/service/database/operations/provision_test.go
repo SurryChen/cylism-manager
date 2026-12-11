@@ -63,6 +63,89 @@ os.write(_event_fd,b'verified')
 	}
 }
 
+func TestProvisionScriptDoesNotCreateAnUnrecognizedExistingDatabaseTarget(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, _ := json.Marshal(jobScript)
+	input, _ := json.Marshal(jobInput{Kind: "provision", Target: &endpoint{Host: "mysql.internal", Port: 3306, User: "admin", Password: "admin-password"}, Provision: &provisionInput{
+		ApplicationID: 1, DatabaseName: "legacy_ai", Username: "svc_cylism_ai", Password: "app-password", RequireExistingDatabase: true,
+	}})
+	program := `import builtins,io,json,os,sys,types
+script=json.loads(sys.stdin.readline()); request=json.loads(sys.stdin.readline()); queries=[]
+class Result:
+ def fetch_one(self): return None
+ def fetch_all(self): return []
+ def get_column_names(self): return []
+class Session:
+ def run_sql(self,sql,args=None): queries.append((sql,args)); return Result()
+ def close(self): pass
+class Shell:
+ def open_session(self,options): return Session()
+shell=Shell(); sys.modules['mysqlsh']=types.SimpleNamespace(globals=types.SimpleNamespace(shell=shell,util=object()))
+original_open=builtins.open
+def fake_open(path,*args,**kwargs):
+ if path=='/run/task/input.json': return io.StringIO(json.dumps(request))
+ return original_open(path,*args,**kwargs)
+builtins.open=fake_open; os.environ['CYLISM_PHASE']='0'
+try: exec(compile(script,'job.py','exec'))
+except SystemExit: pass
+assert not any(statement.startswith('CREATE DATABASE') for statement,_ in queries)
+os.write(_event_fd,b'checked')
+`
+	command := exec.Command(python, "-c", program)
+	command.Stdin = strings.NewReader(string(script) + "\n" + string(input) + "\n")
+	output, err := command.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "database_missing") || !strings.Contains(string(output), "checked") {
+		t.Fatalf("existing database request did not fail safely: %v\n%s", err, output)
+	}
+}
+
+func TestProvisionScriptValidatesExistingBusinessAccountWithoutChangingIt(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, _ := json.Marshal(jobScript)
+	input, _ := json.Marshal(jobInput{Kind: "provision", Target: &endpoint{Host: "mysql.internal", Port: 3306, User: "admin", Password: "admin-password"}, Provision: &provisionInput{
+		ApplicationID: 1, DatabaseName: "legacy_ai", Username: "legacy_user", Password: "account-password", RequireExistingDatabase: true, UseExistingAccount: true,
+	}})
+	program := `import builtins,io,json,os,sys,types
+script=json.loads(sys.stdin.readline()); request=json.loads(sys.stdin.readline()); queries=[]; selected_schemas=[]
+class Result:
+ def __init__(self,row=None): self.row=row
+ def fetch_one(self): return self.row
+ def fetch_all(self): return []
+ def get_column_names(self): return []
+class Session:
+ def run_sql(self,sql,args=None):
+  queries.append(sql)
+  if 'SCHEMA_NAME' in sql: return Result(('legacy_ai',))
+  return Result()
+ def set_current_schema(self,name): selected_schemas.append(name)
+ def close(self): pass
+class Shell:
+ def open_session(self,options): return Session()
+shell=Shell(); sys.modules['mysqlsh']=types.SimpleNamespace(globals=types.SimpleNamespace(shell=shell,util=object()))
+original_open=builtins.open
+def fake_open(path,*args,**kwargs):
+ if path=='/run/task/input.json': return io.StringIO(json.dumps(request))
+ return original_open(path,*args,**kwargs)
+builtins.open=fake_open; os.environ['CYLISM_PHASE']='0'
+exec(compile(script,'job.py','exec'))
+assert 'legacy_ai' in selected_schemas
+assert not any(statement.startswith('CREATE USER') or statement.startswith('GRANT ') for statement in queries)
+os.write(_event_fd,b'account-verified')
+`
+	command := exec.Command(python, "-c", program)
+	command.Stdin = strings.NewReader(string(script) + "\n" + string(input) + "\n")
+	output, err := command.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "account-verified") {
+		t.Fatalf("existing business account validation failed: %v\n%s", err, output)
+	}
+}
+
 func TestQueueProvisionEncryptsGeneratedCredentialsAndBindsTemplate(t *testing.T) {
 	service, _ := testService(t)
 	cluster := model.Cluster{Name: "apps", Status: "ready", Distribution: "k3s"}
@@ -120,6 +203,63 @@ func TestQueueProvisionEncryptsGeneratedCredentialsAndBindsTemplate(t *testing.T
 	}
 	if strings.Contains(plain, task.Spec) {
 		t.Fatal("test expected distinct safe task specification and encrypted input")
+	}
+}
+
+func TestQueueProvisionCanTargetAnExistingDatabaseOnAnotherInstance(t *testing.T) {
+	service, _ := testService(t)
+	cluster := model.Cluster{Name: "apps", Status: "ready", Distribution: "k3s"}
+	mustCreate(t, service, &cluster)
+	project := model.Project{Name: "Personal", Slug: "personal", OwnerID: 1}
+	mustCreate(t, service, &project)
+	environment := model.Environment{ProjectID: project.ID, ClusterID: cluster.ID, Name: "testing", Namespace: "personal-testing"}
+	mustCreate(t, service, &environment)
+	app := model.Application{Name: "cylism-ai", ProjectID: project.ID, EnvironmentID: environment.ID}
+	mustCreate(t, service, &app)
+	template := model.ApplicationDeploymentTemplate{ApplicationID: app.ID, Name: "testing", Enabled: true, Revision: 3, Spec: `{"image":"registry/app:1.0","config":{"DATABASE_NAME":"old_ai"}}`}
+	mustCreate(t, service, &template)
+	oldPassword, _ := security.Encrypt(service.key, "old-admin-password")
+	oldInstance := model.DatabaseInstance{Name: "old", Mode: "external", Host: "old.mysql.internal", Port: 3306, AdminUsername: "admin", EncryptedAdmin: oldPassword, Status: "registered"}
+	mustCreate(t, service, &oldInstance)
+	newInstance := model.DatabaseInstance{Name: "new", Mode: "external", Host: "new.mysql.internal", Port: 3306, Status: "registered"}
+	mustCreate(t, service, &newInstance)
+	mustCreate(t, service, &model.EnvironmentDatabaseBinding{EnvironmentID: environment.ID, InstanceID: oldInstance.ID})
+	mustCreate(t, service, &model.DatabaseBinding{InstanceID: oldInstance.ID, ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE", DatabaseName: "old_ai", Username: "svc_cylism_ai"})
+	task, err := service.Queue(context.Background(), Request{
+		Kind: "provision", EnvironmentID: environment.ID, DatabaseInstanceID: newInstance.ID,
+		NodeName: "worker", ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE",
+		UseExistingDatabase: true, DatabaseName: "legacy_ai", UseExistingAccount: true,
+		DatabaseUser: "legacy_user", DatabasePassword: "legacy-account-password",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Target != Reference(newInstance.ID) {
+		t.Fatalf("provision task targeted %s, want %s", task.Target, Reference(newInstance.ID))
+	}
+	plain, err := security.Decrypt(service.key, task.EncryptedInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input jobInput
+	if err = json.Unmarshal([]byte(plain), &input); err != nil {
+		t.Fatal(err)
+	}
+	if input.Provision == nil || input.Provision.DatabaseName != "legacy_ai" || !input.Provision.RequireExistingDatabase || !input.Provision.UseExistingAccount || input.Provision.Username != "legacy_user" || input.Provision.Password != "legacy-account-password" || input.Target.Host != newInstance.Host || input.Target.User != "" || input.Target.Password != "" {
+		t.Fatalf("existing-database binding was not prepared against the selected instance: %+v", input)
+	}
+	if strings.Contains(task.Spec, "legacy-account-password") {
+		t.Fatal("existing business-account password leaked into the task specification")
+	}
+	if err = service.store.DB().Transaction(func(tx *gorm.DB) error { return service.finalizeProvision(tx, task, input) }); err != nil {
+		t.Fatal(err)
+	}
+	var binding model.DatabaseBinding
+	if err = service.store.DB().Where("template_id = ?", template.ID).First(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	if binding.InstanceID != newInstance.ID || binding.DatabaseName != "legacy_ai" || binding.Username != "legacy_user" {
+		t.Fatalf("existing template binding was not switched to the selected database: %+v", binding)
 	}
 }
 

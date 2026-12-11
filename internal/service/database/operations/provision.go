@@ -74,11 +74,11 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 	}
 	var existing model.DatabaseBinding
 	err := tx.Where("template_id = ?", template.ID).First(&existing).Error
-	if err == nil {
-		return fmt.Errorf("上线模板已绑定数据库，未覆盖现有绑定")
-	}
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return err
+	}
+	if err == nil && existing.InstanceID == taskTargetID(task) && existing.DatabaseName == provision.DatabaseName {
+		return fmt.Errorf("上线模板已绑定当前数据库，未覆盖现有绑定")
 	}
 	var spec application.ReleaseSpec
 	if err = json.Unmarshal([]byte(template.Spec), &spec); err != nil {
@@ -99,6 +99,19 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 	}
 	if spec.Secrets == nil {
 		spec.Secrets = map[string]string{}
+	}
+	if existing.ID != 0 && existing.Prefix != provision.Prefix {
+		for _, suffix := range []string{"HOST", "PORT", "NAME", "USER"} {
+			key := existing.Prefix + "_" + suffix
+			delete(spec.Config, key)
+			spec.ConfigDisabled = withoutKey(spec.ConfigDisabled, key)
+			spec.ConfigFileKeys = withoutKey(spec.ConfigFileKeys, key)
+		}
+		key := existing.Prefix + "_PASSWORD"
+		delete(spec.Secrets, key)
+		delete(secrets, key)
+		spec.SecretsDisabled = withoutKey(spec.SecretsDisabled, key)
+		spec.SecretFileKeys = withoutKey(spec.SecretFileKeys, key)
 	}
 	for suffix, value := range map[string]string{"HOST": provision.AppHost, "PORT": fmt.Sprint(provision.AppPort), "NAME": provision.DatabaseName, "USER": provision.Username} {
 		key := provision.Prefix + "_" + suffix
@@ -128,8 +141,8 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 	if err = tx.Save(&template).Error; err != nil {
 		return err
 	}
-	binding := model.DatabaseBinding{InstanceID: taskTargetID(task), TemplateID: template.ID, ApplicationID: provision.ApplicationID, DatabaseName: provision.DatabaseName, Username: provision.Username, Prefix: provision.Prefix}
-	if err = tx.Create(&binding).Error; err != nil {
+	binding := model.DatabaseBinding{ID: existing.ID, InstanceID: taskTargetID(task), TemplateID: template.ID, ApplicationID: provision.ApplicationID, DatabaseName: provision.DatabaseName, Username: provision.Username, Prefix: provision.Prefix, CreatedAt: existing.CreatedAt}
+	if err = tx.Save(&binding).Error; err != nil {
 		return err
 	}
 	return nil
