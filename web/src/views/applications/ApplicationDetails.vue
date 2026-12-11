@@ -12,11 +12,14 @@
     </ApplicationRuntime>
     <EmptyState v-else-if="application && activeTab === 'runtime'" message="当前环境尚未绑定集群" />
 
+    <ApplicationDatabaseProvisionDialog :open="Boolean(databaseProvisionTemplate)" :application="application" :template="databaseProvisionTemplate" @close="databaseProvisionTemplate = null" @created="databaseProvisionCreated" />
+    <DatabaseTaskDialog :open="Boolean(databaseProvisionTaskID)" :taskID="databaseProvisionTaskID" :resources="[]" :clusters="[]" @close="closeDatabaseProvisionTask" />
+
     <SurfaceCard v-show="activeTab === 'config' && application" as="div" padding="none" class="detail-tab-card detail-config-card">
 
     <section v-if="application" class="detail-section template-section">
       <div class="section-heading"><div><h2>上线模板</h2><p>保存模板后，发布或滚动重启应用以生效。</p></div><button class="btn btn-sm btn-primary" @click="openTemplateEditor()">新建模板</button></div>
-      <div v-if="templates.length" class="table-wrap detail-table-wrap"><DataTable><thead><tr><th>模板</th><th>镜像路径</th><th>默认版本号</th><th>运行配置</th><th>状态</th><TableActionCell header /></tr></thead><tbody><tr v-for="template in templates" :key="template.id"><td class="cell-primary">{{ template.name }}<small v-if="template.description">{{ template.description }}</small></td><td class="template-image-cell"><OverflowTooltip :text="template.spec.image" /></td><td>{{ template.default_version || '-' }}</td><td class="template-runtime-cell"><div>{{ template.spec.replicas }} 副本 · {{ template.spec.container_port }} 容器端口</div><div class="cell-secondary">{{ templateServiceSummary(template.spec.service) }}<template v-if="template.spec.dns_ndots != null"> · ndots={{ template.spec.dns_ndots }}</template></div></td><td><span class="badge" :class="template.enabled ? 'badge-online' : 'badge-offline'">{{ template.enabled ? template.is_default ? '默认' : '启用' : '停用' }}</span></td><TableActionCell><div class="btn-group"><button v-if="template.enabled && !template.is_default" class="btn btn-sm" @click="setDefaultTemplate(template)">设为默认</button><button class="btn btn-sm" @click="openTemplateEditor(template)">编辑</button><button class="btn btn-sm btn-danger" @click="deleteTemplate(template)">删除</button></div></TableActionCell></tr></tbody></DataTable></div>
+      <div v-if="templates.length" class="table-wrap detail-table-wrap"><DataTable><thead><tr><th>模板</th><th>镜像路径</th><th>默认版本号</th><th>运行配置</th><th>状态</th><TableActionCell header /></tr></thead><tbody><tr v-for="template in templates" :key="template.id"><td class="cell-primary">{{ template.name }}<small v-if="template.description">{{ template.description }}</small></td><td class="template-image-cell"><OverflowTooltip :text="template.spec.image" /></td><td>{{ template.default_version || '-' }}</td><td class="template-runtime-cell"><div>{{ template.spec.replicas }} 副本 · {{ template.spec.container_port }} 容器端口</div><div class="cell-secondary">{{ templateServiceSummary(template.spec.service) }}<template v-if="template.spec.dns_ndots != null"> · ndots={{ template.spec.dns_ndots }}</template></div></td><td><span class="badge" :class="template.enabled ? 'badge-online' : 'badge-offline'">{{ template.enabled ? template.is_default ? '默认' : '启用' : '停用' }}</span></td><TableActionCell><div class="btn-group"><button v-if="template.enabled && !template.is_default" class="btn btn-sm" @click="setDefaultTemplate(template)">设为默认</button><button v-if="template.enabled" class="btn btn-sm" @click="openDatabaseProvision(template)">接入数据库</button><button class="btn btn-sm" @click="openTemplateEditor(template)">编辑</button><button class="btn btn-sm btn-danger" @click="deleteTemplate(template)">删除</button></div></TableActionCell></tr></tbody></DataTable></div>
       <EmptyState v-else message="尚未配置上线模板" />
     </section>
 
@@ -186,6 +189,8 @@ import EmptyState from '../../components/EmptyState.vue'
 import SectionTabsHeader from '../../components/SectionTabsHeader.vue'
 import ApplicationRuntime from './ApplicationRuntime.vue'
 import ApplicationNamespaceMoveDialog from './ApplicationNamespaceMoveDialog.vue'
+import ApplicationDatabaseProvisionDialog from './ApplicationDatabaseProvisionDialog.vue'
+import DatabaseTaskDialog from '../cloud/DatabaseTaskDialog.vue'
 import TemplateConfigurationEditor from './TemplateConfigurationEditor.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import { formatDateTime as formatTime } from '../../utils/formatters.js'
@@ -254,6 +259,8 @@ const showTemplateEditor = ref(false)
 const activeTemplateSection = ref('basic')
 const templateEditorFormElement = ref(null)
 const editingTemplate = ref(null)
+const databaseProvisionTemplate = ref(null)
+const databaseProvisionTaskID = ref(null)
 const showEndpointEditor = ref(false)
 const editingEndpoint = ref(null)
 const showLocalDebugEditor = ref(false)
@@ -410,6 +417,8 @@ async function submitProjectTransfer() {
 async function loadApplication() {
   const request = ++applicationLoadRequest
   const applicationID = props.applicationID
+  databaseProvisionTemplate.value = null
+  databaseProvisionTaskID.value = null
   closeProjectTransfer()
   if (releaseHistoryResource.filters.value.applicationID !== applicationID) releaseHistoryResource.reset()
   closeTemplateEditor()
@@ -468,6 +477,9 @@ async function disableWebhook() {
 function closeWebhookSecretModal() { if (!webhookBusy.value) { generatedWebhookSecret.value = ''; showWebhookSecretModal.value = false } }
 async function copyWebhookValue(value) { try { await navigator.clipboard.writeText(value) } catch { mutationError.value = '复制失败，请手动复制' } }
 async function refreshReleaseHistory() { if (!releasesLoading.value) await releaseHistoryResource.refresh() }
+function openDatabaseProvision(template) { databaseProvisionTemplate.value = template }
+function databaseProvisionCreated(taskID) { databaseProvisionTemplate.value = null; databaseProvisionTaskID.value = Number(taskID) || null }
+async function closeDatabaseProvisionTask() { databaseProvisionTaskID.value = null; await loadApplication() }
 function syncReleaseHistoryPolling(immediate = false) {
   if (activeTab.value === 'releases' && application.value && !document.hidden) {
     releaseHistoryPolling.start({ immediate })

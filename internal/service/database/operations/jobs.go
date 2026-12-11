@@ -70,6 +70,9 @@ func (s *Service) executePhase(ctx context.Context, task *model.DatabaseOperatio
 		}
 		return ready, "等待新的 MySQL Pod 就绪；资源不足时请检查节点和 Pod 事件", err
 	}
+	if task.Kind == "provision" && task.Phase > 0 {
+		return true, "业务数据库和账号已就绪，正在写入上线模板", nil
+	}
 
 	if task.Kind == "deploy" {
 		_, id, err := ParseReference(task.Target)
@@ -153,6 +156,13 @@ func (s *Service) executePhase(ctx context.Context, task *model.DatabaseOperatio
 	}
 	// Failed pods alone are not final until the Job controller records failure.
 	if failed {
+		if task.Kind == "provision" && s.provisionRetryEnabled(task) {
+			propagation := metav1.DeletePropagationForeground
+			if deleteErr := client.Clientset.BatchV1().Jobs(database.Namespace).Delete(ctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &propagation}); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
+				return false, "等待清理失败的数据库 Job", nil
+			}
+			return false, "清理失败的 Job，准备使用同一凭据安全重试", nil
+		}
 		return false, "", fmt.Errorf("%s：%s", task.PhaseName, errorMessage(reason))
 	}
 	if success {
@@ -165,6 +175,15 @@ func (s *Service) executePhase(ctx context.Context, task *model.DatabaseOperatio
 		summary = "Job 执行中；可请求在当前阶段结束后暂停"
 	}
 	return false, summary, nil
+}
+
+func (s *Service) provisionRetryEnabled(task *model.DatabaseOperation) bool {
+	plain, err := security.Decrypt(s.key, task.EncryptedInput)
+	if err != nil {
+		return false
+	}
+	var input jobInput
+	return json.Unmarshal([]byte(plain), &input) == nil && input.Provision != nil && input.Provision.ResumePartial
 }
 
 func buildJob(task *model.DatabaseOperation, req Request) *batchv1.Job {
@@ -224,8 +243,16 @@ func (s *Service) ensureInputs(ctx context.Context, client *k8s.Client, task *mo
 		}
 	} else if err != nil {
 		return err
-	} else if !owned(secret.Labels, task.ID) || !bytes.Equal(secret.Data["input.json"], []byte(plain)) || !bytes.Equal(secret.Data["job.py"], []byte(jobScript)) {
+	} else if !owned(secret.Labels, task.ID) || !bytes.Equal(secret.Data["job.py"], []byte(jobScript)) {
 		return fmt.Errorf("任务 Secret 已变化，拒绝覆盖")
+	} else if !bytes.Equal(secret.Data["input.json"], []byte(plain)) {
+		if task.Kind != "provision" || !s.provisionRetryEnabled(task) {
+			return fmt.Errorf("任务 Secret 已变化，拒绝覆盖")
+		}
+		secret.Data["input.json"] = []byte(plain)
+		if _, err = secrets.Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("更新应用数据库重试参数失败")
+		}
 	}
 	if task.Kind != "migrate" && task.Kind != "replicate" {
 		return nil
@@ -336,6 +363,9 @@ func errorMessage(code string) string {
 			"source_connect": "连接源库", "target_connect": "连接从库",
 			"source_identity": "读取源库身份", "target_identity": "读取从库身份",
 			"target_channels": "读取从库复制通道", "target_observation": "读取从库只读和复制状态",
+			"provision_admin_connect": "连接数据库管理账号", "provision_check_existing": "检查数据库和账号",
+			"provision_create_database": "创建业务数据库", "provision_create_user": "创建应用账号",
+			"provision_verify_account": "验证已有应用账号", "provision_grant": "授权应用账号",
 		}
 		step := steps[stage]
 		if step == "" {
@@ -364,7 +394,7 @@ func errorMessage(code string) string {
 	if code == "load_objects_mismatch" {
 		return "导入后的表、视图、存储过程、触发器或事件清单不一致，请检查目标数据"
 	}
-	values := map[string]string{"same_server": "源和目标实际为同一数据库服务器", "version_mismatch": "仅支持相同 MySQL 8.0 或 8.4 系列，请检查源与目标版本", "schema_missing": "源库清单变化或无可迁移数据库", "target_schema_exists": "目标已有同名数据库，拒绝覆盖", "target_has_replication": "目标已有复制通道，拒绝改写", "target_not_empty": "复制初始化要求全新空目标", "gtid_required": "源与目标须启用 GTID", "binlog_required": "源库未开启 binlog", "target_gtid_not_empty": "目标已有 GTID 历史，请使用全新实例", "inconsistent_gtid": "源快照 GTID 不一致，禁止建立复制", "snapshot_gtid_missing": "快照缺少 GTID 位点", "replication_missing": "复制通道不存在", "replication_not_running": "复制线程未全部运行", "replication_thread_error": "复制线程报错，请检查 binlog 保留、复制权限和网络", "load_schema_missing": "导入后缺少所选数据库"}
+	values := map[string]string{"same_server": "源和目标实际为同一数据库服务器", "version_mismatch": "仅支持相同 MySQL 8.0 或 8.4 系列，请检查源与目标版本", "schema_missing": "源库清单变化或无可迁移数据库", "target_schema_exists": "目标已有同名数据库，拒绝覆盖", "target_has_replication": "目标已有复制通道，拒绝改写", "target_not_empty": "复制初始化要求全新空目标", "gtid_required": "源与目标须启用 GTID", "binlog_required": "源库未开启 binlog", "target_gtid_not_empty": "目标已有 GTID 历史，请使用全新实例", "inconsistent_gtid": "源快照 GTID 不一致，禁止建立复制", "snapshot_gtid_missing": "快照缺少 GTID 位点", "replication_missing": "复制通道不存在", "replication_not_running": "复制线程未全部运行", "replication_thread_error": "复制线程报错，请检查 binlog 保留、复制权限和网络", "load_schema_missing": "导入后缺少所选数据库", "database_exists_confirm_existing": "目标已存在该数据库。确认它属于此应用后，勾选“数据库已存在”再重试", "provision_partial_exists": "数据库与应用账号状态不一致。为避免接管现有资源，任务已停止，请检查 MySQL 后再处理"}
 	if value := values[code]; value != "" {
 		return value
 	}

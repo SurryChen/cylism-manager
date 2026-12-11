@@ -30,6 +30,13 @@ type SwitchConnection struct {
 }
 
 type Request struct {
+	ApplicationID       uint               `json:"application_id,omitempty"`
+	TemplateID          uint               `json:"template_id,omitempty"`
+	TemplateRevision    uint               `json:"template_revision,omitempty"`
+	Prefix              string             `json:"prefix,omitempty"`
+	DatabaseName        string             `json:"database_name,omitempty"`
+	DatabaseUser        string             `json:"database_user,omitempty"`
+	UseExistingDatabase bool               `json:"use_existing_database,omitempty"`
 	CPULimit            string             `json:"cpu_limit,omitempty"`
 	MemoryLimit         string             `json:"memory_limit,omitempty"`
 	Kind                string             `json:"kind"`
@@ -63,6 +70,20 @@ type jobInput struct {
 	ReplicationPassword string             `json:"replication_password,omitempty"`
 	Channel             string             `json:"channel"`
 	Connections         []SwitchConnection `json:"connections,omitempty"`
+	Provision           *provisionInput    `json:"provision,omitempty"`
+}
+
+type provisionInput struct {
+	ApplicationID       uint   `json:"application_id"`
+	TemplateID          uint   `json:"template_id"`
+	Prefix              string `json:"prefix"`
+	DatabaseName        string `json:"database_name"`
+	Username            string `json:"username"`
+	Password            string `json:"password"`
+	UseExistingDatabase bool   `json:"use_existing_database"`
+	ResumePartial       bool   `json:"resume_partial,omitempty"`
+	AppHost             string `json:"app_host"`
+	AppPort             int    `json:"app_port"`
 }
 
 func Phases(kind string) []string {
@@ -85,6 +106,8 @@ func Phases(kind string) []string {
 		return []string{"读取已有通道并核对源实例身份，登记复制关系"}
 	case "switch":
 		return []string{"验证目标业务连接", "更新所选上线模板（待发布生效）"}
+	case "provision":
+		return []string{"创建业务数据库与账号", "注入应用模板配置"}
 	}
 	return nil
 }

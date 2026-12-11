@@ -20,6 +20,7 @@ Cylism Manager 将服务器、Kubernetes 集群、应用交付和运维记录放
 ## 产品文档
 
 - [应用交付](application-delivery/projects-and-environments.md)：项目、环境、应用、发布和访问地址。
+- [应用数据库接入规范](application-delivery/database-integration.md)：统一数据库变量、命名规则与发布迁移接入方式。
 - [制品与供应链](supply-chain/managed-registry.md)：平台制品库、代理、节点镜像源和 Chart 来源。
 - [资源与平台](platform/servers-and-terminal.md)：服务器、集群、Kubernetes、网络、证书和存储。
 - [可观测与运维](operations/metrics.md)：指标、日志、告警、磁盘趋势和故障处理。

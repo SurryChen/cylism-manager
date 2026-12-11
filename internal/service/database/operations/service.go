@@ -122,6 +122,23 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 	if req.Kind == "replicate" && len(req.ReplicationPassword) > 32 {
 		return nil, fmt.Errorf("MySQL 复制账号密码不能超过 32 字节，请使用专用复制账号")
 	}
+	if req.Kind == "provision" {
+		if req.ApplicationID == 0 || req.TemplateID == 0 {
+			return nil, fmt.Errorf("请选择应用和上线模板")
+		}
+		if req.Prefix == "" {
+			req.Prefix = "DATABASE"
+		}
+		if !validProvisionPrefix(req.Prefix) {
+			return nil, fmt.Errorf("变量前缀必须以大写字母开头，只能包含大写字母、数字和下划线")
+		}
+		if req.DatabaseName != "" && !identifier.MatchString(req.DatabaseName) {
+			return nil, fmt.Errorf("数据库名只能由字母、数字和下划线组成，且需以字母开头")
+		}
+		if req.DatabaseName != "" && !req.UseExistingDatabase {
+			return nil, fmt.Errorf("只有选择“数据库已存在”时才能指定数据库名")
+		}
+	}
 	if req.Kind == "switch" && (len(req.Connections) == 0 || len(req.Connections) > 50) {
 		return nil, fmt.Errorf("请选择 1–50 个已绑定的上线模板并填写目标业务连接")
 	}
@@ -260,6 +277,62 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					return e
 				}
 				input.Target = ep
+				if req.Kind == "provision" {
+					if target.Status != "ready" && target.Status != "registered" {
+						return fmt.Errorf("数据库实例尚未就绪")
+					}
+					if e = AssertNoReplication(tx, req.Target); e != nil {
+						return e
+					}
+					var app model.Application
+					if e = tx.Preload("Environment").First(&app, req.ApplicationID).Error; e != nil {
+						return fmt.Errorf("应用不存在")
+					}
+					if app.Environment.ClusterID == 0 {
+						return fmt.Errorf("应用目标环境尚未关联 Kubernetes 集群")
+					}
+					var template model.ApplicationDeploymentTemplate
+					if e = tx.Where("id = ? AND application_id = ? AND enabled = ?", req.TemplateID, app.ID, true).First(&template).Error; e != nil {
+						return fmt.Errorf("上线模板不存在或已停用")
+					}
+					var existing model.DatabaseBinding
+					e = tx.Where("template_id = ?", template.ID).First(&existing).Error
+					if e == nil {
+						return fmt.Errorf("该模板已绑定数据库，请先解除绑定")
+					}
+					if !errors.Is(e, gorm.ErrRecordNotFound) {
+						return e
+					}
+					if target.Mode == "managed" && target.ClusterID != app.Environment.ClusterID {
+						return fmt.Errorf("应用与独立 MySQL 必须位于同一 Kubernetes 集群")
+					}
+					appHost, appPort, addressErr := s.endpointAddress(tx, &target, app.Environment.ClusterID)
+					if addressErr != nil {
+						return addressErr
+					}
+					databaseName, username, nameErr := databaseNamesForFlow(app.Name)
+					if nameErr != nil {
+						return nameErr
+					}
+					if req.UseExistingDatabase && req.DatabaseName != "" {
+						databaseName = req.DatabaseName
+					}
+					var nameBinding model.DatabaseBinding
+					e = tx.Where("instance_id = ? AND (database_name = ? OR username = ?)", target.ID, databaseName, username).First(&nameBinding).Error
+					if e == nil {
+						return fmt.Errorf("该数据库实例已登记相同库名或账号，请为每个环境使用独立实例")
+					}
+					if !errors.Is(e, gorm.ErrRecordNotFound) {
+						return e
+					}
+					password, passwordErr := newApplicationDatabasePassword()
+					if passwordErr != nil {
+						return fmt.Errorf("生成应用数据库密码失败")
+					}
+					input.Provision = &provisionInput{ApplicationID: app.ID, TemplateID: template.ID, Prefix: req.Prefix, DatabaseName: databaseName, Username: username, Password: password, UseExistingDatabase: req.UseExistingDatabase, AppHost: appHost, AppPort: appPort}
+					req.DatabaseName, req.DatabaseUser, req.TemplateRevision = databaseName, username, template.Revision
+					refs = append(refs, fmt.Sprintf("template:%d", template.ID))
+				}
 			}
 			refs = append(refs, req.Target)
 		}
@@ -423,14 +496,41 @@ func (s *Service) Control(id uint, action string) error {
 			}
 			task.PauseRequested = true
 		case "resume":
-			if task.Status != "paused" {
+			if task.Status == "failed" && task.Kind == "provision" {
+				if strings.Contains(task.LastError, "目标已存在该数据库") || strings.Contains(task.LastError, "数据库与账号状态不一致") || strings.Contains(task.LastError, "验证已有应用账号失败") || strings.Contains(task.LastError, "错误码 1045") {
+					return fmt.Errorf("该失败发生在资源创建前或归属校验时。请检查 MySQL 资源，确认归属后重新发起任务")
+				}
+				plain, err := security.Decrypt(s.key, task.EncryptedInput)
+				if err != nil {
+					return fmt.Errorf("读取数据库任务凭据失败")
+				}
+				var input jobInput
+				if err = json.Unmarshal([]byte(plain), &input); err != nil || input.Provision == nil {
+					return fmt.Errorf("数据库任务缺少可恢复的凭据")
+				}
+				input.Provision.ResumePartial = true
+				restored, err := json.Marshal(input)
+				if err != nil {
+					return err
+				}
+				task.EncryptedInput, err = security.Encrypt(s.key, string(restored))
+				if err != nil {
+					return fmt.Errorf("保存安全重试参数失败")
+				}
+				task.LastError = ""
+				task.Status = "queued"
+			} else if task.Status == "paused" {
+				task.PauseRequested = false
+				task.Status = "queued"
+			} else {
 				return fmt.Errorf("仅暂停的任务可继续；失败任务请查看日志后终止并处理目标")
 			}
-			task.PauseRequested = false
-			task.Status = "queued"
 		case "cancel":
 			if task.Status == "succeeded" || task.Status == "cancelled" {
 				return fmt.Errorf("任务已结束")
+			}
+			if task.Kind == "provision" && task.Status == "running" {
+				return fmt.Errorf("数据库创建已开始，请等待账号与模板配置完成")
 			}
 			task.Status = "cancelling"
 			task.PauseRequested = false
@@ -543,6 +643,19 @@ func (s *Service) reconcile(ctx context.Context, task *model.DatabaseOperation) 
 		if e := tx.Create(&model.DatabaseOperationLog{TaskID: task.ID, Message: latest.PhaseName + "：完成"}).Error; e != nil {
 			return e
 		}
+		if latest.Kind == "provision" && latest.Phase == 1 {
+			plain, decryptErr := security.Decrypt(s.key, latest.EncryptedInput)
+			if decryptErr != nil {
+				return fmt.Errorf("读取数据库配置任务失败")
+			}
+			var input jobInput
+			if unmarshalErr := json.Unmarshal([]byte(plain), &input); unmarshalErr != nil {
+				return fmt.Errorf("读取数据库配置任务失败")
+			}
+			if finalizeErr := s.finalizeProvision(tx, &latest, input); finalizeErr != nil {
+				return finalizeErr
+			}
+		}
 		if latest.Kind == "replicate" && latest.Phase == 3 {
 			var relation model.DatabaseReplication
 			err := tx.Where("target = ?", latest.Target).First(&relation).Error
@@ -596,6 +709,10 @@ func (s *Service) reconcile(ctx context.Context, task *model.DatabaseOperation) 
 		return tx.Save(&latest).Error
 	})
 	if err != nil {
+		if task.Kind == "provision" {
+			s.progress(task, "数据库已创建，模板配置保存重试中；请保留此任务")
+			return
+		}
 		s.fail(task, "记录阶段结果失败；请保留任务并检查数据库状态")
 	}
 	// Terminal tasks remain in reconciliation until all credential-bearing

@@ -17,7 +17,7 @@
       </template>
       <template v-if="kind === 'migrate'">
         <label class="form-group"><span class="form-label">迁移数据库</span><input v-model="form.schemas" class="form-input" placeholder="app_db, another_db（不包含系统库和账号）"></label>
-        <p class="form-hint">导出一致性快照并导入所选数据库，目标不能已有同名库，并须开启 local_infile。完成后需另行准备业务账号、切换应用并核验。两端需为同一 MySQL 8.0 或 8.4 系列。</p>
+        <p class="form-hint">导出一致性快照并导入所选数据库，目标不能已有同名库，并须开启 local_infile。迁移后可在应用详情的上线模板行点击“接入数据库”，选择“数据库已存在”来创建账号并注入配置。两端需为同一 MySQL 8.0 或 8.4 系列。</p>
         <label class="check-line"><input v-model="form.writes_stopped" type="checkbox">已停止所选源库的业务写入，将保持停写至切换完成</label>
       </template>
       <template v-if="kind === 'replicate'">
@@ -29,7 +29,7 @@
       <p v-if="kind === 'detach'" class="form-hint">只停止并删除已登记的指定复制通道，保留两个实例和数据。目标保持只读；此操作不等同于切主。</p>
       <p v-if="kind === 'inspect'" class="form-hint">在所选节点验证 TLS 管理连接，读取版本、业务库清单和只读状态，不要求所有节点检查通过。</p>
       <template v-if="kind === 'switch'">
-        <p class="form-hint">只更新选中的已绑定上线模板。每个模板单独验证目标业务账号，保存后需到应用页面发布。迁移数据和创建账号分别执行。</p>
+        <p class="form-hint">只更新选中的已绑定上线模板。每个模板单独验证目标业务账号，保存后需到应用页面发布。</p>
         <EmptyState v-if="bindingsLoading" variant="loading" message="读取应用绑定..." />
         <EmptyState v-else-if="!bindingRows.length" message="暂无应用绑定；先通过实例详情绑定上线模板" />
         <div v-else class="switch-list"><div v-for="binding in bindingRows" :key="binding.id" class="switch-row">

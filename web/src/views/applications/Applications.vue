@@ -633,12 +633,13 @@ watch(() => [releaseForm.value.template_id, releaseForm.value.product_version_id
 .section-tabs-header.workspace-header-with-back { height: auto; min-height: var(--tabbed-page-header-height); }
 .workspace-heading { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; margin-bottom: 23px; }
 .workspace-heading .page-title { margin: 0; font-size: var(--tabbed-page-header-title-size); }
-.release-migration-status { margin: 0 0 var(--space-16); color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
+.release-migration-status { margin: 0 0 var(--space-16); color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
 @media (max-width: 640px) { .workspace-heading { width: 100%; margin-bottom: 0; } }
 .workspace-applications-table-wrap{padding:0 20px 12px}.workspace-applications-table{min-width:760px}.workspace-applications-table th:first-child,.workspace-applications-table td:first-child{min-width:200px;overflow-wrap:anywhere}.workspace-applications-table th:nth-child(2),.workspace-applications-table td:nth-child(2){min-width:120px;white-space:nowrap}.page-header { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--space-16); }
 .page-subtitle { margin:var(--space-4) 0 0; color:var(--text-secondary); font-size:13px; }
 .release-modal { width:min(680px, calc(100vw - 32px)); }.template-summary{display:grid;gap:4px;margin-bottom:var(--space-16);padding:12px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}.template-summary span,.template-summary small,.template-intro{color:var(--text-secondary);font-size:12px}.template-summary strong{overflow-wrap:anywhere;font-size:13px}.template-intro{margin:0 0 var(--space-16)}
-.release-pull-option { margin: 0 0 var(--space-16); }.release-pull-option .form-hint { margin-left: 24px; }
+.release-modal .form-hint { color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
+.release-pull-option { margin: 0 0 var(--space-16); }.release-pull-option .form-hint { margin: 4px 0 0 24px; }
 .release-preflight{display:grid;gap:6px;max-height:210px;overflow:auto;margin-bottom:var(--space-16)}.release-preflight-row{display:grid;grid-template-columns:auto 90px minmax(0,1fr);align-items:start;gap:8px;font-size:12px}.release-preflight-row span:last-child{overflow-wrap:anywhere;color:var(--text-secondary)}
 .compact-input { margin-top:6px; }.unit-input { display:grid; grid-template-columns:minmax(0, 1fr) 86px; gap:6px; }
 .check-row { display:flex; gap:8px; align-items:center; margin:var(--space-12) 0; color:var(--text-secondary); font-size:13px; }

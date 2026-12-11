@@ -114,6 +114,40 @@ try:
             session = connect(ep)
             session.set_current_schema(conn['database'])
             session.run_sql('SELECT 1').fetch_one()
+    elif kind == 'provision':
+        stage = 'provision_admin_connect'
+        value = req['provision']
+        database_name = value['database_name']
+        username = value['username']
+        password = value['password']
+        require(database_name.replace('_', 'a').isalnum() and database_name[0].isalpha(), 'database_name_invalid')
+        require(username.replace('_', 'a').isalnum() and username[0].isalpha(), 'database_user_invalid')
+        admin = connect(req['target'])
+        stage = 'provision_check_existing'
+        schema_exists = bool(admin.run_sql('SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?', [database_name]).fetch_one())
+        account_exists = bool(admin.run_sql("SELECT User FROM mysql.user WHERE User=? AND Host='%'", [username]).fetch_one())
+        require(not account_exists or schema_exists or value.get('resume_partial', False), 'provision_partial_exists')
+        if schema_exists and not account_exists:
+            require(value.get('use_existing_database', False) or value.get('resume_partial', False), 'database_exists_confirm_existing')
+            stage = 'provision_create_user'
+            admin.run_sql("CREATE USER " + quote_literal(username) + "@'%' IDENTIFIED BY " + quote_literal(password))
+        elif not schema_exists and account_exists:
+            require(value.get('resume_partial', False), 'provision_partial_exists')
+            stage = 'provision_create_database'
+            admin.run_sql('CREATE DATABASE `' + database_name + '` CHARACTER SET utf8mb4')
+        elif not schema_exists:
+            stage = 'provision_create_database'
+            admin.run_sql('CREATE DATABASE `' + database_name + '` CHARACTER SET utf8mb4')
+            stage = 'provision_create_user'
+            admin.run_sql("CREATE USER " + quote_literal(username) + "@'%' IDENTIFIED BY " + quote_literal(password))
+        else:
+            stage = 'provision_verify_account'
+            app_session = connect(dict(req['target'], user=username, password=password))
+            app_session.run_sql('SELECT 1').fetch_one()
+            app_session.close()
+        stage = 'provision_grant'
+        admin.run_sql('GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, TRIGGER, EVENT, CREATE ROUTINE, ALTER ROUTINE ON `' + database_name + '`.* TO ' + quote_literal(username) + "@'%'")
+        emit({'result': {'database_name': database_name, 'username': username}})
     elif kind == 'replication_discover':
         stage = 'source_connect'
         source = connect(req['source'])
@@ -229,6 +263,10 @@ except BaseException as error:
     # usernames/passwords and connector error messages never leave this process.
     code = error.code if isinstance(error, Rejected) else 'mysql_command_failed'
     if kind == 'replication_discover' and code == 'mysql_command_failed':
+        errno = getattr(error, 'code', None)
+        errno = str(errno) if isinstance(errno, int) and 0 <= errno <= 9999 else '0'
+        code += '@' + stage + ':' + errno
+    if kind == 'provision' and code == 'mysql_command_failed':
         errno = getattr(error, 'code', None)
         errno = str(errno) if isinstance(errno, int) and 0 <= errno <= 9999 else '0'
         code += '@' + stage + ':' + errno

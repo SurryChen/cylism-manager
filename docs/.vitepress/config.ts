@@ -40,6 +40,7 @@ export default defineConfig({
         { text: '项目与环境', link: '/application-delivery/projects-and-environments' },
         { text: '应用工作台', link: '/application-delivery/application-workspace' },
         { text: '发布与版本记录', link: '/application-delivery/releases' },
+        { text: '应用数据库接入规范', link: '/application-delivery/database-integration' },
         { text: '域名与应用访问', link: '/application-delivery/domains-and-access' },
       ] }],
       '/supply-chain/': [{ text: '制品与供应链', items: [
@@ -86,6 +87,7 @@ export default defineConfig({
           items: [
             { text: '首页', link: '/' },
             { text: '应用交付', link: '/application-delivery/projects-and-environments' },
+            { text: '应用数据库接入规范', link: '/application-delivery/database-integration' },
             { text: '制品与供应链', link: '/supply-chain/managed-registry' },
             { text: '资源与平台', link: '/platform/servers-and-terminal' },
             { text: '可观测与运维', link: '/operations/metrics' },
