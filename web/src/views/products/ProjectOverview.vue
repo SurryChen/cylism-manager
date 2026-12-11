@@ -49,14 +49,9 @@
           <ul class="overview-runtime-list">
             <li v-for="app in group.items" :key="app.id">
               <RouterLink :to="{ path: `/applications/${app.id}`, query: { return_to: returnTo } }" class="overview-app-link">{{ app.name }}</RouterLink>
-              <div class="overview-app-version">
+              <div class="overview-app-version" aria-label="线上版本">
                 <code v-if="app.active_release?.version" :title="app.active_release.version">{{ shortVersion(app.active_release.version) }}</code>
-                <code v-else-if="app.product_version" :title="app.product_version.name">{{ app.product_version.name }}</code>
-                <template v-if="app.product_version">
-                  <span class="cell-secondary">产品版本 {{ app.product_version.name }}</span>
-                  <span v-if="app.product_version.github_sources?.length" class="cell-secondary">{{ sourceSummary(app.product_version.github_sources) }}</span>
-                </template>
-                <span v-if="!app.active_release?.version && !app.product_version" class="product-muted">—</span>
+                <span v-else class="product-muted">—</span>
               </div>
               <span class="badge" :class="runtimeBadge(app.runtime?.status)">{{ runtimeLabel(app.runtime?.status) }}</span>
             </li>
@@ -143,23 +138,12 @@ const runtime = useAsyncResource(async ({ signal }, product) => {
 
 const version = computed(() => versions.data.value?.items?.[0])
 const githubBindings = computed(() => repositories.data.value || [])
-const deploymentVersions = computed(() => {
-  const result = new Map()
-  for (const item of versions.data.value?.items || []) {
-    for (const releaseID of item.deployment_ids || []) result.set(Number(releaseID), item)
-  }
-  return result
-})
 const versionKind = computed(() => /-rc(?:[.-][\w.-]+)?(?:\+[\w.-]+)?$/i.test(version.value?.name) ? '发版候选' : '最近登记版本')
 const openTasks = computed(() => (tasks.data.value?.items || []).filter(task => !['done', 'cancelled'].includes(task.status)))
-const runtimeGroups = computed(() => (runtime.data.value?.groups || []).map(group => ({
-  ...group,
-  items: group.items.map(app => ({ ...app, product_version: deploymentVersions.value.get(Number(app.active_release?.id)) })),
-})))
+const runtimeGroups = computed(() => runtime.data.value?.groups || [])
 const hasDelivery = computed(() => Boolean(version.value || runtimeGroups.value.length || versions.loading.value || runtime.loading.value))
 const hasSidebar = computed(() => Boolean(props.product.links?.length || openTasks.value.length))
 const shortVersion = value => /^[\da-f]{40,64}$/i.test(value) ? value.slice(0, 12) : value
-const sourceSummary = sources => sources.map(source => `${source.component} · ${source.tag || shortVersion(source.sha)}`).join('、')
 
 watch(() => props.product, async product => {
   const [, , deployments] = await Promise.all([versions.refresh(product.id), tasks.refresh(product.id), runtime.refresh(product), repositories.refresh(product.id)])

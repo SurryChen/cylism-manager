@@ -41,6 +41,7 @@ type ReleaseSpec struct {
 	Migration        *MigrationSpec `json:"migration,omitempty"`
 	ProductVersionID uint           `json:"-"`
 	Image            string         `json:"image"`
+	ForceImagePull   bool           `json:"force_image_pull,omitempty"`
 	Version          string         `json:"version,omitempty"`
 	Command          []string       `json:"command,omitempty"`
 	Args             []string       `json:"args,omitempty"`
@@ -77,6 +78,10 @@ type ReleaseSpec struct {
 	FileMounts []FileMountSpec   `json:"file_mounts,omitempty"`
 	Service    ServiceSpec       `json:"service"`
 	Endpoint   EndpointSpec      `json:"endpoint"`
+}
+
+type TemplateReleaseOptions struct {
+	ForceImagePull bool
 }
 
 // MigrationSpec is template-owned configuration. Target is supplied for each

@@ -49,7 +49,11 @@ func (w *ReleaseWorkflow) CreateFromTemplate(ctx context.Context, app *model.App
 }
 
 func (w *ReleaseWorkflow) CreateFromProductVersion(ctx context.Context, app *model.Application, template *model.ApplicationDeploymentTemplate, version string, userID, productVersionID uint, migration ...*MigrationRequest) (*PreparedRelease, error) {
-	spec, err := w.PrepareTemplateSpec(app, template, version, migration...)
+	return w.CreateFromProductVersionWithOptions(ctx, app, template, version, userID, productVersionID, firstMigrationRequest(migration), TemplateReleaseOptions{})
+}
+
+func (w *ReleaseWorkflow) CreateFromProductVersionWithOptions(ctx context.Context, app *model.Application, template *model.ApplicationDeploymentTemplate, version string, userID, productVersionID uint, migration *MigrationRequest, options TemplateReleaseOptions) (*PreparedRelease, error) {
+	spec, err := w.PrepareTemplateSpecWithOptions(app, template, version, migration, options)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +64,10 @@ func (w *ReleaseWorkflow) CreateFromProductVersion(ctx context.Context, app *mod
 // PrepareTemplateSpec resolves a template without creating a release. Callers
 // must not serialize the returned spec because it contains decrypted secrets.
 func (w *ReleaseWorkflow) PrepareTemplateSpec(app *model.Application, template *model.ApplicationDeploymentTemplate, version string, migration ...*MigrationRequest) (ReleaseSpec, error) {
+	return w.PrepareTemplateSpecWithOptions(app, template, version, firstMigrationRequest(migration), TemplateReleaseOptions{})
+}
+
+func (w *ReleaseWorkflow) PrepareTemplateSpecWithOptions(app *model.Application, template *model.ApplicationDeploymentTemplate, version string, migration *MigrationRequest, options TemplateReleaseOptions) (ReleaseSpec, error) {
 	if app == nil || template == nil || !template.Enabled {
 		return ReleaseSpec{}, fmt.Errorf("上线模板不存在或已停用")
 	}
@@ -72,9 +80,10 @@ func (w *ReleaseWorkflow) PrepareTemplateSpec(app *model.Application, template *
 		return ReleaseSpec{}, fmt.Errorf("%w: %v", ErrReleaseSecretRead, err)
 	}
 	setActiveTemplateSecrets(&spec, secrets)
-	if err := bindMigrationRequest(&spec, migration...); err != nil {
+	if err := bindMigrationRequest(&spec, migration); err != nil {
 		return ReleaseSpec{}, err
 	}
+	spec.ForceImagePull = options.ForceImagePull
 	spec.Version = strings.TrimSpace(version)
 	if spec.Version == "" {
 		spec.Version = template.DefaultVersion
@@ -91,6 +100,13 @@ func (w *ReleaseWorkflow) PrepareTemplateSpec(app *model.Application, template *
 	}
 	spec.Endpoint = EndpointSpec{Exposure: ExposureCluster}
 	return spec, nil
+}
+
+func firstMigrationRequest(requests []*MigrationRequest) *MigrationRequest {
+	if len(requests) == 0 {
+		return nil
+	}
+	return requests[0]
 }
 
 func (w *ReleaseWorkflow) Restart(ctx context.Context, app *model.Application, userID uint) (*PreparedRelease, error) {

@@ -84,6 +84,27 @@ func TestRenderResourcesUsesManagedLabelsAndRedactsSecret(t *testing.T) {
 	}
 }
 
+func TestRenderResourcesUsesRequestedImagePullPolicy(t *testing.T) {
+	spec := validTestReleaseSpec()
+	spec.Image = "registry.example.com/order-api:0.0.1"
+	context := ApplicationContext{ProjectID: 7, EnvironmentID: 11, ProjectName: "frontend", EnvironmentName: "testing", ApplicationName: "order-api", Namespace: "commerce-test", ReleaseSequence: 4}
+	resources, err := RenderResources(context, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resources.Deployment.Spec.Template.Spec.Containers[0].ImagePullPolicy; got != corev1.PullIfNotPresent {
+		t.Fatalf("default pull policy = %q, want IfNotPresent", got)
+	}
+	spec.ForceImagePull = true
+	resources, err = RenderResources(context, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resources.Deployment.Spec.Template.Spec.Containers[0].ImagePullPolicy; got != corev1.PullAlways {
+		t.Fatalf("forced pull policy = %q, want Always", got)
+	}
+}
+
 func TestRenderResourcesSkipsDisabledConfigAndSecretEntries(t *testing.T) {
 	spec := validTestReleaseSpec()
 	spec.Config = map[string]string{"HYSTERIA_LOG_LEVEL": "debug", "config.yaml": "listen: :8443"}

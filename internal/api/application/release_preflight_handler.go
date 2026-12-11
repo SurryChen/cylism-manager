@@ -54,7 +54,7 @@ func (h *ApplicationHandler) PreflightRelease(c *gin.Context) {
 			checks = append(checks, releasePreflightCheck{Name: name, OK: true, Detail: detail})
 		}
 	}
-	spec, err := h.releaseWorkflow().PrepareTemplateSpec(app, template, version, req.Migration)
+	spec, err := h.releaseWorkflow().PrepareTemplateSpecWithOptions(app, template, version, req.Migration, applicationservice.TemplateReleaseOptions{ForceImagePull: req.ForceImagePull})
 	if err != nil {
 		add("模板与密钥", err, "")
 		apiShared.Success(c, gin.H{"ready": false, "checks": checks})

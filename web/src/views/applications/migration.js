@@ -23,6 +23,7 @@ export function releasePayload(form) {
   return {
     template_id: form.template_id,
     version: form.version,
+    ...(form.force_image_pull ? { force_image_pull: true } : {}),
     ...(form.product_version_id ? { product_version_id: Number(form.product_version_id) } : {}),
   }
 }

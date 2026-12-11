@@ -14,6 +14,7 @@ import (
 )
 
 type releaseRequest struct {
+	ForceImagePull   bool                                 `json:"force_image_pull,omitempty"`
 	Migration        *applicationservice.MigrationRequest `json:"migration,omitempty"`
 	TemplateID       uint                                 `json:"template_id"`
 	ProductVersionID uint                                 `json:"product_version_id,omitempty"`
@@ -104,7 +105,7 @@ func (h *ApplicationHandler) CreateRelease(c *gin.Context) {
 		return
 	}
 	workflow := h.releaseWorkflow()
-	prepared, err := workflow.CreateFromProductVersion(c.Request.Context(), app, template, version, apiShared.UserID(c), req.ProductVersionID, req.Migration)
+	prepared, err := workflow.CreateFromProductVersionWithOptions(c.Request.Context(), app, template, version, apiShared.UserID(c), req.ProductVersionID, req.Migration, applicationservice.TemplateReleaseOptions{ForceImagePull: req.ForceImagePull})
 	if err != nil {
 		if errors.Is(err, applicationservice.ErrReleaseTemplateRead) {
 			apiShared.DBError(c, "读取应用上线模板失败")

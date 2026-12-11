@@ -191,6 +191,10 @@
         <p v-if="releaseForm.product_version_id" class="form-hint">镜像 Tag 将使用 {{ releaseForm.version }}，发布成功后会自动关联到该正式版本。</p>
         <p v-else-if="!releaseProductVersions.length && selectedReleaseTemplate?.default_version && !releaseForm.version" class="form-hint">留空则使用模板默认版本 {{ selectedReleaseTemplate.default_version }}。</p>
       </div>
+      <div class="release-pull-option">
+        <label class="checkbox-label"><input v-model="releaseForm.force_image_pull" type="checkbox" aria-label="重新拉取镜像" />重新拉取镜像</label>
+        <p class="form-hint">适用于同一个 Tag 重新推送了镜像的情况。勾选后，应用和数据库迁移任务都会重新从镜像仓库拉取。</p>
+      </div>
       <p v-if="selectedReleaseTemplate?.spec?.migration?.enabled" class="release-migration-status">数据库迁移目标将从所选镜像自动读取，成功后再更新应用。</p>
       <div v-if="releasePreflight" class="release-preflight"><div v-for="check in releasePreflight.checks" :key="check.name" class="release-preflight-row"><span class="badge" :class="check.ok ? 'badge-online' : 'badge-danger'">{{ check.ok ? '通过' : '待处理' }}</span><strong>{{ check.name }}</strong><span>{{ check.detail }}</span></div></div>
       <div class="modal-actions"><button type="button" class="btn" @click="releaseApp = null">取消</button><button v-if="!releaseTemplates.length" type="button" class="btn btn-primary" @click="openTemplateManagement(releaseApp)">管理模板</button><template v-else><button type="button" class="btn" :disabled="submitting || preflightLoading" @click="checkRelease">{{ preflightLoading ? '检查中...' : '检查配置' }}</button><button class="btn btn-primary" :disabled="submitting || !releasePreflight?.ready">{{ submitting ? '提交中...' : '开始发布' }}</button></template></div>
@@ -391,7 +395,7 @@ async function loadWorkspaceTemplates() {
 }
 
 function newApplicationForm() { return { projectID: 0, environmentID: 0, applicationName: '' } }
-function newReleaseForm() { return { template_id: 0, product_version_id: 0, version_mode: 'formal', version: '' } }
+function newReleaseForm() { return { template_id: 0, product_version_id: 0, version_mode: 'formal', version: '', force_image_pull: false } }
 function releaseBadge(status) { return status === 'succeeded' ? 'badge-online' : status === 'failed' ? 'badge-danger' : 'badge-offline' }
 function releaseLabel(status) { return status === 'succeeded' ? '成功' : status === 'failed' ? '失败' : status === 'migrating' ? '数据库迁移中' : '发布中' }
 function applicationCount(projectID) { return applications.value.filter(app => app.project_id === projectID).length }
@@ -577,7 +581,7 @@ async function checkRelease() {
   releasePreflight.value = null
   try {
     const result = await preflightRelease(appID, payload)
-    if (releaseApp.value?.id === appID && payload.template_id === releaseForm.value.template_id && payload.version === releaseForm.value.version && payload.product_version_id === (releaseForm.value.product_version_id || undefined)) releasePreflight.value = result
+    if (releaseApp.value?.id === appID && payload.template_id === releaseForm.value.template_id && payload.version === releaseForm.value.version && payload.product_version_id === (releaseForm.value.product_version_id || undefined) && Boolean(payload.force_image_pull) === releaseForm.value.force_image_pull) releasePreflight.value = result
   } catch (error) {
     mutationError.value = error.message || '检查发布配置失败'
   } finally {
@@ -622,7 +626,7 @@ watch(() => [props.section, route.query.project_id, route.query.environment_id, 
   if (showRegistries.value) sectionLoadID++
   else void loadSection(props.section)
 }, { immediate: true })
-watch(() => [releaseForm.value.template_id, releaseForm.value.product_version_id, releaseForm.value.version_mode, releaseForm.value.version], () => { releasePreflight.value = null })
+watch(() => [releaseForm.value.template_id, releaseForm.value.product_version_id, releaseForm.value.version_mode, releaseForm.value.version, releaseForm.value.force_image_pull], () => { releasePreflight.value = null })
 </script>
 
 <style scoped>
@@ -634,6 +638,7 @@ watch(() => [releaseForm.value.template_id, releaseForm.value.product_version_id
 .workspace-applications-table-wrap{padding:0 20px 12px}.workspace-applications-table{min-width:760px}.workspace-applications-table th:first-child,.workspace-applications-table td:first-child{min-width:200px;overflow-wrap:anywhere}.workspace-applications-table th:nth-child(2),.workspace-applications-table td:nth-child(2){min-width:120px;white-space:nowrap}.page-header { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--space-16); }
 .page-subtitle { margin:var(--space-4) 0 0; color:var(--text-secondary); font-size:13px; }
 .release-modal { width:min(680px, calc(100vw - 32px)); }.template-summary{display:grid;gap:4px;margin-bottom:var(--space-16);padding:12px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}.template-summary span,.template-summary small,.template-intro{color:var(--text-secondary);font-size:12px}.template-summary strong{overflow-wrap:anywhere;font-size:13px}.template-intro{margin:0 0 var(--space-16)}
+.release-pull-option { margin: 0 0 var(--space-16); }.release-pull-option .form-hint { margin-left: 24px; }
 .release-preflight{display:grid;gap:6px;max-height:210px;overflow:auto;margin-bottom:var(--space-16)}.release-preflight-row{display:grid;grid-template-columns:auto 90px minmax(0,1fr);align-items:start;gap:8px;font-size:12px}.release-preflight-row span:last-child{overflow-wrap:anywhere;color:var(--text-secondary)}
 .compact-input { margin-top:6px; }.unit-input { display:grid; grid-template-columns:minmax(0, 1fr) 86px; gap:6px; }
 .check-row { display:flex; gap:8px; align-items:center; margin:var(--space-12) 0; color:var(--text-secondary); font-size:13px; }

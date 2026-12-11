@@ -50,7 +50,7 @@ func TestReleaseWorkflowCreatesReleaseFromTemplateWithRuntimeCredentials(t *test
 	}
 
 	workflow := NewReleaseWorkflow(st, key, &fakeApplier{})
-	prepared, err := workflow.CreateFromTemplate(context.Background(), app, template, "1.2.3", 9)
+	prepared, err := workflow.CreateFromProductVersionWithOptions(context.Background(), app, template, "1.2.3", 9, 0, nil, TemplateReleaseOptions{ForceImagePull: true})
 	if err != nil {
 		t.Fatalf("CreateFromTemplate: %v", err)
 	}
@@ -66,6 +66,9 @@ func TestReleaseWorkflowCreatesReleaseFromTemplateWithRuntimeCredentials(t *test
 	}
 	if prepared.Spec.DNSNDots == nil || *prepared.Spec.DNSNDots != 1 || snapshot.DNSNDots == nil || *snapshot.DNSNDots != 1 {
 		t.Fatalf("template release lost DNS setting: runtime=%+v snapshot=%+v", prepared.Spec.DNSNDots, snapshot.DNSNDots)
+	}
+	if !prepared.Spec.ForceImagePull || !snapshot.ForceImagePull {
+		t.Fatalf("forced image pull option was not preserved: runtime=%t snapshot=%t", prepared.Spec.ForceImagePull, snapshot.ForceImagePull)
 	}
 	if strings.Contains(prepared.Release.DesiredSpec, "template-secret") || strings.Contains(prepared.Release.DesiredSpec, "registry-password") {
 		t.Fatalf("release snapshot leaked credentials: %s", prepared.Release.DesiredSpec)

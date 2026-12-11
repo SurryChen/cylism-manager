@@ -464,6 +464,7 @@ describe('Applications view', () => {
     const version = releaseModal.querySelector('input[placeholder="1.4.2"]')
     expect(releaseModal.querySelector('[aria-label="数据库迁移目标版本"]')).toBeNull()
     expect(releaseModal.textContent).toContain('数据库迁移目标将从所选镜像自动读取')
+    await releaseModal.querySelector('[aria-label="重新拉取镜像"]').click()
     version.value = '1.2.3'
     version.dispatchEvent(new Event('input'))
     await flushPromises()
@@ -472,8 +473,8 @@ describe('Applications view', () => {
     await releaseModal.querySelector('form').dispatchEvent(new Event('submit'))
     await new Promise(resolve => setTimeout(resolve, 0))
 
-    expect(api.post).toHaveBeenCalledWith('/applications/3/releases', { template_id: 8, version: '1.2.3' })
-    expect(api.post).toHaveBeenCalledWith('/applications/3/releases/preflight', { template_id: 8, version: '1.2.3' })
+    expect(api.post).toHaveBeenCalledWith('/applications/3/releases', { template_id: 8, version: '1.2.3', force_image_pull: true })
+    expect(api.post).toHaveBeenCalledWith('/applications/3/releases/preflight', { template_id: 8, version: '1.2.3', force_image_pull: true })
     wrapper.unmount()
   })
 

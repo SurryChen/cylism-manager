@@ -20,6 +20,15 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
+func defaultImagePullPolicy(image string) corev1.PullPolicy {
+	name := image[strings.LastIndex(image, "/")+1:]
+	separator := strings.LastIndex(name, ":")
+	if separator < 0 || name[separator+1:] == "latest" {
+		return corev1.PullAlways
+	}
+	return corev1.PullIfNotPresent
+}
+
 func RenderResources(context ApplicationContext, spec ReleaseSpec) (*RenderedResources, error) {
 	if issues := ValidateReleaseSpec(spec); len(issues) > 0 {
 		return nil, fmt.Errorf("发布定义无效: %s", issues[0].Message)
@@ -75,6 +84,10 @@ func RenderResources(context ApplicationContext, spec ReleaseSpec) (*RenderedRes
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(spec.Resources.RequestsCPU), corev1.ResourceMemory: resource.MustParse(spec.Resources.RequestsMemory)},
 			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(spec.Resources.LimitsCPU), corev1.ResourceMemory: resource.MustParse(spec.Resources.LimitsMemory)},
 		},
+	}
+	container.ImagePullPolicy = defaultImagePullPolicy(spec.Image)
+	if spec.ForceImagePull {
+		container.ImagePullPolicy = corev1.PullAlways
 	}
 	if enabled, probeType := healthProbeEnabled(spec.Health.ReadinessEnabled, spec.Health.ReadinessType, spec.Health.ReadinessPath); enabled {
 		container.ReadinessProbe = healthProbe(probeType, spec.Health.ReadinessPath, spec.ContainerPort)

@@ -582,7 +582,7 @@ describe('project workspace workflows', () => {
     page.unmount()
   })
 
-  it('shows recorded candidate sources separately from the actual deployment and hides completed tasks', async () => {
+  it('shows only the deployed version in environment rows and hides completed tasks', async () => {
     mocks.get.mockResolvedValue({
       id: 7, name: '代理管理', stage: 'operating',
       links: [{ kind: 'repository', label: '管理台源码', url: 'https://example.com/repo' }],
@@ -603,10 +603,12 @@ describe('project workspace workflows', () => {
     expect(page.get('[aria-label="代码组件"]').text()).toContain('管理台')
     expect(page.get('[aria-label="代码组件"]').text()).toContain('SurryChen/cylism-account')
     expect(page.get('[aria-label="代码组件"]').text()).not.toContain('v1.14.4')
-    expect(page.get('[aria-label="环境概览"]').text()).toContain('testing')
-    expect(page.get('[aria-label="环境概览"]').text()).toContain('v1.13.18')
-    expect(page.get('[aria-label="环境概览"]').text()).toContain('VLESS Reality · v1.14.4')
-    expect(page.get('[aria-label="环境概览"]').text()).toContain('legacy-app')
+    const environmentOverview = page.get('[aria-label="环境概览"]')
+    expect(environmentOverview.text()).toContain('testing')
+    expect(environmentOverview.text()).toContain('v1.13.18')
+    expect(environmentOverview.text()).not.toContain('产品版本 v1.0.0-rc.1')
+    expect(environmentOverview.text()).not.toContain('VLESS Reality · v1.14.4')
+    expect(environmentOverview.text()).toContain('legacy-app')
     expect(page.findAllComponents({ name: 'RouterLink' }).find(link => link.text() === 'testing').props('to')).toEqual({
       path: '/applications', query: { project_id: 12, environment_id: 11, return_to: '/projects/12?tab=overview' },
     })

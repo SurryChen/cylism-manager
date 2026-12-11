@@ -75,10 +75,14 @@ func TestMigrationFailureStopsBeforeWorkloadApply(t *testing.T) {
 func TestMigrationJobIsIsolatedAndDoesNotAutomaticallyRetry(t *testing.T) {
 	spec := testMigrationSpec()
 	spec.Args = []string{"serve"}
+	spec.ForceImagePull = true
 	app := ApplicationContext{ProjectName: "p", EnvironmentName: "prod", Namespace: "apps", ApplicationName: "orders", ReleaseSequence: 2}
 	job, resources, err := renderMigrationJob(app, spec)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := job.Spec.Template.Spec.Containers[0].ImagePullPolicy; got != corev1.PullAlways {
+		t.Fatalf("forced migration image pull policy = %q, want Always", got)
 	}
 	pod := job.Spec.Template.Spec
 	container := pod.Containers[0]
@@ -151,12 +155,16 @@ func TestMigrationTargetCanBeResolvedFromImage(t *testing.T) {
 func TestMigrationTargetProbeUsesSelectedImageWithoutDatabaseCredentials(t *testing.T) {
 	spec := testMigrationSpec()
 	spec.Migration.Target = ""
+	spec.ForceImagePull = true
 	app := ApplicationContext{ProjectName: "p", EnvironmentName: "prod", Namespace: "apps", ApplicationName: "orders", ReleaseSequence: 2}
 	job, resources, err := renderMigrationJob(app, spec, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	container := job.Spec.Template.Spec.Containers[0]
+	if container.ImagePullPolicy != corev1.PullAlways {
+		t.Fatalf("target probe image pull policy = %q, want Always", container.ImagePullPolicy)
+	}
 	if job.Name != migrationTargetResourceName(app) || len(container.Args) != 1 || container.Args[0] != "target" {
 		t.Fatalf("unexpected target probe job: %s args=%v", job.Name, container.Args)
 	}

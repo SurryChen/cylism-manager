@@ -18,6 +18,12 @@ describe('migration configuration', () => {
   const form = { template_id: 2, product_version_id: 17, version: 'v1.0.0' }
   expect(releasePayload(form)).toEqual({ template_id: 2, version: 'v1.0.0', product_version_id: 17 })
  })
+ it('includes force_image_pull only when selected', () => {
+  const form = { template_id: 4, version: '0.0.1', force_image_pull: true }
+  expect(releasePayload(form)).toEqual({ template_id: 4, version: '0.0.1', force_image_pull: true })
+  form.force_image_pull = false
+  expect(releasePayload(form)).toEqual({ template_id: 4, version: '0.0.1' })
+ })
  it('reveals editable configuration only when enabled', async () => {
   const form = reactive(migrationForm())
   const wrapper = mount(MigrationConfigurationEditor, { props: { form } })
