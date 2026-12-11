@@ -173,10 +173,7 @@ func TestQueueProvisionEncryptsGeneratedCredentialsAndBindsTemplate(t *testing.T
 	if err := service.store.DB().Create(&instance).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := service.store.DB().Create(&model.EnvironmentDatabaseBinding{EnvironmentID: environment.ID, InstanceID: instance.ID}).Error; err != nil {
-		t.Fatal(err)
-	}
-	task, err := service.Queue(context.Background(), Request{Kind: "provision", EnvironmentID: environment.ID, NodeName: "worker", ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE"})
+	task, err := service.Queue(context.Background(), Request{Kind: "provision", EnvironmentID: environment.ID, DatabaseInstanceID: instance.ID, NodeName: "worker", ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +220,6 @@ func TestQueueProvisionCanTargetAnExistingDatabaseOnAnotherInstance(t *testing.T
 	mustCreate(t, service, &oldInstance)
 	newInstance := model.DatabaseInstance{Name: "new", Mode: "external", Host: "new.mysql.internal", Port: 3306, Status: "registered"}
 	mustCreate(t, service, &newInstance)
-	mustCreate(t, service, &model.EnvironmentDatabaseBinding{EnvironmentID: environment.ID, InstanceID: oldInstance.ID})
 	mustCreate(t, service, &model.DatabaseBinding{InstanceID: oldInstance.ID, ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE", DatabaseName: "old_ai", Username: "svc_cylism_ai"})
 	task, err := service.Queue(context.Background(), Request{
 		Kind: "provision", EnvironmentID: environment.ID, DatabaseInstanceID: newInstance.ID,

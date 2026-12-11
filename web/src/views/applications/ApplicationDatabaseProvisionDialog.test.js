@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import SelectMenu from '../../components/SelectMenu.vue'
 import ApplicationDatabaseProvisionDialog from './ApplicationDatabaseProvisionDialog.vue'
 
-const api = vi.hoisted(() => ({ createDatabaseOperation: vi.fn(), getDatabaseExecutionNodes: vi.fn(), getEnvironmentDatabaseBinding: vi.fn(), getDatabases: vi.fn() }))
+const api = vi.hoisted(() => ({ createDatabaseOperation: vi.fn(), getDatabaseExecutionNodes: vi.fn(), getLegacyEnvironmentDatabaseDefault: vi.fn(), getDatabases: vi.fn() }))
 vi.mock('../../api/databases.js', () => api)
 
 const wrappers = []
@@ -22,7 +22,7 @@ function render() {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  api.getEnvironmentDatabaseBinding.mockResolvedValue({ instance: { id: 1, name: '生产 MySQL', host: 'mysql.database.svc', port: 3306 } })
+  api.getLegacyEnvironmentDatabaseDefault.mockResolvedValue({ instance: { id: 1, name: '生产 MySQL', host: 'mysql.database.svc', port: 3306 } })
   api.getDatabases.mockResolvedValue([
     { id: 1, name: '生产 MySQL', mode: 'managed', cluster_id: 5, status: 'ready', host: 'mysql.database.svc', port: 3306 },
     { id: 2, name: '迁移目标 RDS', mode: 'external', status: 'registered', admin_username: 'manager', host: 'rds.internal', port: 3306 },
@@ -42,7 +42,7 @@ describe('application database provisioning', () => {
     const wrapper = render()
     await flushPromises()
 
-    expect(api.getEnvironmentDatabaseBinding).toHaveBeenCalledWith(7)
+    expect(api.getLegacyEnvironmentDatabaseDefault).toHaveBeenCalledWith(7)
     expect(api.getDatabaseExecutionNodes).toHaveBeenCalledWith(5)
     expect(wrapper.text()).toContain('生产 MySQL')
     expect(wrapper.text()).toContain('cylism_ai')
@@ -53,13 +53,13 @@ describe('application database provisioning', () => {
 
     expect(api.createDatabaseOperation).toHaveBeenCalledWith({
       kind: 'provision', environment_id: 7, node_name: 'worker-a',
-      database_instance_id: 1, application_id: 19, template_id: 3, prefix: 'DATABASE', use_existing_database: false, use_existing_account: false,
+      database_instance_id: 1, application_id: 19, template_id: 3, prefix: 'DATABASE', database_user: 'svc_cylism_ai', use_existing_database: false, use_existing_account: false,
     })
     expect(wrapper.emitted('created')).toEqual([[42]])
   })
 
   it('uses an existing migrated schema without renaming or dropping its data', async () => {
-    api.getEnvironmentDatabaseBinding.mockResolvedValueOnce({ instance: { id: 1, name: '生产 MySQL', host: 'mysql.database.svc', port: 3306 } })
+    api.getLegacyEnvironmentDatabaseDefault.mockResolvedValueOnce({ instance: { id: 1, name: '生产 MySQL', host: 'mysql.database.svc', port: 3306 } })
     const wrapper = render()
     await flushPromises()
     const instanceSelect = wrapper.findComponent(SelectMenu)

@@ -20,16 +20,18 @@ import (
 )
 
 type deploymentTemplateInfo struct {
-	ID             uint                           `json:"id"`
-	ApplicationID  uint                           `json:"application_id"`
-	Name           string                         `json:"name"`
-	Description    string                         `json:"description"`
-	Enabled        bool                           `json:"enabled"`
-	DefaultVersion string                         `json:"default_version"`
-	IsDefault      bool                           `json:"is_default"`
-	Revision       uint                           `json:"revision"`
-	Spec           applicationservice.ReleaseSpec `json:"spec"`
-	UpdatedAt      time.Time                      `json:"updated_at"`
+	ID                   uint                           `json:"id"`
+	ApplicationID        uint                           `json:"application_id"`
+	Name                 string                         `json:"name"`
+	Description          string                         `json:"description"`
+	Enabled              bool                           `json:"enabled"`
+	DefaultVersion       string                         `json:"default_version"`
+	IsDefault            bool                           `json:"is_default"`
+	Revision             uint                           `json:"revision"`
+	Spec                 applicationservice.ReleaseSpec `json:"spec"`
+	DatabaseBinding      *model.DatabaseBinding         `json:"database_binding,omitempty"`
+	DatabaseInstanceName string                         `json:"database_instance_name,omitempty"`
+	UpdatedAt            time.Time                      `json:"updated_at"`
 }
 
 type deploymentTemplateRequest struct {
@@ -65,6 +67,20 @@ func (h *ApplicationHandler) ListDeploymentTemplates(c *gin.Context) {
 		info, err := deploymentTemplateFromModel(&templates[index], app.DefaultDeploymentTemplateID)
 		if err != nil {
 			apiShared.DBError(c, "读取应用上线模板失败")
+			return
+		}
+		binding, bindingErr := h.applications.GetDatabaseBindingForTemplate(templates[index].ID)
+		if bindingErr == nil {
+			info.DatabaseBinding = binding
+			instance, instanceErr := h.applications.GetDatabaseInstance(binding.InstanceID)
+			if instanceErr == nil {
+				info.DatabaseInstanceName = instance.Name
+			} else if !errors.Is(instanceErr, gorm.ErrRecordNotFound) {
+				apiShared.DBError(c, "读取模板数据库实例失败")
+				return
+			}
+		} else if !errors.Is(bindingErr, gorm.ErrRecordNotFound) {
+			apiShared.DBError(c, "读取模板数据库绑定失败")
 			return
 		}
 		infos = append(infos, *info)

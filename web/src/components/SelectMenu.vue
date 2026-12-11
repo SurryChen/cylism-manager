@@ -209,8 +209,8 @@ onBeforeUnmount(() => {
 .select-menu-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-menu-value.is-placeholder { color: var(--text-muted); }
 .select-menu-native { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-.select-menu-options { position: fixed; z-index: 1300; display: grid; width: max-content; max-height: 260px; gap: 2px; overflow-y: auto; padding: 5px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-raised); box-shadow: var(--shadow); backdrop-filter: blur(24px) saturate(140%); }
-.select-menu-list { display: grid; gap: 2px; }
+.select-menu-options { position: fixed; z-index: 1300; display: grid; grid-template-rows: minmax(0,1fr); width: max-content; max-height: min(260px, calc(100vh - 16px)); gap: 2px; overflow: hidden; padding: 5px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-raised); box-shadow: var(--shadow); backdrop-filter: blur(24px) saturate(140%); }
+.select-menu-list { display: grid; min-height: 0; gap: 2px; overflow-y: auto; overscroll-behavior: contain; }
 .select-menu-searchable { grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--space-4); overflow: hidden; }
 .select-menu-searchable .select-menu-list { min-width: 0; overflow-y: auto; overscroll-behavior: contain; }
 .select-menu-searchable input { min-height: var(--button-height); font-size: 12px; }

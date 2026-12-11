@@ -34,7 +34,6 @@
             </div>
           </div>
           <div class="workspace-toolbar-actions">
-            <button v-if="workspaceReady && workspaceEnvironment?.cluster_id" type="button" class="btn btn-sm" data-testid="workspace-database-binding" @click="showEnvironmentDatabaseBinding = true">{{ workspaceDatabaseInstance ? `数据库 · ${workspaceDatabaseInstance.name}` : '绑定数据库' }}</button>
             <button
               v-if="workspaceProject && workspaceEnvironment?.cluster_id !== 0"
               type="button"
@@ -111,8 +110,6 @@
     </template>
 
     <ApplicationCopyDialog v-if="showApplicationCopy && workspaceEnvironment" :key="workspaceEnvironmentID" :project-id="workspaceProjectID" :target="workspaceEnvironment" :environments="copySourceEnvironments" @close="showApplicationCopy = false" @copied="onApplicationCopied" />
-    <EnvironmentDatabaseBindingDialog :open="showEnvironmentDatabaseBinding" :environment="workspaceEnvironment" @close="showEnvironmentDatabaseBinding = false" @saved="onEnvironmentDatabaseSaved" @task="openEnvironmentDatabaseTask" />
-    <DatabaseTaskDialog :open="Boolean(environmentDatabaseTaskID)" :task-id="environmentDatabaseTaskID" :resources="[]" :clusters="[]" @close="environmentDatabaseTaskID = 0" />
     <BaseModal teleport :open="showCreateMenu" title="新建应用" @close="showCreateMenu = false">
       <p v-if="!canCreateInWorkspace" class="form-hint">选择该项目下已绑定集群的环境后，即可创建或导入应用。</p>
       <template #actions>
@@ -218,7 +215,6 @@ import { useRoute, useRouter } from 'vue-router'
 import PageBackLink from '../../components/PageBackLink.vue'
 import { deploymentReturnPath } from './deployment-navigation.js'
 import { getClusters } from '../../api/clusters.js'
-import { getEnvironmentDatabaseBinding } from '../../api/databases.js'
 import {
   createApplication as createApplicationRequest,
   createProject,
@@ -249,8 +245,6 @@ import SurfaceCard from '../../components/SurfaceCard.vue'
 import BaseModal from '../../components/BaseModal.vue'
 import ImageRegistries from './ImageRegistries.vue'
 import ApplicationCopyDialog from './ApplicationCopyDialog.vue'
-import EnvironmentDatabaseBindingDialog from './EnvironmentDatabaseBindingDialog.vue'
-import DatabaseTaskDialog from '../cloud/DatabaseTaskDialog.vue'
 
 const props = defineProps({ section: { type: String, default: 'workspace' } })
 const router = useRouter()
@@ -270,9 +264,6 @@ const submitting = ref(false)
 const showCreate = ref(false)
 const showCreateMenu = ref(false)
 const showApplicationCopy = ref(false)
-const showEnvironmentDatabaseBinding = ref(false)
-const environmentDatabaseTaskID = ref(0)
-const workspaceDatabaseInstance = ref(null)
 const showProjectModal = ref(false)
 const editingProject = ref(null)
 const projectDeleteTarget = ref(null)
@@ -323,26 +314,6 @@ const transferredEnvironments = computed(() => workspaceProject.value?.transferr
 const workspaceUsesTransferredEnvironment = computed(() => transferredEnvironments.value.some(item => item.id === workspaceEnvironmentID.value))
 const availableWorkspaceEnvironments = computed(() => [...(workspaceProject.value?.environments || []), ...transferredEnvironments.value])
 const workspaceEnvironment = computed(() => availableWorkspaceEnvironments.value.find(item => item.id === workspaceEnvironmentID.value) || null)
-let databaseBindingRequest = 0
-async function loadWorkspaceDatabaseBinding() {
-  const environmentID = workspaceEnvironmentID.value
-  const request = ++databaseBindingRequest
-  workspaceDatabaseInstance.value = null
-  if (!environmentID) return
-  try {
-    const result = await getEnvironmentDatabaseBinding(environmentID)
-    if (request === databaseBindingRequest && environmentID === workspaceEnvironmentID.value) workspaceDatabaseInstance.value = result?.instance || null
-  } catch (error) {
-    if (request === databaseBindingRequest && environmentID === workspaceEnvironmentID.value) readError.value = error.message || '读取环境数据库绑定失败'
-  }
-}
-function onEnvironmentDatabaseSaved() {
-  void loadWorkspaceDatabaseBinding()
-}
-function openEnvironmentDatabaseTask(taskID) {
-  environmentDatabaseTaskID.value = Number(taskID) || 0
-}
-watch(workspaceEnvironmentID, () => { void loadWorkspaceDatabaseBinding() }, { immediate: true })
 const copySourceEnvironments = computed(() => workspaceEnvironment.value?.cluster_id ? (workspaceProject.value?.environments || []).filter(item => (
   item.id !== workspaceEnvironmentID.value && (item.cluster_id !== workspaceEnvironment.value.cluster_id || item.namespace !== workspaceEnvironment.value.namespace)
 )) : [])

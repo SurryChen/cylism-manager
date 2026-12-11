@@ -33,7 +33,6 @@ type Request struct {
 	ApplicationID                 uint                          `json:"application_id,omitempty"`
 	EnvironmentID                 uint                          `json:"environment_id,omitempty"`
 	DatabaseInstanceID            uint                          `json:"database_instance_id,omitempty"`
-	EnvironmentDatabaseInstanceID uint                          `json:"environment_database_instance_id,omitempty"`
 	TemplateID                    uint                          `json:"template_id,omitempty"`
 	TemplateRevision              uint                          `json:"template_revision,omitempty"`
 	Prefix                        string                        `json:"prefix,omitempty"`
@@ -42,7 +41,6 @@ type Request struct {
 	DatabasePassword              string                        `json:"database_password,omitempty"`
 	UseExistingDatabase           bool                          `json:"use_existing_database,omitempty"`
 	UseExistingAccount            bool                          `json:"use_existing_account,omitempty"`
-	Applications                  []ProvisionApplicationRequest `json:"applications,omitempty"`
 	CPULimit                      string                        `json:"cpu_limit,omitempty"`
 	MemoryLimit                   string                        `json:"memory_limit,omitempty"`
 	Kind                          string                        `json:"kind"`
@@ -96,8 +94,8 @@ type provisionInput struct {
 }
 
 type ProvisionApplicationRequest struct {
-	ApplicationID uint `json:"application_id"`
-	TemplateID    uint `json:"template_id"`
+	ApplicationID uint
+	TemplateID    uint
 }
 
 func Phases(kind string) []string {

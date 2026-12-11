@@ -94,33 +94,10 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 			return nil, fmt.Errorf("数据库任务集群与应用环境集群不一致")
 		}
 		req.ClusterID = environment.ClusterID
-		if req.DatabaseInstanceID != 0 {
-			req.Target = Reference(req.DatabaseInstanceID)
-		} else {
-			var binding model.EnvironmentDatabaseBinding
-			if err := s.store.DB().Where("environment_id = ?", environment.ID).First(&binding).Error; err != nil {
-				return nil, fmt.Errorf("请先为应用环境绑定 MySQL 实例")
-			}
-			if req.EnvironmentDatabaseInstanceID != 0 && binding.InstanceID != req.EnvironmentDatabaseInstanceID {
-				return nil, fmt.Errorf("环境数据库实例已变更，请重新绑定并检查")
-			}
-			req.Target = Reference(binding.InstanceID)
+		if req.DatabaseInstanceID == 0 {
+			return nil, fmt.Errorf("请选择应用模板要绑定的数据库实例")
 		}
-		if req.ApplicationID == 0 && len(req.Applications) == 0 {
-			var apps []model.Application
-			if err := s.store.DB().Where("environment_id = ?", environment.ID).Order("id").Find(&apps).Error; err != nil {
-				return nil, fmt.Errorf("读取环境应用失败")
-			}
-			for _, app := range apps {
-				var templates []model.ApplicationDeploymentTemplate
-				if err := s.store.DB().Where("application_id = ? AND enabled = ?", app.ID, true).Order("id asc").Find(&templates).Error; err != nil {
-					return nil, fmt.Errorf("读取应用上线模板失败")
-				}
-				if len(templates) > 0 {
-					req.Applications = append(req.Applications, ProvisionApplicationRequest{ApplicationID: app.ID, TemplateID: templates[0].ID})
-				}
-			}
-		}
+		req.Target = Reference(req.DatabaseInstanceID)
 	}
 	if req.ClusterID == 0 || strings.TrimSpace(req.NodeName) == "" {
 		return nil, fmt.Errorf("请选择执行集群与节点；只检查该执行位置")
@@ -171,7 +148,7 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 		return nil, fmt.Errorf("MySQL 复制账号密码不能超过 32 字节，请使用专用复制账号")
 	}
 	if req.Kind == "provision" {
-		if (req.ApplicationID == 0 || req.TemplateID == 0) && len(req.Applications) == 0 {
+		if req.ApplicationID == 0 || req.TemplateID == 0 {
 			return nil, fmt.Errorf("请选择应用和上线模板")
 		}
 		if req.Prefix == "" {
@@ -360,20 +337,10 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					if e = AssertNoReplication(tx, req.Target); e != nil {
 						return e
 					}
-					applications := req.Applications
-					if len(applications) == 0 {
-						applications = []ProvisionApplicationRequest{{ApplicationID: req.ApplicationID, TemplateID: req.TemplateID}}
-					}
-					if req.EnvironmentID != 0 && req.DatabaseInstanceID == 0 {
-						environmentRef := fmt.Sprintf("environment-database:%d", req.EnvironmentID)
-						if e = AssertUnlocked(tx, environmentRef); e != nil {
-							return e
-						}
-						refs = append(refs, environmentRef)
-					}
-					input.Provisions = make([]provisionInput, 0, len(applications))
+					selected := ProvisionApplicationRequest{ApplicationID: req.ApplicationID, TemplateID: req.TemplateID}
+					input.Provisions = make([]provisionInput, 0, 1)
 					singleTemplateRevision := uint(0)
-					for _, selected := range applications {
+					{
 						var app model.Application
 						if e = tx.Preload("Environment").First(&app, selected.ApplicationID).Error; e != nil {
 							return fmt.Errorf("应用不存在")
@@ -406,11 +373,8 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 						if req.ApplicationID != 0 && req.UseExistingDatabase && req.DatabaseName != "" {
 							databaseName = req.DatabaseName
 						}
-						if req.ApplicationID != 0 && req.UseExistingAccount {
+						if req.ApplicationID != 0 && (req.UseExistingAccount || (existing.ID != 0 && existing.InstanceID == target.ID && req.DatabaseUser != "")) {
 							username = req.DatabaseUser
-						}
-						if existing.ID != 0 && existing.InstanceID == target.ID && existing.DatabaseName == databaseName {
-							return fmt.Errorf("%s：该模板已绑定此数据库", app.Name)
 						}
 						var nameBinding model.DatabaseBinding
 						e = tx.Where("instance_id = ? AND (database_name = ? OR username = ?) AND template_id <> ?", target.ID, databaseName, username, template.ID).First(&nameBinding).Error
@@ -443,13 +407,11 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 							}
 						}
 						input.Provisions = append(input.Provisions, provisionInput{ApplicationID: app.ID, TemplateID: template.ID, Prefix: req.Prefix, DatabaseName: databaseName, Username: username, Password: password, UseExistingDatabase: req.UseExistingDatabase || req.ApplicationID == 0, RequireExistingDatabase: req.ApplicationID != 0 && req.UseExistingDatabase, UseExistingAccount: req.ApplicationID != 0 && req.UseExistingAccount, AppHost: appHost, AppPort: appPort})
-						if len(applications) == 1 {
-							singleTemplateRevision = template.Revision
-						}
+						singleTemplateRevision = template.Revision
 						refs = append(refs, fmt.Sprintf("template:%d", template.ID))
 					}
 					if len(input.Provisions) == 0 {
-						return fmt.Errorf("环境内应用数据库已接入，无需重复初始化")
+						return fmt.Errorf("所选模板没有需要初始化的数据库")
 					}
 					if len(input.Provisions) == 1 {
 						input.Provision = &input.Provisions[0]

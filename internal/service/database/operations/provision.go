@@ -77,9 +77,6 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return err
 	}
-	if err == nil && existing.InstanceID == taskTargetID(task) && existing.DatabaseName == provision.DatabaseName {
-		return fmt.Errorf("上线模板已绑定当前数据库，未覆盖现有绑定")
-	}
 	var spec application.ReleaseSpec
 	if err = json.Unmarshal([]byte(template.Spec), &spec); err != nil {
 		return fmt.Errorf("读取上线模板配置失败")

@@ -1,7 +1,7 @@
 <template>
   <BaseModal :open="open" title="接入数据库" size="medium" teleport @close="close">
     <div class="database-provision-form">
-      <p class="form-hint">为 {{ application?.name }} · {{ template?.name }} 选择数据库目标。任务会为应用单独创建账号并授权，连接密码加密注入此模板。</p>
+      <p class="form-hint">为 {{ application?.name }} · {{ template?.name }} 绑定数据库实例、数据库和应用账号。绑定完成后发布此模板，应用才会使用新连接。</p>
       <EmptyState v-if="loading" variant="loading" message="正在读取数据库实例与执行节点..." />
       <template v-else-if="selectedInstance">
         <label class="form-group"><span class="form-label">数据库实例</span><SelectMenu v-model.number="databaseInstanceID" aria-label="目标数据库实例" :options="instanceOptions" :disabled="submitting" /></label>
@@ -16,7 +16,7 @@
         <div v-else class="database-name-preview"><span class="form-label">{{ useExistingDatabase ? '将创建的应用账号' : '将创建的数据库与账号' }}</span><code v-if="!useExistingDatabase">{{ generatedDatabaseName }}</code><code>{{ generatedUsername }}</code></div>
         <p class="form-hint">{{ useExistingDatabase ? useExistingAccount ? 'Manager 会验证该账号能访问指定数据库，并将凭据加密注入模板。平台不会修改该账号或授权。库内数据不会迁移、覆盖或删除。' : 'Manager 会验证指定数据库存在，再创建应用账号并仅授权访问该库。库内数据不会迁移、覆盖或删除。' : 'Manager 会按应用名创建数据库和独立账号。' }}任务完成后需发布此模板，应用才会使用新连接。</p>
       </template>
-      <p v-else-if="!loading" class="form-hint">当前环境没有可用于应用接入的数据库实例。请先登记或部署 MySQL，并配置管理凭据。</p>
+      <p v-else-if="!loading" class="form-hint">没有可用于应用的数据库实例。请先登记或部署 MySQL；由 Manager 创建账号时还需配置实例管理凭据。</p>
     </div>
     <template #actions>
       <button class="btn" type="button" :disabled="submitting" @click="close">取消</button>
@@ -28,7 +28,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { createDatabaseOperation, getDatabaseExecutionNodes, getDatabases, getEnvironmentDatabaseBinding } from '../../api/databases.js'
+import { createDatabaseOperation, getDatabaseExecutionNodes, getDatabases, getLegacyEnvironmentDatabaseDefault } from '../../api/databases.js'
 import BaseModal from '../../components/BaseModal.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
@@ -67,7 +67,7 @@ const availableInstances = computed(() => instances.value.filter(item => {
 const selectedInstance = computed(() => availableInstances.value.find(item => Number(item.id) === databaseInstanceID.value) || null)
 const instanceOptions = computed(() => availableInstances.value.map(item => ({
   value: item.id,
-  label: `${item.name}${Number(item.id) === Number(environmentBinding.value?.instance?.id) ? ' · 环境默认' : ''}`,
+  label: `${item.name}${Number(item.id) === Number(environmentBinding.value?.instance?.id) ? ' · 原环境默认' : ''}`,
   description: `${item.host}:${item.port}`,
 })))
 function reset() {
@@ -100,15 +100,21 @@ watch(() => props.open, async open => {
   loading.value = true
   try {
     const [binding, instanceList, nodes] = await Promise.all([
-      getEnvironmentDatabaseBinding(props.application.environment_id),
+      getLegacyEnvironmentDatabaseDefault(props.application.environment_id),
       getDatabases(),
       getDatabaseExecutionNodes(environmentClusterID.value),
     ])
     if (current !== requestID) return
     environmentBinding.value = binding
     instances.value = instanceList || []
-    const boundID = Number(binding?.instance?.id) || 0
+    const currentBinding = props.template?.database_binding
+    const boundID = Number(currentBinding?.instance_id || binding?.instance?.id) || 0
     databaseInstanceID.value = availableInstances.value.some(item => Number(item.id) === boundID) ? boundID : Number(availableInstances.value[0]?.id) || 0
+    if (currentBinding) {
+      useExistingDatabase.value = true
+      databaseName.value = currentBinding.database_name || ''
+      databaseUsername.value = currentBinding.username || generatedUsername.value
+    }
     executionNode.value = [...(nodes || [])].filter(node => node.database_allowed).sort((left, right) => left.name.localeCompare(right.name))[0]?.name || ''
     if (!executionNode.value) error.value = '当前环境集群没有可运行数据库任务的节点'
   } catch (cause) {
@@ -149,6 +155,7 @@ async function submit() {
       application_id: props.application.id,
       template_id: props.template.id,
       prefix: 'DATABASE',
+      database_user: databaseUsername.value.trim(),
       use_existing_database: useExistingDatabase.value,
       use_existing_account: useExistingAccount.value,
       ...(useExistingAccount.value ? { database_user: databaseUsername.value.trim(), database_password: databasePassword.value } : {}),

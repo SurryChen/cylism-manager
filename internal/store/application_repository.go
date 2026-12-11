@@ -414,6 +414,12 @@ func (s *Store) GetDatabaseBindingForTemplate(templateID uint) (*model.DatabaseB
 	return &binding, err
 }
 
+func (s *Store) GetDatabaseInstance(id uint) (*model.DatabaseInstance, error) {
+	var instance model.DatabaseInstance
+	err := s.db.First(&instance, id).Error
+	return &instance, err
+}
+
 func (s *Store) GetDefaultApplicationDeploymentTemplate(applicationID uint) (*model.ApplicationDeploymentTemplate, error) {
 	var application model.Application
 	if err := s.db.First(&application, applicationID).Error; err != nil {

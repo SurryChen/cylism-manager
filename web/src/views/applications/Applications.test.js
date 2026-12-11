@@ -265,7 +265,7 @@ describe('Applications view', () => {
     await flushPromises()
 
     const workspaceCard = wrapper.get('[data-testid="workspace-list"]')
-    expect(workspaceCard.findAll('.workspace-toolbar-actions button').map(button => button.text())).toEqual(['绑定数据库', '管理项目环境', '新建应用'])
+    expect(workspaceCard.findAll('.workspace-toolbar-actions button').map(button => button.text())).toEqual(['管理项目环境', '新建应用'])
     await wrapper.findAll('button').find(button => button.text() === '新建应用').trigger('click')
     Array.from(document.body.querySelectorAll('.base-modal-actions button')).find(button => button.textContent === '从模板导入').click()
     await flushPromises()
