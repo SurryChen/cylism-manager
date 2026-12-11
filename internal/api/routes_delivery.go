@@ -173,6 +173,8 @@ func registerDeliveryRoutes(r *gin.Engine, apiGroup *gin.RouterGroup, h delivery
 		databases.GET("/operations/:taskID", h.database.DatabaseOperationDetail)
 		databases.POST("/operations/:taskID/actions", h.database.ControlDatabaseOperation)
 		databases.GET("/replications", h.database.ListDatabaseReplications)
+		databases.GET("/environments/:environmentID/binding", h.database.GetEnvironmentDatabaseBinding)
+		databases.PUT("/environments/:environmentID/binding", h.database.SetEnvironmentDatabaseBinding)
 		databases.PUT("/:id/admin", h.database.UpdateDatabaseAdmin)
 		databases.PUT("/:id/monitor", h.database.ConfigureDatabaseMonitor)
 		databases.GET("/:id/metrics", h.database.DatabaseMetrics)

@@ -74,6 +74,50 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 	if len(s.key) != 32 {
 		return nil, fmt.Errorf("平台加密密钥未配置")
 	}
+	if req.Kind == "provision" {
+		if req.EnvironmentID == 0 {
+			var app model.Application
+			if err := s.store.DB().Preload("Environment").First(&app, req.ApplicationID).Error; err != nil {
+				return nil, fmt.Errorf("应用不存在")
+			}
+			req.EnvironmentID = app.EnvironmentID
+			req.ClusterID = app.Environment.ClusterID
+		}
+		var environment model.Environment
+		if err := s.store.DB().First(&environment, req.EnvironmentID).Error; err != nil {
+			return nil, fmt.Errorf("应用环境不存在")
+		}
+		if environment.ClusterID == 0 {
+			return nil, fmt.Errorf("应用环境尚未关联 Kubernetes 集群")
+		}
+		if req.ClusterID != 0 && req.ClusterID != environment.ClusterID {
+			return nil, fmt.Errorf("数据库任务集群与应用环境集群不一致")
+		}
+		var binding model.EnvironmentDatabaseBinding
+		if err := s.store.DB().Where("environment_id = ?", environment.ID).First(&binding).Error; err != nil {
+			return nil, fmt.Errorf("请先为应用环境绑定 MySQL 实例")
+		}
+		if req.EnvironmentDatabaseInstanceID != 0 && binding.InstanceID != req.EnvironmentDatabaseInstanceID {
+			return nil, fmt.Errorf("环境数据库实例已变更，请重新绑定并检查")
+		}
+		req.ClusterID = environment.ClusterID
+		req.Target = Reference(binding.InstanceID)
+		if req.ApplicationID == 0 && len(req.Applications) == 0 {
+			var apps []model.Application
+			if err := s.store.DB().Where("environment_id = ?", environment.ID).Order("id").Find(&apps).Error; err != nil {
+				return nil, fmt.Errorf("读取环境应用失败")
+			}
+			for _, app := range apps {
+				var templates []model.ApplicationDeploymentTemplate
+				if err := s.store.DB().Where("application_id = ? AND enabled = ?", app.ID, true).Order("id asc").Find(&templates).Error; err != nil {
+					return nil, fmt.Errorf("读取应用上线模板失败")
+				}
+				if len(templates) > 0 {
+					req.Applications = append(req.Applications, ProvisionApplicationRequest{ApplicationID: app.ID, TemplateID: templates[0].ID})
+				}
+			}
+		}
+	}
 	if req.ClusterID == 0 || strings.TrimSpace(req.NodeName) == "" {
 		return nil, fmt.Errorf("请选择执行集群与节点；只检查该执行位置")
 	}
@@ -123,7 +167,7 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 		return nil, fmt.Errorf("MySQL 复制账号密码不能超过 32 字节，请使用专用复制账号")
 	}
 	if req.Kind == "provision" {
-		if req.ApplicationID == 0 || req.TemplateID == 0 {
+		if (req.ApplicationID == 0 || req.TemplateID == 0) && len(req.Applications) == 0 {
 			return nil, fmt.Errorf("请选择应用和上线模板")
 		}
 		if req.Prefix == "" {
@@ -284,54 +328,82 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					if e = AssertNoReplication(tx, req.Target); e != nil {
 						return e
 					}
-					var app model.Application
-					if e = tx.Preload("Environment").First(&app, req.ApplicationID).Error; e != nil {
-						return fmt.Errorf("应用不存在")
+					applications := req.Applications
+					if len(applications) == 0 {
+						applications = []ProvisionApplicationRequest{{ApplicationID: req.ApplicationID, TemplateID: req.TemplateID}}
 					}
-					if app.Environment.ClusterID == 0 {
-						return fmt.Errorf("应用目标环境尚未关联 Kubernetes 集群")
+					if req.EnvironmentID != 0 {
+						environmentRef := fmt.Sprintf("environment-database:%d", req.EnvironmentID)
+						if e = AssertUnlocked(tx, environmentRef); e != nil {
+							return e
+						}
+						refs = append(refs, environmentRef)
 					}
-					var template model.ApplicationDeploymentTemplate
-					if e = tx.Where("id = ? AND application_id = ? AND enabled = ?", req.TemplateID, app.ID, true).First(&template).Error; e != nil {
-						return fmt.Errorf("上线模板不存在或已停用")
+					input.Provisions = make([]provisionInput, 0, len(applications))
+					singleTemplateRevision := uint(0)
+					for _, selected := range applications {
+						var app model.Application
+						if e = tx.Preload("Environment").First(&app, selected.ApplicationID).Error; e != nil {
+							return fmt.Errorf("应用不存在")
+						}
+						if app.EnvironmentID != req.EnvironmentID || app.Environment.ClusterID == 0 {
+							return fmt.Errorf("应用目标环境与数据库任务环境不一致")
+						}
+						var template model.ApplicationDeploymentTemplate
+						if e = tx.Where("id = ? AND application_id = ? AND enabled = ?", selected.TemplateID, app.ID, true).First(&template).Error; e != nil {
+							return fmt.Errorf("%s：上线模板不存在或已停用", app.Name)
+						}
+						var existing model.DatabaseBinding
+						e = tx.Where("template_id = ?", template.ID).First(&existing).Error
+						if e == nil {
+							if existing.InstanceID == target.ID {
+								continue
+							}
+							return fmt.Errorf("%s：模板已绑定其他数据库，请先迁移并解除旧绑定", app.Name)
+						}
+						if !errors.Is(e, gorm.ErrRecordNotFound) {
+							return e
+						}
+						if target.Mode == "managed" && target.ClusterID != app.Environment.ClusterID {
+							return fmt.Errorf("应用与独立 MySQL 必须位于同一 Kubernetes 集群")
+						}
+						appHost, appPort, addressErr := s.endpointAddress(tx, &target, app.Environment.ClusterID)
+						if addressErr != nil {
+							return addressErr
+						}
+						databaseName, username, nameErr := databaseNamesForFlow(app.Name)
+						if nameErr != nil {
+							return nameErr
+						}
+						if req.ApplicationID != 0 && req.UseExistingDatabase && req.DatabaseName != "" {
+							databaseName = req.DatabaseName
+						}
+						var nameBinding model.DatabaseBinding
+						e = tx.Where("instance_id = ? AND (database_name = ? OR username = ?)", target.ID, databaseName, username).First(&nameBinding).Error
+						if e == nil {
+							return fmt.Errorf("%s：数据库实例已登记相同库名或账号，请检查环境隔离", app.Name)
+						}
+						if !errors.Is(e, gorm.ErrRecordNotFound) {
+							return e
+						}
+						password, passwordErr := newApplicationDatabasePassword()
+						if passwordErr != nil {
+							return fmt.Errorf("生成应用数据库密码失败")
+						}
+						input.Provisions = append(input.Provisions, provisionInput{ApplicationID: app.ID, TemplateID: template.ID, Prefix: req.Prefix, DatabaseName: databaseName, Username: username, Password: password, UseExistingDatabase: req.UseExistingDatabase || req.ApplicationID == 0, AppHost: appHost, AppPort: appPort})
+						if len(applications) == 1 {
+							singleTemplateRevision = template.Revision
+						}
+						refs = append(refs, fmt.Sprintf("template:%d", template.ID))
 					}
-					var existing model.DatabaseBinding
-					e = tx.Where("template_id = ?", template.ID).First(&existing).Error
-					if e == nil {
-						return fmt.Errorf("该模板已绑定数据库，请先解除绑定")
+					if len(input.Provisions) == 0 {
+						return fmt.Errorf("环境内应用数据库已接入，无需重复初始化")
 					}
-					if !errors.Is(e, gorm.ErrRecordNotFound) {
-						return e
+					if len(input.Provisions) == 1 {
+						input.Provision = &input.Provisions[0]
+						req.ApplicationID, req.TemplateID = input.Provision.ApplicationID, input.Provision.TemplateID
+						req.DatabaseName, req.DatabaseUser, req.TemplateRevision = input.Provision.DatabaseName, input.Provision.Username, singleTemplateRevision
 					}
-					if target.Mode == "managed" && target.ClusterID != app.Environment.ClusterID {
-						return fmt.Errorf("应用与独立 MySQL 必须位于同一 Kubernetes 集群")
-					}
-					appHost, appPort, addressErr := s.endpointAddress(tx, &target, app.Environment.ClusterID)
-					if addressErr != nil {
-						return addressErr
-					}
-					databaseName, username, nameErr := databaseNamesForFlow(app.Name)
-					if nameErr != nil {
-						return nameErr
-					}
-					if req.UseExistingDatabase && req.DatabaseName != "" {
-						databaseName = req.DatabaseName
-					}
-					var nameBinding model.DatabaseBinding
-					e = tx.Where("instance_id = ? AND (database_name = ? OR username = ?)", target.ID, databaseName, username).First(&nameBinding).Error
-					if e == nil {
-						return fmt.Errorf("该数据库实例已登记相同库名或账号，请为每个环境使用独立实例")
-					}
-					if !errors.Is(e, gorm.ErrRecordNotFound) {
-						return e
-					}
-					password, passwordErr := newApplicationDatabasePassword()
-					if passwordErr != nil {
-						return fmt.Errorf("生成应用数据库密码失败")
-					}
-					input.Provision = &provisionInput{ApplicationID: app.ID, TemplateID: template.ID, Prefix: req.Prefix, DatabaseName: databaseName, Username: username, Password: password, UseExistingDatabase: req.UseExistingDatabase, AppHost: appHost, AppPort: appPort}
-					req.DatabaseName, req.DatabaseUser, req.TemplateRevision = databaseName, username, template.Revision
-					refs = append(refs, fmt.Sprintf("template:%d", template.ID))
 				}
 			}
 			refs = append(refs, req.Target)
@@ -505,10 +577,15 @@ func (s *Service) Control(id uint, action string) error {
 					return fmt.Errorf("读取数据库任务凭据失败")
 				}
 				var input jobInput
-				if err = json.Unmarshal([]byte(plain), &input); err != nil || input.Provision == nil {
+				if err = json.Unmarshal([]byte(plain), &input); err != nil || (input.Provision == nil && len(input.Provisions) == 0) {
 					return fmt.Errorf("数据库任务缺少可恢复的凭据")
 				}
-				input.Provision.ResumePartial = true
+				if input.Provision != nil {
+					input.Provision.ResumePartial = true
+				}
+				for i := range input.Provisions {
+					input.Provisions[i].ResumePartial = true
+				}
 				restored, err := json.Marshal(input)
 				if err != nil {
 					return err

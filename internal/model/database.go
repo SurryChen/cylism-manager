@@ -59,6 +59,14 @@ type DatabaseBinding struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
+type EnvironmentDatabaseBinding struct {
+	ID            uint      `gorm:"primaryKey" json:"id"`
+	EnvironmentID uint      `gorm:"uniqueIndex;not null" json:"environment_id"`
+	InstanceID    uint      `gorm:"index;not null" json:"instance_id"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
 // MySQLCluster is a logical InnoDB Cluster managed by MySQL Operator.
 // Node selections constrain placement; the primary role can move after failover.
 type MySQLCluster struct {

@@ -136,6 +136,7 @@ GET /api/cloud/connections/:id/object-storage/containers/:container/objects
 GET /api/cloud/connections/:id/object-storage/containers/:container/public-access
 GET /api/cloud/connections/:id/permissions
 GET /api/cloud/databases
+GET /api/cloud/databases/environments/:environmentID/binding
 GET /api/cloud/databases/:id
 GET /api/cloud/databases/:id/applications
 GET /api/cloud/databases/:id/bindings
@@ -620,6 +621,7 @@ PUT /api/cloud/databases/:id/connection
 PUT /api/cloud/databases/:id/gateway
 PUT /api/cloud/databases/:id/monitor
 PUT /api/cloud/databases/:id/resources
+PUT /api/cloud/databases/environments/:environmentID/binding
 PUT /api/cloud/mysql-clusters/:id/config
 PUT /api/cloud/mysql-clusters/:id/resource-pool
 PUT /api/cloud/mysql-clusters/:id/topology

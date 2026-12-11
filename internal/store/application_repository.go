@@ -168,6 +168,9 @@ func (s *Store) DeleteEnvironment(id uint) error {
 		if err := ensureNoEnvironmentNamespaceMaintenance(tx, id); err != nil {
 			return err
 		}
+		if err := tx.Where("environment_id = ?", id).Delete(&model.EnvironmentDatabaseBinding{}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&model.Environment{}, id).Error
 	}); err != nil {
 		return err

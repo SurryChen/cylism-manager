@@ -424,6 +424,14 @@ func (h *DatabaseHandler) Delete(c *gin.Context) {
 		apiShared.Conflict(c, "数据库仍被上线模板使用，请先解除绑定")
 		return
 	}
+	if err := h.store.DB().Model(&model.EnvironmentDatabaseBinding{}).Where("instance_id = ?", item.ID).Count(&count).Error; err != nil {
+		apiShared.DBError(c, err.Error())
+		return
+	}
+	if count > 0 {
+		apiShared.Conflict(c, "数据库仍被应用环境引用，请先解除环境绑定")
+		return
+	}
 	var privateGateway model.DatabaseGateway
 	if err := h.store.DB().Where("instance_id = ?", item.ID).First(&privateGateway).Error; err == nil {
 		if privateGateway.Status != "disabled" {

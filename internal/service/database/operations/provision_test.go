@@ -90,7 +90,10 @@ func TestQueueProvisionEncryptsGeneratedCredentialsAndBindsTemplate(t *testing.T
 	if err := service.store.DB().Create(&instance).Error; err != nil {
 		t.Fatal(err)
 	}
-	task, err := service.Queue(context.Background(), Request{Kind: "provision", Target: Reference(instance.ID), ClusterID: cluster.ID, NodeName: "worker", ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE"})
+	if err := service.store.DB().Create(&model.EnvironmentDatabaseBinding{EnvironmentID: environment.ID, InstanceID: instance.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	task, err := service.Queue(context.Background(), Request{Kind: "provision", EnvironmentID: environment.ID, NodeName: "worker", ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE"})
 	if err != nil {
 		t.Fatal(err)
 	}

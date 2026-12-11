@@ -22,7 +22,7 @@ func migrateSchema(db *gorm.DB) error {
 		&model.ManagedOCIRegistry{}, &model.RegistryProxy{}, &model.RegistryProxyRelay{}, &model.RegistryProxyNodeRoute{}, &model.ClusterDNSPolicy{},
 		&model.ChartRepository{}, &model.DNSCredential{}, &model.ManagedDomain{},
 		&model.OSSApplicationCredential{},
-		&model.CloudConnection{}, &model.DatabaseInstance{}, &model.DatabaseBinding{}, &model.DatabaseOperation{}, &model.DatabaseOperationLog{}, &model.DatabaseOperationLock{}, &model.DatabaseReplication{}, &model.DatabaseGateway{}, &model.DatabaseGatewayTask{}, &model.DatabaseGatewayTaskLog{}, &model.MySQLCluster{}, &model.MySQLClusterTask{}, &model.MySQLClusterTaskLog{},
+		&model.CloudConnection{}, &model.DatabaseInstance{}, &model.DatabaseBinding{}, &model.EnvironmentDatabaseBinding{}, &model.DatabaseOperation{}, &model.DatabaseOperationLog{}, &model.DatabaseOperationLock{}, &model.DatabaseReplication{}, &model.DatabaseGateway{}, &model.DatabaseGatewayTask{}, &model.DatabaseGatewayTaskLog{}, &model.MySQLCluster{}, &model.MySQLClusterTask{}, &model.MySQLClusterTaskLog{},
 		&model.Release{}, &model.ReleaseOperation{}, &model.PersistentVolumeMigration{},
 		&model.PersistentVolumeBackup{}, &model.HostDirectoryPVCImport{},
 		&model.SystemComponentConfig{},

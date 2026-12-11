@@ -37,6 +37,8 @@ export const runMySQLClusterLifecycle = (id, action, resourceName, options = {})
 export const deleteMySQLCluster = id => api.delete(`${clusterBase}/${segment(id)}`)
 
 export const getDatabases = () => api.get(base)
+export const getEnvironmentDatabaseBinding = environmentID => api.get(`${base}/environments/${segment(environmentID)}/binding`)
+export const setEnvironmentDatabaseBinding = (environmentID, instanceID) => api.put(`${base}/environments/${segment(environmentID)}/binding`, { instance_id: Number(instanceID) || 0 })
 export const createDatabase = payload => api.post(base, payload)
 export const updateDatabaseConnection = (id, payload) => api.put(`${base}/${segment(id)}/connection`, payload)
 export const inspectDatabase = id => api.get(`${base}/${segment(id)}`)

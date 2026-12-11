@@ -183,7 +183,18 @@ func (s *Service) provisionRetryEnabled(task *model.DatabaseOperation) bool {
 		return false
 	}
 	var input jobInput
-	return json.Unmarshal([]byte(plain), &input) == nil && input.Provision != nil && input.Provision.ResumePartial
+	if json.Unmarshal([]byte(plain), &input) != nil {
+		return false
+	}
+	if input.Provision != nil && input.Provision.ResumePartial {
+		return true
+	}
+	for _, provision := range input.Provisions {
+		if provision.ResumePartial {
+			return true
+		}
+	}
+	return false
 }
 
 func buildJob(task *model.DatabaseOperation, req Request) *batchv1.Job {
@@ -359,6 +370,7 @@ func parseEvents(output []byte) (summary, result, reason string, done bool) {
 func errorMessage(code string) string {
 	if detail, ok := strings.CutPrefix(code, "mysql_command_failed@"); ok {
 		stage, errno, _ := strings.Cut(detail, ":")
+		stage, _, _ = strings.Cut(stage, "@")
 		steps := map[string]string{
 			"source_connect": "连接源库", "target_connect": "连接从库",
 			"source_identity": "读取源库身份", "target_identity": "读取从库身份",

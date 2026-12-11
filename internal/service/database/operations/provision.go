@@ -52,10 +52,22 @@ func validProvisionPrefix(prefix string) bool {
 }
 
 func (s *Service) finalizeProvision(tx *gorm.DB, task *model.DatabaseOperation, input jobInput) error {
-	if input.Provision == nil {
+	provisions := input.Provisions
+	if len(provisions) == 0 && input.Provision != nil {
+		provisions = []provisionInput{*input.Provision}
+	}
+	if len(provisions) == 0 {
 		return fmt.Errorf("数据库账号任务缺少应用绑定信息")
 	}
-	provision := input.Provision
+	for _, provision := range provisions {
+		if err := s.finalizeProvisionTemplate(tx, task, provision); err != nil {
+			return err
+		}
+	}
+	return tx.Create(&model.DatabaseOperationLog{TaskID: task.ID, Message: fmt.Sprintf("已为 %d 个应用创建或检查数据库账号，并写入对应上线模板", len(provisions))}).Error
+}
+
+func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOperation, provision provisionInput) error {
 	var template model.ApplicationDeploymentTemplate
 	if err := tx.Where("id = ? AND application_id = ?", provision.TemplateID, provision.ApplicationID).First(&template).Error; err != nil {
 		return fmt.Errorf("读取目标上线模板失败")
@@ -120,7 +132,7 @@ func (s *Service) finalizeProvision(tx *gorm.DB, task *model.DatabaseOperation, 
 	if err = tx.Create(&binding).Error; err != nil {
 		return err
 	}
-	return tx.Create(&model.DatabaseOperationLog{TaskID: task.ID, Message: "已创建业务数据库与账号，并将连接配置加密写入上线模板"}).Error
+	return nil
 }
 
 func taskTargetID(task *model.DatabaseOperation) uint {
