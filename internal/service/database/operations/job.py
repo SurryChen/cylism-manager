@@ -162,8 +162,7 @@ def verify_provision_account(target, value):
     session = connect(dict(target, user=value['username'], password=value['password']))
     try:
         stage = 'provision_check_writable@' + app_id
-        require(not scalar(session, 'SELECT @@global.read_only OR @@global.super_read_only'),
-                'provision_target_read_only')
+        check_provision_writable(session)
         stage = 'provision_check_privileges@' + app_id
         required = RUNTIME_PRIVILEGES
         if value.get('check_migration_privileges', False):
@@ -174,6 +173,10 @@ def verify_provision_account(target, value):
         use_database(session, value['database_name'])
     finally:
         session.close()
+
+def check_provision_writable(session):
+    require(not scalar(session, 'SELECT @@global.read_only OR @@global.super_read_only'),
+            'provision_target_read_only')
 
 kind = ''
 stage = 'initialization'
@@ -219,6 +222,9 @@ try:
                 results.append({'application_id': app_id, 'database_name': database_name, 'username': username})
                 continue
             admin = connect(req['target'])
+            stage = 'provision_check_writable@' + str(app_id)
+            check_provision_writable(admin)
+            stage = 'provision_check_existing@' + str(app_id)
             schema_exists = bool(admin.run_sql('SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?', [database_name]).fetch_one())
             require(schema_exists or not value.get('require_existing_database', False), 'database_missing')
             account_exists = bool(admin.run_sql("SELECT User FROM mysql.user WHERE User=? AND Host='%'", [username]).fetch_one())

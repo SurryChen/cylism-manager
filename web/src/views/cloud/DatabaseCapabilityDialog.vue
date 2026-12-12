@@ -7,7 +7,11 @@
         <div class="form-row"><label class="form-group"><span class="form-label">MySQL 镜像</span><input v-model.trim="form.mysql_image" class="form-input" placeholder="mysql:8.4"></label><label class="form-group"><span class="form-label">资源上限</span><SelectMenu v-model="form.resources" aria-label="资源上限" :options="resourceOptions" /></label></div>
         <p class="form-hint">创建单实例 StatefulSet 和独立数据卷。部署后可单独建库或作为复制目标，不依赖 Oracle Operator。</p>
       </template>
-      <label v-else-if="kind !== 'inspect'" class="form-group"><span class="form-label">{{ ['detach', 'replication_check'].includes(kind) ? '现有复制目标' : '目标数据库' }}</span><SelectMenu v-model="form.target" aria-label="目标数据库" :options="targetOptions" /></label>
+      <div v-else-if="kind !== 'inspect'" class="form-group">
+        <label class="form-label" :for="`${formId}-target`">{{ ['detach', 'replication_check'].includes(kind) ? '现有复制目标' : '目标数据库' }}</label>
+        <SelectMenu :id="`${formId}-target`" v-model="form.target" aria-label="目标数据库" :options="targetOptions" />
+        <p v-if="targetBlockedByReplication" class="form-hint">该目标存在复制关系，请选择其他实例。</p>
+      </div>
       <div class="form-row">
         <label class="form-group"><span class="form-label">{{ kind === 'deploy' ? '部署集群' : '执行集群' }}</span><SelectMenu v-model="form.cluster_id" aria-label="执行集群" :options="clusterOptions" /></label>
         <label class="form-group"><span class="form-label">{{ kind === 'deploy' ? '部署节点' : '执行节点' }}</span><SelectMenu v-model="form.node_name" aria-label="执行节点" :disabled="nodesLoading" :options="nodeOptions" /></label>
@@ -39,13 +43,13 @@
       </template>
       <details v-if="kind !== 'deploy'" class="execution-options"><summary>执行选项</summary><label class="form-group"><span class="form-label">MySQL Shell 镜像</span><input v-model.trim="form.image" class="form-input" placeholder="使用默认 MySQL Shell 工具镜像"></label><p class="form-hint">镜像必须包含 mysqlsh；管理权限不足会保留任务与目标数据供检查。阶段没有总时限，暂停在当前阶段完成后生效。</p></details>
     </div>
-    <template #actions><button class="btn" :disabled="saving" @click="close">取消</button><button class="btn btn-primary" :disabled="saving || nodesLoading" @click="submit">{{ saving ? '提交中...' : '创建后台任务' }}</button></template>
+    <template #actions><button class="btn" :disabled="saving" @click="close">取消</button><button class="btn btn-primary" :disabled="saving || nodesLoading || targetBlockedByReplication" @click="submit">{{ saving ? '提交中...' : '创建后台任务' }}</button></template>
   </BaseModal>
   <ErrorNoticeModal :open="Boolean(error)" :message="error" teleport @close="error = ''" />
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, useId, watch } from 'vue'
 import { createDatabase, createDatabaseOperation, getDatabaseBindings, getDatabaseExecutionNodes } from '../../api/databases.js'
 import BaseModal from '../../components/BaseModal.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
@@ -54,18 +58,28 @@ import EmptyState from '../../components/EmptyState.vue'
 
 const props = defineProps({ kind: { type: String, default: '' }, source: { type: String, default: '' }, target: { type: String, default: '' }, instances: { type: Array, default: () => [] }, mysqlClusters: { type: Array, default: () => [] }, clusters: { type: Array, default: () => [] }, relations: { type: Array, default: () => [] } })
 const emit = defineEmits(['close', 'created'])
+const formId = useId()
 const labels = { deploy: '部署独立 MySQL', inspect: '检查实例', migrate: '迁移数据', replicate: '建立主从复制', replication_discover: '发现并登记已有复制', detach: '解除复制', replication_check: '检查复制', switch: '切换应用连接' }
 const initial = () => ({ name: '', source: '', target: '', cluster_id: 0, node_name: '', storage_size: '10Gi', storage_class: '', resources: '1/1Gi', mysql_image: 'mysql:8.4', schemas: '', writes_stopped: false, replication_user: '', replication_password: '', image: '' })
 const form = reactive(initial()), nodes = ref([]), nodesLoading = ref(false), saving = ref(false), error = ref(''), bindingRows = ref([]), bindingsLoading = ref(false)
 let generation = 0, nodeGeneration = 0
 const resourceOptions = [{ value: '1/1Gi', label: '1 核 / 1 GiB' }, { value: '2/2Gi', label: '2 核 / 2 GiB' }, { value: '2/4Gi', label: '2 核 / 4 GiB' }]
 const sourceOptions = computed(() => [{ value: '', label: '选择源数据库' }, ...props.mysqlClusters.map(item => ({ value: `cluster:${item.id}`, label: `${item.name}（Operator 集群）` })), ...props.instances.map(item => ({ value: `instance:${item.id}`, label: item.name }))])
+const replicationRestrictedTargets = computed(() => new Set(
+  ['migrate', 'replicate', 'switch'].includes(props.kind) ? props.relations.flatMap(({ source, target }) => [source, target]) : [],
+))
+const targetBlockedByReplication = computed(() => replicationRestrictedTargets.value.has(form.target))
 const targetOptions = computed(() => [{ value: '', label: '选择目标数据库' }, ...props.instances.filter(item => {
   if (`instance:${item.id}` === form.source) return false
   if (['replicate', 'detach', 'replication_check', 'replication_discover'].includes(props.kind) && item.mode !== 'managed') return false
   if (['detach', 'replication_check'].includes(props.kind) && !props.relations.some(relation => relation.target === `instance:${item.id}`)) return false
   return true
-}).map(item => ({ value: `instance:${item.id}`, label: item.name }))])
+}).map(item => {
+  const value = `instance:${item.id}`
+  return replicationRestrictedTargets.value.has(value)
+    ? { value, label: item.name, description: '存在复制关系', disabled: true }
+    : { value, label: item.name }
+})])
 const clusterOptions = computed(() => [{ value: 0, label: '选择 Kubernetes 集群' }, ...props.clusters.map(item => ({ value: item.id, label: item.name }))])
 const nodeOptions = computed(() => [{ value: '', label: nodesLoading.value ? '读取节点中...' : '选择节点' }, ...nodes.value.map(item => ({ value: item.name, label: `${item.name}${item.database_allowed ? '' : ` · ${item.blocked_reason}`}`, disabled: !item.database_allowed }))])
 function close() { if (saving.value) return; wipe(); emit('close') }
@@ -90,7 +104,7 @@ watch(() => form.cluster_id, async id => {
 })
 watch(() => [props.kind, form.target], () => { if (props.kind !== 'replication_discover') return; const target = props.instances.find(item => `instance:${item.id}` === form.target); if (target?.mode === 'managed') form.cluster_id = target.cluster_id })
 async function submit() {
-  if (saving.value) return
+  if (saving.value || targetBlockedByReplication.value) return
   if (!form.cluster_id || !form.node_name) { error.value = '请选择执行集群和节点'; return }
   if (props.kind === 'deploy' && !form.name) { error.value = '请填写实例名称'; return }
   if (['inspect', 'migrate', 'replicate', 'replication_discover'].includes(props.kind) && !form.source) { error.value = '请选择源数据库'; return }

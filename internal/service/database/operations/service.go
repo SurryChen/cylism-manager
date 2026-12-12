@@ -57,14 +57,20 @@ func AssertUnlocked(tx *gorm.DB, refs ...string) error {
 }
 
 func AssertNoReplication(tx *gorm.DB, ref string) error {
-	var n int64
-	if err := tx.Model(&model.DatabaseReplication{}).Where("source = ? OR target = ?", ref, ref).Count(&n).Error; err != nil {
+	hasRelation, err := hasReplication(tx, ref)
+	if err != nil {
 		return err
 	}
-	if n > 0 {
+	if hasRelation {
 		return fmt.Errorf("实例存在复制关系，请先解除复制")
 	}
 	return nil
+}
+
+func hasReplication(tx *gorm.DB, ref string) (bool, error) {
+	var count int64
+	err := tx.Model(&model.DatabaseReplication{}).Where("source = ? OR target = ?", ref, ref).Count(&count).Error
+	return count > 0, err
 }
 
 func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperation, error) {
@@ -316,6 +322,20 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 				}
 				input.Target = &endpoint{Host: host, Port: port}
 			} else {
+				if req.Kind == "provision" {
+					if target.Status != "ready" && target.Status != "registered" {
+						return fmt.Errorf("数据库实例尚未就绪")
+					}
+					if !req.UseExistingAccount {
+						hasRelation, err := hasReplication(tx, req.Target)
+						if err != nil {
+							return err
+						}
+						if hasRelation {
+							return fmt.Errorf("实例存在复制关系，请选择使用已有库和已有账号，或选择其他实例创建库和账号")
+						}
+					}
+				}
 				var ep *endpoint
 				if req.Kind == "provision" && req.UseExistingAccount {
 					host, port, addressErr := s.endpointAddress(tx, &target, req.ClusterID)
@@ -331,14 +351,6 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 				}
 				input.Target = ep
 				if req.Kind == "provision" {
-					if target.Status != "ready" && target.Status != "registered" {
-						return fmt.Errorf("数据库实例尚未就绪")
-					}
-					if !req.UseExistingAccount {
-						if e = AssertNoReplication(tx, req.Target); e != nil {
-							return e
-						}
-					}
 					selected := ProvisionApplicationRequest{ApplicationID: req.ApplicationID, TemplateID: req.TemplateID}
 					input.Provisions = make([]provisionInput, 0, 1)
 					singleTemplateRevision := uint(0)

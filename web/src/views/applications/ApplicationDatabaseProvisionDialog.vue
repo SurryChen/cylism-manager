@@ -7,11 +7,13 @@
         <div class="form-group">
           <label class="form-label" :for="`${formId}-instance`">数据库实例</label>
           <SelectMenu :id="`${formId}-instance`" v-model.number="databaseInstanceID" aria-label="目标数据库实例" :options="instanceOptions" :disabled="submitting" />
+          <p v-if="existingCredentialsHint" class="form-hint">{{ existingCredentialsHint }}</p>
+          <p v-if="selectedInstance.metadata?.read_only" class="form-hint">最近检查显示该实例为只读，请确认它当前可写。</p>
         </div>
 
         <fieldset class="provision-group" :disabled="submitting">
           <legend class="form-label">数据库</legend>
-          <div class="provision-options">
+          <div v-if="!existingCredentialsOnly" class="provision-options">
             <label><input v-model="useExistingDatabase" type="radio" :name="`${formId}-database`" :value="true" />使用已有库</label>
             <label><input v-model="useExistingDatabase" type="radio" :name="`${formId}-database`" :value="false" />创建新库</label>
           </div>
@@ -24,7 +26,7 @@
 
         <fieldset class="provision-group" :disabled="submitting">
           <legend class="form-label">应用账号</legend>
-          <div v-if="useExistingDatabase" class="provision-options">
+          <div v-if="useExistingDatabase && !existingCredentialsOnly" class="provision-options">
             <label><input v-model="useExistingAccount" type="radio" :name="`${formId}-account`" :value="true" />使用已有账号</label>
             <label><input v-model="useExistingAccount" type="radio" :name="`${formId}-account`" :value="false" />创建应用账号</label>
           </div>
@@ -55,7 +57,7 @@
 
 <script setup>
 import { computed, ref, useId, watch } from 'vue'
-import { createDatabaseOperation, getDatabaseExecutionNodes, getDatabases, getLegacyEnvironmentDatabaseDefault } from '../../api/databases.js'
+import { createDatabaseOperation, getDatabaseExecutionNodes, getDatabaseReplications, getDatabases, getLegacyEnvironmentDatabaseDefault } from '../../api/databases.js'
 import BaseModal from '../../components/BaseModal.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
@@ -66,6 +68,7 @@ const emit = defineEmits(['close', 'created'])
 const formId = useId()
 const environmentBinding = ref(null)
 const instances = ref([])
+const replications = ref([])
 const databaseInstanceID = ref(0)
 const executionNode = ref('')
 const databaseName = ref('')
@@ -97,6 +100,18 @@ const availableInstances = computed(() => instances.value.filter(item => {
   return true
 }))
 const selectedInstance = computed(() => availableInstances.value.find(item => Number(item.id) === databaseInstanceID.value) || null)
+const existingCredentialsHint = computed(() => {
+  if (!selectedInstance.value) return ''
+  const selected = `instance:${databaseInstanceID.value}`
+  if (replications.value.some(({ source, target }) => source === selected || target === selected)) {
+    return '该实例有复制关系，仅支持绑定已有库和已有账号。'
+  }
+  if (selectedInstance.value.mode === 'external' && !selectedInstance.value.admin_username) {
+    return '该实例尚未配置管理账号，可绑定已有库和已有账号。'
+  }
+  return ''
+})
+const existingCredentialsOnly = computed(() => Boolean(existingCredentialsHint.value))
 const managedUsername = computed(() => {
   const binding = props.template?.database_binding
   return Number(binding?.instance_id) === databaseInstanceID.value && binding.username ? binding.username : generatedUsername.value
@@ -110,6 +125,7 @@ const instanceOptions = computed(() => availableInstances.value.map(item => ({
 function reset() {
   environmentBinding.value = null
   instances.value = []
+  replications.value = []
   databaseInstanceID.value = 0
   executionNode.value = ''
   databaseName.value = generatedDatabaseName.value
@@ -127,23 +143,25 @@ function close() {
 }
 
 watch(() => props.open, async open => {
+  const current = ++requestID
   if (!open) return
   reset()
-  const current = ++requestID
   if (!environmentClusterID.value) {
     error.value = '应用环境尚未关联 Kubernetes 集群'
     return
   }
   loading.value = true
   try {
-    const [binding, instanceList, nodes] = await Promise.all([
+    const [binding, instanceList, nodes, relations] = await Promise.all([
       getLegacyEnvironmentDatabaseDefault(props.application.environment_id),
       getDatabases(),
       getDatabaseExecutionNodes(environmentClusterID.value),
+      getDatabaseReplications(),
     ])
     if (current !== requestID) return
     environmentBinding.value = binding
     instances.value = instanceList || []
+    replications.value = relations || []
     const currentBinding = props.template?.database_binding
     const boundID = Number(currentBinding?.instance_id || binding?.instance?.id) || 0
     databaseInstanceID.value = availableInstances.value.some(item => Number(item.id) === boundID) ? boundID : Number(availableInstances.value[0]?.id) || 0
@@ -169,6 +187,17 @@ watch(generatedDatabaseName, () => {
 
 watch(useExistingDatabase, enabled => {
   if (!enabled) useExistingAccount.value = false
+})
+
+watch(databaseInstanceID, () => {
+  databasePassword.value = ''
+})
+
+watch(existingCredentialsOnly, required => {
+  if (required) {
+    useExistingDatabase.value = true
+    useExistingAccount.value = true
+  }
 })
 
 async function submit() {

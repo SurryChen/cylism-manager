@@ -31,13 +31,17 @@ func TestProvisionScriptCreatesOnlyTheSelectedSchemaAndScopedAccount(t *testing.
 	script, _ := json.Marshal(jobScript)
 	input, _ := json.Marshal(jobInput{Kind: "provision", Channel: "", Target: &endpoint{Host: "mysql.internal", Port: 3306, User: "admin", Password: "admin-password"}, Provision: &provisionInput{DatabaseName: "cylism_ai", Username: "svc_cylism_ai", Password: "app-password", AppHost: "mysql.internal", AppPort: 3306}})
 	program := `import builtins,io,json,os,sys,types
-script=json.loads(sys.stdin.readline()); request=json.loads(sys.stdin.readline()); queries=[]
+script=json.loads(sys.stdin.readline()); request=json.loads(sys.stdin.readline()); read_only=json.loads(sys.stdin.readline()); queries=[]
 class Result:
- def fetch_one(self): return None
+ def __init__(self, row=None): self.row=row
+ def fetch_one(self): return self.row
  def fetch_all(self): return []
  def get_column_names(self): return []
 class Session:
- def run_sql(self,sql,args=None): queries.append((sql,args)); return Result()
+ def run_sql(self,sql,args=None):
+  queries.append((sql,args))
+  if sql.startswith('SELECT @@global.read_only'): return Result([read_only])
+  return Result()
  def close(self): pass
 class Shell:
  def open_session(self,options): return Session()
@@ -47,19 +51,29 @@ def fake_open(path,*args,**kwargs):
  if path=='/run/task/input.json': return io.StringIO(json.dumps(request))
  return original_open(path,*args,**kwargs)
 builtins.open=fake_open; os.environ['CYLISM_PHASE']='0'
-exec(compile(script,'job.py','exec'))
+try: exec(compile(script,'job.py','exec'))
+except SystemExit:
+ assert read_only
 sql=[statement for statement,_ in queries]
-assert any(statement.startswith('CREATE DATABASE '+chr(96)+'cylism_ai'+chr(96)) for statement in sql)
-assert any(statement.startswith("CREATE USER 'svc_cylism_ai'@'%'") for statement in sql)
-grant=next(statement for statement in sql if statement.startswith('GRANT '))
-assert ' ON '+chr(96)+'cylism_ai'+chr(96)+'.* TO ' in grant and 'ALL PRIVILEGES' not in grant
+if read_only:
+ assert len(sql)==1 and sql[0].startswith('SELECT @@global.read_only')
+else:
+ assert any(statement.startswith('CREATE DATABASE '+chr(96)+'cylism_ai'+chr(96)) for statement in sql)
+ assert any(statement.startswith("CREATE USER 'svc_cylism_ai'@'%'") for statement in sql)
+ grant=next(statement for statement in sql if statement.startswith('GRANT '))
+ assert ' ON '+chr(96)+'cylism_ai'+chr(96)+'.* TO ' in grant and 'ALL PRIVILEGES' not in grant
 os.write(_event_fd,b'verified')
 `
-	command := exec.Command(python, "-c", program)
-	command.Stdin = strings.NewReader(string(script) + "\n" + string(input) + "\n")
-	output, err := command.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "verified") {
-		t.Fatalf("provision script failed: %v\n%s", err, output)
+	for _, mode := range []struct{ readOnly, expected string }{
+		{"false", `"done": true`},
+		{"true", `"error": "provision_target_read_only"`},
+	} {
+		command := exec.Command(python, "-c", program)
+		command.Stdin = strings.NewReader(string(script) + "\n" + string(input) + "\n" + mode.readOnly + "\n")
+		output, err := command.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "verified") || !strings.Contains(string(output), mode.expected) {
+			t.Fatalf("provision script with read_only=%s: %v\n%s", mode.readOnly, err, output)
+		}
 	}
 }
 
@@ -75,11 +89,15 @@ func TestProvisionScriptDoesNotCreateAnUnrecognizedExistingDatabaseTarget(t *tes
 	program := `import builtins,io,json,os,sys,types
 script=json.loads(sys.stdin.readline()); request=json.loads(sys.stdin.readline()); queries=[]
 class Result:
- def fetch_one(self): return None
+ def __init__(self, row=None): self.row=row
+ def fetch_one(self): return self.row
  def fetch_all(self): return []
  def get_column_names(self): return []
 class Session:
- def run_sql(self,sql,args=None): queries.append((sql,args)); return Result()
+ def run_sql(self,sql,args=None):
+  queries.append((sql,args))
+  if sql.startswith('SELECT @@global.read_only'): return Result([False])
+  return Result()
  def close(self): pass
 class Shell:
  def open_session(self,options): return Session()
@@ -256,7 +274,7 @@ func TestQueueProvisionCanBindAnExistingAccountOnAReplicationSource(t *testing.T
 	oldPassword, _ := security.Encrypt(service.key, "old-admin-password")
 	oldInstance := model.DatabaseInstance{Name: "old", Mode: "external", Host: "old.mysql.internal", Port: 3306, AdminUsername: "admin", EncryptedAdmin: oldPassword, Status: "registered"}
 	mustCreate(t, service, &oldInstance)
-	newInstance := model.DatabaseInstance{Name: "new", Mode: "external", Host: "new.mysql.internal", Port: 3306, Status: "registered", AdminUsername: "admin", EncryptedAdmin: oldPassword}
+	newInstance := model.DatabaseInstance{Name: "new", Mode: "external", Host: "new.mysql.internal", Port: 3306, Status: "registered"}
 	mustCreate(t, service, &newInstance)
 	mustCreate(t, service, &model.DatabaseReplication{Source: Reference(newInstance.ID), Target: Reference(oldInstance.ID), Channel: "existing", Status: "running"})
 	mustCreate(t, service, &model.DatabaseBinding{InstanceID: oldInstance.ID, ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE", DatabaseName: "old_ai", Username: "svc_cylism_ai"})
@@ -265,7 +283,7 @@ func TestQueueProvisionCanBindAnExistingAccountOnAReplicationSource(t *testing.T
 		NodeName: "worker", ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE",
 		UseExistingDatabase: true, DatabaseName: "legacy_ai",
 	}
-	if _, err := service.Queue(context.Background(), request); err == nil || !strings.Contains(err.Error(), "实例存在复制关系") {
+	if _, err := service.Queue(context.Background(), request); err == nil || !strings.Contains(err.Error(), "请选择使用已有库和已有账号") {
 		t.Fatalf("account creation on a replication source must remain guarded: %v", err)
 	}
 	request.UseExistingAccount = true
