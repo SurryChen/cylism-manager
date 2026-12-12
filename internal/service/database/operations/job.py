@@ -33,6 +33,9 @@ def schemas(session):
 
 def scalar(session, query): return session.run_sql(query).fetch_one()[0]
 
+def use_database(session, database):
+    session.run_sql('USE `' + database.replace('`', '``') + '`')
+
 def objects(session, selected):
     queries = {
         'tables': 'SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME',
@@ -168,7 +171,7 @@ def verify_provision_account(target, value):
         missing = missing_schema_privileges(session, value['database_name'], required)
         require(not missing, 'provision_missing_privileges:' + ','.join(missing))
         stage = 'provision_select_database@' + app_id
-        session.set_current_schema(value['database_name'])
+        use_database(session, value['database_name'])
     finally:
         session.close()
 
@@ -194,8 +197,11 @@ try:
         for conn in req['connections']:
             ep = dict(req['target'], user=conn['username'], password=conn['password'])
             session = connect(ep)
-            session.set_current_schema(conn['database'])
-            session.run_sql('SELECT 1').fetch_one()
+            try:
+                use_database(session, conn['database'])
+                session.run_sql('SELECT 1').fetch_one()
+            finally:
+                session.close()
     elif kind == 'provision':
         values = req.get('provisions') or [req['provision']]
         results = []

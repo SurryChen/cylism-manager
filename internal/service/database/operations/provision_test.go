@@ -128,8 +128,14 @@ class Session:
   if sql == 'SELECT CURRENT_ROLE()': return Result([(test['Roles'] or 'NONE',)])
   if sql == 'SHOW GRANTS FOR CURRENT_USER' + (' USING ' + test['Roles'] if test['Roles'] else ''):
    return Result([(grant,) for grant in test['Grants']])
+  if sql == 'USE ' + chr(96) + 'legacy_ai' + chr(96):
+   if test['DatabaseMissing']:
+    error = RuntimeError('raw connection error')
+    error.code = 1049
+    raise error
+   selected_schemas.append('legacy_ai')
+   return Result([])
   raise AssertionError('unexpected SQL')
- def set_current_schema(self,name): selected_schemas.append(name)
  def close(self): pass
 class Shell:
  def open_session(self,options):
@@ -144,16 +150,17 @@ builtins.open=fake_open; os.environ['CYLISM_PHASE']='0'
 try: exec(compile(script,'job.py','exec'))
 except SystemExit: pass
 assert selected_schemas == ([] if test['Failure'] else ['legacy_ai'])
-assert all(query.startswith(('SELECT ', 'SHOW ')) for query in queries)
+assert all(query.startswith(('SELECT ', 'SHOW ', 'USE ')) for query in queries)
 os.write(_event_fd,b'account-verified')
 `
 	for _, test := range []struct {
-		Name, Failure, Roles                string
-		Migration, ReadOnly, PartialRevokes bool
-		Grants                              []string
+		Name, Failure, Roles                                 string
+		Migration, ReadOnly, PartialRevokes, DatabaseMissing bool
+		Grants                                               []string
 	}{
 		{Name: "escaped target schema with migration", Migration: true, Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES ON `legacy\\_ai`.* TO user"}},
 		{Name: "runtime only", Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE ON `legacy_ai`.* TO user"}},
+		{Name: "database does not exist", DatabaseMissing: true, Failure: "mysql_command_failed@provision_select_database@1:1049", Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE ON *.* TO user"}},
 		{Name: "read only replica", ReadOnly: true, Failure: "provision_target_read_only"},
 		{Name: "only grants on other schemas and individual tables", Failure: "provision_missing_privileges:SELECT,INSERT,UPDATE,DELETE", Grants: []string{"GRANT ALL PRIVILEGES ON `other_ai`.* TO user", "GRANT SELECT ON `legacy_ai`.`users` TO user"}},
 		{Name: "migration privileges missing", Migration: true, Failure: "provision_missing_privileges:CREATE,ALTER,DROP,INDEX,REFERENCES", Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE ON `legacy_ai`.* TO user"}},
