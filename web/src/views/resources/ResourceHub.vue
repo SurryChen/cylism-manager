@@ -1,6 +1,6 @@
 <template>
   <div class="cluster-resources-page">
-    <PageBackLink to="/cluster?tab=list">返回集群列表</PageBackLink>
+    <PageBackLink :to="workspaceSource || '/cluster?tab=list'">{{ workspaceSource ? '返回应用部署' : '返回集群列表' }}</PageBackLink>
     <SectionTabsHeader :title="cluster?.name || 'Kubernetes 资源'" :tabs="tabs" :active-tab="activeTab" test-id-prefix="resource-tab" @select="selectTab" />
     <FeedbackBanner v-if="error" tone="warning" :message="error" />
     <SurfaceCard v-if="loading && !cluster" class="resources-content" padding="none"><EmptyState variant="loading" message="加载中..." /></SurfaceCard>
@@ -10,6 +10,8 @@
 
 <script setup>
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { applicationWorkspaceReturnPath } from '../applications/deployment-navigation.js'
 import PageBackLink from '../../components/PageBackLink.vue'
 import { getCluster } from '../../api/clusters.js'
 import { useAsyncResource } from '../../composables/useAsyncResource.js'
@@ -21,6 +23,8 @@ import SectionTabsHeader from '../../components/SectionTabsHeader.vue'
 import SurfaceCard from '../../components/SurfaceCard.vue'
 
 const props = defineProps({ clusterID: { type: String, required: true } })
+const route = useRoute()
+const workspaceSource = computed(() => applicationWorkspaceReturnPath(route.query?.return_to))
 
 const Workloads = defineAsyncComponent(() => import('./Workloads.vue'))
 const Services = defineAsyncComponent(() => import('./Services.vue'))

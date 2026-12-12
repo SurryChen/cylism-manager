@@ -37,6 +37,7 @@ describe('ApplicationCatalog', () => {
     vi.clearAllMocks()
     mocks.routeQuery.project_id = '1'
     mocks.routeQuery.environment_id = '2'
+    delete mocks.routeQuery.return_to
     mocks.list.mockResolvedValue([])
     mocks.projects.mockResolvedValue([])
     mocks.applications.mockResolvedValue([])
@@ -86,6 +87,8 @@ describe('ApplicationCatalog', () => {
   })
 
   it('returns to the catalog list after saving', async () => {
+    const source = '/applications?project_id=1&environment_id=2&application_id=all&tab=runtime'
+    mocks.routeQuery.return_to = source
     mocks.update.mockResolvedValue({ id: 7 })
     const wrapper = mount(ApplicationCatalogDetail, { global: { stubs: { Teleport: true } } })
     await flushPromises()
@@ -93,7 +96,7 @@ describe('ApplicationCatalog', () => {
     await flushPromises()
 
     expect(mocks.update).toHaveBeenCalledOnce()
-    expect(mocks.push).toHaveBeenCalledWith('/applications/catalog')
+    expect(mocks.push).toHaveBeenCalledWith({ path: '/applications/catalog', query: { return_to: source } })
     expect(wrapper.text()).not.toContain('商城应用配置已保存')
   })
 

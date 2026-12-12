@@ -14,7 +14,10 @@
           <label class="form-group"><span class="form-label">账号密码</span><input v-model="databasePassword" class="form-input" aria-label="已有数据库账号密码" type="password" autocomplete="new-password" /></label>
         </template>
         <div v-else class="database-name-preview"><span class="form-label">{{ useExistingDatabase ? '将创建的应用账号' : '将创建的数据库与账号' }}</span><code v-if="!useExistingDatabase">{{ generatedDatabaseName }}</code><code>{{ generatedUsername }}</code></div>
-        <p class="form-hint">{{ useExistingDatabase ? useExistingAccount ? 'Manager 会验证该账号能访问指定数据库，并将凭据加密注入模板。平台不会修改该账号或授权。库内数据不会迁移、覆盖或删除。' : 'Manager 会验证指定数据库存在，再创建应用账号并仅授权访问该库。库内数据不会迁移、覆盖或删除。' : 'Manager 会按应用名创建数据库和独立账号。' }}任务完成后需发布此模板，应用才会使用新连接。</p>
+        <p v-if="useExistingAccount" class="form-hint">
+          Manager 会检查实例是否可写，以及账号在目标库上的读写权限。<template v-if="migrationUsesDatabaseAccount">发布前迁移共用此账号，绑定时也会检查常用的表结构变更权限。</template>验证通过后将凭据加密写入模板，库内数据和账号授权保持原样。发布此模板后，应用才会使用新连接。
+        </p>
+        <p v-else class="form-hint">{{ useExistingDatabase ? 'Manager 会验证指定数据库存在，再创建应用账号并仅授权访问该库。库内数据不会迁移、覆盖或删除。' : 'Manager 会按应用名创建数据库和独立账号。' }}任务完成后需发布此模板，应用才会使用新连接。</p>
       </template>
       <p v-else-if="!loading" class="form-hint">没有可用于应用的数据库实例。请先登记或部署 MySQL；由 Manager 创建账号时还需配置实例管理凭据。</p>
     </div>
@@ -51,6 +54,10 @@ const error = ref('')
 let requestID = 0
 
 const environmentClusterID = computed(() => Number(props.application?.environment?.cluster_id) || 0)
+const migrationUsesDatabaseAccount = computed(() => {
+  const migration = props.template?.spec?.migration
+  return migration?.enabled && migration.database_prefix === 'DATABASE'
+})
 const flowName = computed(() => {
   let value = String(props.application?.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
   if (value && !/^[a-z]/.test(value)) value = `app_${value}`

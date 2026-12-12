@@ -334,8 +334,10 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					if target.Status != "ready" && target.Status != "registered" {
 						return fmt.Errorf("数据库实例尚未就绪")
 					}
-					if e = AssertNoReplication(tx, req.Target); e != nil {
-						return e
+					if !req.UseExistingAccount {
+						if e = AssertNoReplication(tx, req.Target); e != nil {
+							return e
+						}
 					}
 					selected := ProvisionApplicationRequest{ApplicationID: req.ApplicationID, TemplateID: req.TemplateID}
 					input.Provisions = make([]provisionInput, 0, 1)
@@ -351,6 +353,13 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 						var template model.ApplicationDeploymentTemplate
 						if e = tx.Where("id = ? AND application_id = ?", selected.TemplateID, app.ID).First(&template).Error; e != nil {
 							return fmt.Errorf("%s：上线模板不存在", app.Name)
+						}
+						checkMigrationPrivileges := false
+						if req.UseExistingAccount {
+							checkMigrationPrivileges, e = migrationUsesProvisionAccount(template.Spec, req.Prefix)
+							if e != nil {
+								return e
+							}
 						}
 						var existing model.DatabaseBinding
 						e = tx.Where("template_id = ?", template.ID).First(&existing).Error
@@ -406,7 +415,12 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 								return fmt.Errorf("生成应用数据库密码失败")
 							}
 						}
-						input.Provisions = append(input.Provisions, provisionInput{ApplicationID: app.ID, TemplateID: template.ID, Prefix: req.Prefix, DatabaseName: databaseName, Username: username, Password: password, UseExistingDatabase: req.UseExistingDatabase || req.ApplicationID == 0, RequireExistingDatabase: req.ApplicationID != 0 && req.UseExistingDatabase, UseExistingAccount: req.ApplicationID != 0 && req.UseExistingAccount, AppHost: appHost, AppPort: appPort})
+						input.Provisions = append(input.Provisions, provisionInput{
+							ApplicationID: app.ID, TemplateID: template.ID, Prefix: req.Prefix,
+							DatabaseName: databaseName, Username: username, Password: password,
+							UseExistingDatabase: req.UseExistingDatabase || req.ApplicationID == 0, RequireExistingDatabase: req.ApplicationID != 0 && req.UseExistingDatabase,
+							UseExistingAccount: req.UseExistingAccount, CheckMigrationPrivileges: checkMigrationPrivileges, AppHost: appHost, AppPort: appPort,
+						})
 						singleTemplateRevision = template.Revision
 						refs = append(refs, fmt.Sprintf("template:%d", template.ID))
 					}
@@ -584,6 +598,9 @@ func (s *Service) Control(id uint, action string) error {
 			task.PauseRequested = true
 		case "resume":
 			if task.Status == "failed" && task.Kind == "provision" {
+				if strings.Contains(task.LastError, provisionMissingPrivilegesMessage) || strings.Contains(task.LastError, provisionReadOnlyMessage) {
+					return fmt.Errorf("请处理目标库权限或只读状态，终止当前任务后重新发起绑定")
+				}
 				if strings.Contains(task.LastError, "目标已存在该数据库") || strings.Contains(task.LastError, "数据库与账号状态不一致") || strings.Contains(task.LastError, "验证已有应用账号失败") || strings.Contains(task.LastError, "错误码 1045") {
 					return fmt.Errorf("该失败发生在资源创建前或归属校验时。请检查 MySQL 资源，确认归属后重新发起任务")
 				}

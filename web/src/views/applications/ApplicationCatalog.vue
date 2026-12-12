@@ -1,6 +1,6 @@
 <template>
   <div class="catalog-page">
-    <PageBackLink to="/applications">返回应用部署</PageBackLink>
+    <PageBackLink :to="workspaceSource || '/applications'">返回应用部署</PageBackLink>
     <SectionTabsHeader title="应用模板" :tabs="[{ id: 'catalog', label: '模板列表' }]" active-tab="catalog">
       <template #actions><span class="catalog-count">共 {{ listPage.total.value }} 个应用</span></template>
     </SectionTabsHeader>
@@ -63,6 +63,7 @@ import ResourcePagination from '../../components/ResourcePagination.vue'
 import { useListPage } from '../../composables/useListPage.js'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { applicationWorkspaceReturnPath } from './deployment-navigation.js'
 import { Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { createApplicationCatalogFromEnvironment, createApplicationCatalogItem, deleteApplicationCatalogItem, getApplications, getProjects } from '../../api/applications.js'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
@@ -75,6 +76,7 @@ import SurfaceCard from '../../components/SurfaceCard.vue'
 
 const route = useRoute()
 const router = useRouter()
+const workspaceSource = computed(() => applicationWorkspaceReturnPath(route.query.return_to))
 const items = ref([])
 const projects = ref([])
 const loading = ref(true)
@@ -100,7 +102,10 @@ const sourceEnvironmentOptions = computed(() => (sourceProject.value?.environmen
 const sourceEntryOptions = computed(() => sourceApplications.value.filter(app => sourceSelectedIDs.value.includes(app.id)).map(app => ({ value: app.id, label: app.name })))
 const validSourceSlug = computed(() => /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(sourceForm.value.slug))
 
-function openDetail(item) { router.push(`/applications/catalog/${item.id}`) }
+function openDetail(item) {
+  const path = `/applications/catalog/${item.id}`
+  return router.push(workspaceSource.value ? { path, query: { return_to: workspaceSource.value } } : path)
+}
 const listPage = useListPage('/application-catalog', items, readError)
 async function load() {
   loading.value = true; readError.value = ''
@@ -115,7 +120,7 @@ async function createItem() {
   try {
     const item = await createApplicationCatalogItem(createForm.value)
     showCreate.value = false
-    await router.push(`/applications/catalog/${item.id}`)
+    await openDetail(item)
   } catch (error) { mutationError.value = error.message || '创建商城应用失败' }
   finally { saving.value = false }
 }
@@ -176,7 +181,7 @@ async function importFromEnvironment() {
   try {
     const item = await createApplicationCatalogFromEnvironment({ project_id: sourceProjectID.value, environment_id: sourceEnvironmentID.value, application_ids: sourceSelectedIDs.value, entry_application_id: sourceEntryID.value, ...sourceForm.value })
     showSourceImport.value = false
-    await router.push(`/applications/catalog/${item.id}`)
+    await openDetail(item)
   } catch (error) { mutationError.value = error.message || '导入现有应用失败' }
   finally { saving.value = false }
 }

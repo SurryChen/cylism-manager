@@ -112,37 +112,68 @@ func TestProvisionScriptValidatesExistingBusinessAccountWithoutChangingIt(t *tes
 		ApplicationID: 1, DatabaseName: "legacy_ai", Username: "legacy_user", Password: "account-password", RequireExistingDatabase: true, UseExistingAccount: true,
 	}})
 	program := `import builtins,io,json,os,sys,types
-script=json.loads(sys.stdin.readline()); request=json.loads(sys.stdin.readline()); queries=[]; selected_schemas=[]
+script=json.loads(sys.stdin.readline()); request=json.loads(sys.stdin.readline()); test=json.loads(sys.stdin.readline())
+queries=[]; selected_schemas=[]
+request['provision']['check_migration_privileges']=test['Migration']
 class Result:
- def __init__(self,row=None): self.row=row
- def fetch_one(self): return self.row
- def fetch_all(self): return []
- def get_column_names(self): return []
+ def __init__(self,rows): self.rows=rows
+ def fetch_one(self): return self.rows[0]
+ def fetch_all(self): return self.rows
 class Session:
  def run_sql(self,sql,args=None):
   queries.append(sql)
-  if 'SCHEMA_NAME' in sql: return Result(('legacy_ai',))
-  return Result()
+  if sql.startswith('SELECT @@global.read_only'): return Result([(test['ReadOnly'],)])
+  if sql.startswith('SHOW VARIABLES'): return Result([('partial_revokes', 'ON' if test['PartialRevokes'] else 'OFF'), ('lower_case_table_names', '0')])
+  if sql == 'SELECT VERSION()': return Result([('8.0.44',)])
+  if sql == 'SELECT CURRENT_ROLE()': return Result([(test['Roles'] or 'NONE',)])
+  if sql == 'SHOW GRANTS FOR CURRENT_USER' + (' USING ' + test['Roles'] if test['Roles'] else ''):
+   return Result([(grant,) for grant in test['Grants']])
+  raise AssertionError('unexpected SQL')
  def set_current_schema(self,name): selected_schemas.append(name)
  def close(self): pass
 class Shell:
- def open_session(self,options): return Session()
+ def open_session(self,options):
+  assert options['user']=='legacy_user' and options['password']=='account-password'
+  return Session()
 shell=Shell(); sys.modules['mysqlsh']=types.SimpleNamespace(globals=types.SimpleNamespace(shell=shell,util=object()))
 original_open=builtins.open
 def fake_open(path,*args,**kwargs):
  if path=='/run/task/input.json': return io.StringIO(json.dumps(request))
  return original_open(path,*args,**kwargs)
 builtins.open=fake_open; os.environ['CYLISM_PHASE']='0'
-exec(compile(script,'job.py','exec'))
-assert 'legacy_ai' in selected_schemas
-assert not any(statement.startswith('CREATE USER') or statement.startswith('GRANT ') for statement in queries)
+try: exec(compile(script,'job.py','exec'))
+except SystemExit: pass
+assert selected_schemas == ([] if test['Failure'] else ['legacy_ai'])
+assert all(query.startswith(('SELECT ', 'SHOW ')) for query in queries)
 os.write(_event_fd,b'account-verified')
 `
-	command := exec.Command(python, "-c", program)
-	command.Stdin = strings.NewReader(string(script) + "\n" + string(input) + "\n")
-	output, err := command.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "account-verified") {
-		t.Fatalf("existing business account validation failed: %v\n%s", err, output)
+	for _, test := range []struct {
+		Name, Failure, Roles                string
+		Migration, ReadOnly, PartialRevokes bool
+		Grants                              []string
+	}{
+		{Name: "escaped target schema with migration", Migration: true, Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES ON `legacy\\_ai`.* TO user"}},
+		{Name: "runtime only", Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE ON `legacy_ai`.* TO user"}},
+		{Name: "read only replica", ReadOnly: true, Failure: "provision_target_read_only"},
+		{Name: "only grants on other schemas and individual tables", Failure: "provision_missing_privileges:SELECT,INSERT,UPDATE,DELETE", Grants: []string{"GRANT ALL PRIVILEGES ON `other_ai`.* TO user", "GRANT SELECT ON `legacy_ai`.`users` TO user"}},
+		{Name: "migration privileges missing", Migration: true, Failure: "provision_missing_privileges:CREATE,ALTER,DROP,INDEX,REFERENCES", Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE ON `legacy_ai`.* TO user"}},
+		{Name: "enabled role", Roles: "`app_role`@`%`", Grants: []string{"GRANT ALL PRIVILEGES ON `legacy_ai`.* TO user"}},
+		{Name: "partial revoke limits global grant", PartialRevokes: true, Failure: "provision_missing_privileges:DELETE", Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE ON *.* TO user", "REVOKE DELETE ON `legacy_ai`.* FROM user"}},
+		{Name: "literal percent with partial revokes", PartialRevokes: true, Failure: "provision_missing_privileges:SELECT,INSERT,UPDATE,DELETE", Grants: []string{"GRANT ALL PRIVILEGES ON `legacy%`.* TO user"}},
+	} {
+		t.Run(test.Name, func(t *testing.T) {
+			fixture, _ := json.Marshal(test)
+			command := exec.Command(python, "-c", program)
+			command.Stdin = strings.NewReader(string(script) + "\n" + string(input) + "\n" + string(fixture) + "\n")
+			output, err := command.CombinedOutput()
+			want := `"done": true`
+			if test.Failure != "" {
+				want = `"error": "` + test.Failure + `"`
+			}
+			if err != nil || !strings.Contains(string(output), "account-verified") || !strings.Contains(string(output), want) || strings.Contains(string(output), "account-password") {
+				t.Fatalf("unexpected existing account validation: %v\n%s", err, output)
+			}
+		})
 	}
 }
 
@@ -203,7 +234,7 @@ func TestQueueProvisionEncryptsGeneratedCredentialsAndBindsTemplate(t *testing.T
 	}
 }
 
-func TestQueueProvisionCanTargetAnExistingDatabaseOnAnotherInstance(t *testing.T) {
+func TestQueueProvisionCanBindAnExistingAccountOnAReplicationSource(t *testing.T) {
 	service, _ := testService(t)
 	cluster := model.Cluster{Name: "apps", Status: "ready", Distribution: "k3s"}
 	mustCreate(t, service, &cluster)
@@ -213,20 +244,26 @@ func TestQueueProvisionCanTargetAnExistingDatabaseOnAnotherInstance(t *testing.T
 	mustCreate(t, service, &environment)
 	app := model.Application{Name: "cylism-ai", ProjectID: project.ID, EnvironmentID: environment.ID}
 	mustCreate(t, service, &app)
-	template := model.ApplicationDeploymentTemplate{ApplicationID: app.ID, Name: "testing", Enabled: true, Revision: 3, Spec: `{"image":"registry/app:1.0","config":{"DATABASE_NAME":"old_ai"}}`}
+	template := model.ApplicationDeploymentTemplate{ApplicationID: app.ID, Name: "testing", Enabled: true, Revision: 3, Spec: `{"image":"registry/app:1.0","config":{"DATABASE_NAME":"old_ai"},"migration":{"enabled":true,"database_prefix":"DATABASE"}}`}
 	mustCreate(t, service, &template)
 	oldPassword, _ := security.Encrypt(service.key, "old-admin-password")
 	oldInstance := model.DatabaseInstance{Name: "old", Mode: "external", Host: "old.mysql.internal", Port: 3306, AdminUsername: "admin", EncryptedAdmin: oldPassword, Status: "registered"}
 	mustCreate(t, service, &oldInstance)
-	newInstance := model.DatabaseInstance{Name: "new", Mode: "external", Host: "new.mysql.internal", Port: 3306, Status: "registered"}
+	newInstance := model.DatabaseInstance{Name: "new", Mode: "external", Host: "new.mysql.internal", Port: 3306, Status: "registered", AdminUsername: "admin", EncryptedAdmin: oldPassword}
 	mustCreate(t, service, &newInstance)
+	mustCreate(t, service, &model.DatabaseReplication{Source: Reference(newInstance.ID), Target: Reference(oldInstance.ID), Channel: "existing", Status: "running"})
 	mustCreate(t, service, &model.DatabaseBinding{InstanceID: oldInstance.ID, ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE", DatabaseName: "old_ai", Username: "svc_cylism_ai"})
-	task, err := service.Queue(context.Background(), Request{
+	request := Request{
 		Kind: "provision", EnvironmentID: environment.ID, DatabaseInstanceID: newInstance.ID,
 		NodeName: "worker", ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE",
-		UseExistingDatabase: true, DatabaseName: "legacy_ai", UseExistingAccount: true,
-		DatabaseUser: "legacy_user", DatabasePassword: "legacy-account-password",
-	})
+		UseExistingDatabase: true, DatabaseName: "legacy_ai",
+	}
+	if _, err := service.Queue(context.Background(), request); err == nil || !strings.Contains(err.Error(), "实例存在复制关系") {
+		t.Fatalf("account creation on a replication source must remain guarded: %v", err)
+	}
+	request.UseExistingAccount = true
+	request.DatabaseUser, request.DatabasePassword = "legacy_user", "legacy-account-password"
+	task, err := service.Queue(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,6 +280,9 @@ func TestQueueProvisionCanTargetAnExistingDatabaseOnAnotherInstance(t *testing.T
 	}
 	if input.Provision == nil || input.Provision.DatabaseName != "legacy_ai" || !input.Provision.RequireExistingDatabase || !input.Provision.UseExistingAccount || input.Provision.Username != "legacy_user" || input.Provision.Password != "legacy-account-password" || input.Target.Host != newInstance.Host || input.Target.User != "" || input.Target.Password != "" {
 		t.Fatalf("existing-database binding was not prepared against the selected instance: %+v", input)
+	}
+	if !input.Provision.CheckMigrationPrivileges {
+		t.Fatal("binding did not include checks for the migration account shared by the template")
 	}
 	if strings.Contains(task.Spec, "legacy-account-password") {
 		t.Fatal("existing business-account password leaked into the task specification")

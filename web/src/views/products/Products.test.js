@@ -613,7 +613,7 @@ describe('project workspace workflows', () => {
       path: '/applications', query: { project_id: 12, environment_id: 11, return_to: '/projects/12?tab=overview' },
     })
     expect(page.findAllComponents({ name: 'RouterLink' }).find(link => link.text() === 'vless-reality').props('to')).toEqual({
-      path: '/applications/18', query: { return_to: '/projects/12?tab=overview' },
+      path: '/applications', query: { project_id: 12, environment_id: 11, application_id: 18, tab: 'runtime', return_to: '/projects/12?tab=overview' },
     })
     expect(page.get('.overview-links').text()).toContain('管理台源码')
     expect(page.get('.overview-tasks').text()).toContain('验证新版')

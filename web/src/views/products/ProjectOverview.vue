@@ -48,7 +48,7 @@
           </div>
           <ul class="overview-runtime-list">
             <li v-for="app in group.items" :key="app.id">
-              <RouterLink :to="{ path: `/applications/${app.id}`, query: { return_to: returnTo } }" class="overview-app-link">{{ app.name }}</RouterLink>
+              <RouterLink :to="{ path: '/applications', query: { project_id: product.project_id, environment_id: group.id, application_id: app.id, tab: 'runtime', return_to: returnTo } }" class="overview-app-link">{{ app.name }}</RouterLink>
               <div class="overview-app-version" aria-label="线上版本">
                 <code v-if="app.active_release?.version" :title="app.active_release.version">{{ shortVersion(app.active_release.version) }}</code>
                 <span v-else class="product-muted">—</span>

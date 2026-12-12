@@ -1,6 +1,6 @@
 <template>
   <div class="catalog-detail">
-    <PageBackLink @click="router.push('/applications/catalog')">返回应用模板</PageBackLink>
+    <PageBackLink :to="catalogLocation">返回应用模板</PageBackLink>
     <SectionTabsHeader :title="item?.name || '应用模板'" :tabs="[{ id: 'config', label: '模板配置' }]" active-tab="config" :sticky="false">
       <template #actions><span v-if="item" class="badge" :class="item.enabled ? 'badge-online' : 'badge-offline'">{{ item.enabled ? '已启用' : '未启用' }}</span></template>
     </SectionTabsHeader>
@@ -29,6 +29,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { applicationWorkspaceReturnPath } from './deployment-navigation.js'
 import { Plus, Trash2 } from 'lucide-vue-next'
 import PageBackLink from '../../components/PageBackLink.vue'
 import { getApplicationCatalogItem, updateApplicationCatalogItem } from '../../api/applications.js'
@@ -40,6 +41,11 @@ import SurfaceCard from '../../components/SurfaceCard.vue'
 
 const route = useRoute()
 const router = useRouter()
+const catalogLocation = computed(() => {
+  const source = applicationWorkspaceReturnPath(route.query?.return_to)
+  const path = '/applications/catalog'
+  return source ? { path, query: { return_to: source } } : path
+})
 const item = ref(null)
 const form = ref(newForm())
 const activeIndex = ref(0)
@@ -88,7 +94,7 @@ async function save() {
     const value = form.value
     const payload = { name: value.name, slug: value.slug, description: value.description, enabled: value.enabled, entry_component: value.components[value.entryIndex]?.applicationName || '', components: value.components.map(componentPayload), revision: item.value.revision }
     await updateApplicationCatalogItem(item.value.id, payload)
-    await router.push('/applications/catalog')
+    await router.push(catalogLocation.value)
   } catch (error) { mutationError.value = error.message || '保存商城应用失败' }
   finally { saving.value = false }
 }

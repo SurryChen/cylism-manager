@@ -30,10 +30,14 @@ const route = useRoute()
 const application = ref(null)
 const release = ref(null)
 const sourcePath = computed(() => deploymentReturnPath(route?.query?.return_to))
-const backPath = computed(() => sourcePath.value || `/applications/${props.applicationID}`)
+const backPath = computed(() => sourcePath.value || `/applications/${props.applicationID}?tab=releases`)
 const backLabel = computed(() => {
   if (backPath.value.startsWith('/projects/')) return '返回项目'
-  if (backPath.value.split(/[?#]/, 1)[0] === '/applications') return '返回工作台'
+  if (backPath.value.split(/[?#]/, 1)[0] === '/applications') {
+    const tab = new URLSearchParams(backPath.value.split('?')[1]).get('tab')
+    if (tab === 'releases') return '返回发布记录'
+    return '返回应用部署'
+  }
   return `返回 ${application.value?.name || '应用详情'}`
 })
 const releaseStatusLabel = computed(() => ({ draft: '等待执行', validating: '发布前检查', migrating: '数据库迁移中', applying: '更新应用中', waiting_ready: '等待应用就绪', succeeded: '发布成功', failed: '发布失败', rolled_back: '已回滚' })[release.value?.status] || '发布中')

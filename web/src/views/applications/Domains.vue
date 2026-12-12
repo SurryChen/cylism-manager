@@ -115,6 +115,10 @@ async function backToWorkspace(){
   if (Number.isSafeInteger(applicationID) && applicationID > 0) {
     const tab = route.query.return_tab === 'config' ? 'config' : 'access'
     const source = deploymentReturnPath(route.query.return_to)
+    if (source.startsWith('/applications?') && new URLSearchParams(source.split('?')[1]).get('application_id') === String(applicationID)) {
+      await router.push(source)
+      return
+    }
     await router.push({ path: `/applications/${applicationID}`, query: { tab, ...(source ? { return_to: source } : {}) } })
     return
   }

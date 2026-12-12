@@ -14,7 +14,6 @@ const SystemSettings = () => import('../views/settings/SystemSettings.vue')
 const Applications = () => import('../views/applications/Applications.vue')
 const ApplicationCatalog = () => import('../views/applications/ApplicationCatalog.vue')
 const ApplicationCatalogDetail = () => import('../views/applications/ApplicationCatalogDetail.vue')
-const ApplicationDetails = () => import('../views/applications/ApplicationDetails.vue')
 const ReleaseDetails = () => import('../views/applications/ReleaseDetails.vue')
 const Domains = () => import('../views/applications/Domains.vue')
 const Monitoring = () => import('../views/Monitoring.vue')
@@ -55,7 +54,7 @@ const routes = [
   { path: '/applications/domains', component: Domains },
   { path: '/applications/domains/:domainID/operations', component: CertificateOperations },
   { path: '/applications/:applicationID/releases/:releaseID', component: ReleaseDetails, props: true },
-  { path: '/applications/:applicationID', component: ApplicationDetails, props: true },
+  { path: '/applications/:applicationID', component: Applications, props: to => ({ legacyApplicationID: to.params.applicationID }) },
   { path: '/servers', component: Servers },
   { path: '/cluster', component: ClusterHub },
   { path: '/cluster/:clusterID/resources', component: ResourceHub, props: true },

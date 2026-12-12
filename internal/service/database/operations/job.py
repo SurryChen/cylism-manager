@@ -1,7 +1,7 @@
 # Invoked by mysqlsh, with credentials read only from the mounted task Secret.
 # MySQL Shell can embed credentials in errors. Discard its raw output at the OS
 # descriptor level and emit only our allowlisted machine-readable events.
-import os, sys, json, time, shutil, threading
+import os, sys, json, time, shutil, threading, re
 from pathlib import Path
 _event_fd = os.dup(1)
 _null = os.open(os.devnull, os.O_WRONLY)
@@ -90,6 +90,88 @@ def quote_literal(value):
     # NO_BACKSLASH_ESCAPES is set for the control session below.
     return "'" + value.replace("'", "''") + "'"
 
+RUNTIME_PRIVILEGES = ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+MIGRATION_PRIVILEGES = ('CREATE', 'ALTER', 'DROP', 'INDEX', 'REFERENCES')
+SCHEMA_GRANT = re.compile(r'^(GRANT|REVOKE) ([A-Z ,_]+) ON (\*|`(?:[^`]|``)+`)\.\* (?:TO|FROM) ')
+ROLE_ACCOUNT = r"`(?:[^`]|``)*`@`(?:[^`]|``)*`"
+
+def schema_grant_matches(pattern, database, literal):
+    expression = []
+    chars = iter(pattern)
+    for char in chars:
+        if char == '\\':
+            expression.append(re.escape(next(chars, char)))
+        elif not literal and char in '%_':
+            expression.append('.*' if char == '%' else '.')
+        else:
+            expression.append(re.escape(char))
+    return re.fullmatch(''.join(expression), database) is not None
+
+def missing_schema_privileges(session, database, required):
+    variables = dict(session.run_sql(
+        "SHOW VARIABLES WHERE Variable_name IN ('partial_revokes', 'lower_case_table_names')"
+    ).fetch_all())
+    partial_revokes = variables.get('partial_revokes') == 'ON'
+    case_insensitive = variables.get('lower_case_table_names', '0') != '0'
+    if case_insensitive:
+        database = database.lower()
+
+    query = 'SHOW GRANTS FOR CURRENT_USER'
+    if not str(scalar(session, 'SELECT VERSION()')).startswith('5.'):
+        roles = str(scalar(session, 'SELECT CURRENT_ROLE()'))
+        if roles != 'NONE':
+            require(re.fullmatch(ROLE_ACCOUNT + '(?:, *' + ROLE_ACCOUNT + ')*', roles) is not None,
+                    'provision_unverified_roles')
+            query += ' USING ' + roles
+
+    global_grants, global_revokes = set(), set()
+    schema_grants = {}
+    for row in session.run_sql(query).fetch_all():
+        match = SCHEMA_GRANT.match(row[0])
+        if not match:
+            continue
+        action, names, scope = match.groups()
+        privileges = set(required) if names in ('ALL', 'ALL PRIVILEGES') else set(names.split(', '))
+        if scope == '*':
+            if action == 'GRANT':
+                global_grants.update(privileges)
+            continue
+        pattern = scope[1:-1].replace('``', '`')
+        if case_insensitive:
+            pattern = pattern.lower()
+        if not schema_grant_matches(pattern, database, partial_revokes or action == 'REVOKE'):
+            continue
+        if action == 'REVOKE':
+            global_revokes.update(privileges)
+        else:
+            schema_grants.setdefault(pattern, set()).update(privileges)
+
+    # MySQL can choose the first matching database-level grant when schema
+    # patterns overlap. Count only privileges available in every matching grant.
+    scoped = set.intersection(*schema_grants.values()) if schema_grants else set()
+    effective = (global_grants - global_revokes) | scoped
+    return [name for name in required if name not in effective]
+
+def verify_provision_account(target, value):
+    global stage
+    app_id = str(value['application_id'])
+    stage = 'provision_verify_account@' + app_id
+    session = connect(dict(target, user=value['username'], password=value['password']))
+    try:
+        stage = 'provision_check_writable@' + app_id
+        require(not scalar(session, 'SELECT @@global.read_only OR @@global.super_read_only'),
+                'provision_target_read_only')
+        stage = 'provision_check_privileges@' + app_id
+        required = RUNTIME_PRIVILEGES
+        if value.get('check_migration_privileges', False):
+            required += MIGRATION_PRIVILEGES
+        missing = missing_schema_privileges(session, value['database_name'], required)
+        require(not missing, 'provision_missing_privileges:' + ','.join(missing))
+        stage = 'provision_select_database@' + app_id
+        session.set_current_schema(value['database_name'])
+    finally:
+        session.close()
+
 kind = ''
 stage = 'initialization'
 try:
@@ -127,11 +209,7 @@ try:
             require(username.replace('_', 'a').isalnum() and username[0].isalpha(), 'database_user_invalid')
             stage = 'provision_check_existing@' + str(app_id)
             if value.get('use_existing_account', False):
-                stage = 'provision_verify_account@' + str(app_id)
-                app_session = connect(dict(req['target'], user=username, password=password))
-                app_session.set_current_schema(database_name)
-                app_session.run_sql('SELECT 1').fetch_one()
-                app_session.close()
+                verify_provision_account(req['target'], value)
                 results.append({'application_id': app_id, 'database_name': database_name, 'username': username})
                 continue
             admin = connect(req['target'])

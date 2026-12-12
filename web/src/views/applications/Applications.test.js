@@ -2,18 +2,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import Applications from './Applications.vue'
+import PageBackLink from '../../components/PageBackLink.vue'
 
 vi.mock('../../api/index.js', () => ({
   api: { get: vi.fn().mockResolvedValue([]), post: vi.fn().mockResolvedValue({ id: 1 }), delete: vi.fn().mockResolvedValue({}) }
 }))
 const route = reactive({ query: { project_id: '1', environment_id: '2' } })
 const push = vi.fn()
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }), useRoute: () => route }))
+const replace = vi.fn()
+vi.mock('vue-router', () => ({ useRouter: () => ({ push, replace }), useRoute: () => route }))
 
 beforeEach(async () => {
   const { api } = await import('../../api/index.js')
   route.query = { project_id: '1', environment_id: '2' }
-  push.mockClear()
+  push.mockReset().mockImplementation(async location => {
+    if (location.path === '/applications') route.query = { ...location.query }
+  })
+  replace.mockReset().mockImplementation(async location => { route.query = { ...location.query } })
   api.get.mockReset()
   api.get.mockResolvedValue([])
   api.post.mockReset()
@@ -85,7 +90,9 @@ describe('Applications view', () => {
     expect(wrapper.get('[data-testid="workspace-tab-runtime"]').attributes('aria-current')).toBe('page')
     expect(wrapper.text()).toContain('组件就绪 1/1')
     await wrapper.findAll('button').find(button => button.text() === '管理项目环境').trigger('click')
-    expect(push).toHaveBeenCalledWith({ path: '/projects/1', query: { tab: 'environments' } })
+    expect(push).toHaveBeenCalledWith({ path: '/projects/1', query: {
+      tab: 'environments', return_to: '/applications?project_id=1&environment_id=2&tab=runtime&application_id=all',
+    } })
     expect(api.get).not.toHaveBeenCalledWith('/applications/3/deployment-templates', expect.anything())
     await wrapper.get('[data-testid="workspace-tab-releases"]').trigger('click')
     await flushPromises()
@@ -96,8 +103,7 @@ describe('Applications view', () => {
     await flushPromises()
     expect(wrapper.findAll('[data-testid="workspace-list"]')).toHaveLength(1)
     expect(wrapper.text()).toContain('生产模板')
-    await wrapper.findAll('button').find(button => button.text() === '管理配置').trigger('click')
-    expect(push).toHaveBeenLastCalledWith({ path: '/applications/3', query: { tab: 'config', return_to: '/applications?project_id=1&environment_id=2&tab=config' } })
+    expect(wrapper.text()).toContain('查看配置')
     await wrapper.get('[data-testid="workspace-tab-access"]').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('[data-testid="workspace-list"]')).toHaveLength(1)
@@ -105,6 +111,96 @@ describe('Applications view', () => {
     expect(wrapper.text()).toContain('仅记录域名')
     expect(wrapper.text()).toContain('启用 HTTP Ingress')
     wrapper.unmount()
+  })
+
+  it.each([true, false])('switches applications in the same workspace and preserves the tab in the URL (single: %s)', async single => {
+    const { api } = await import('../../api/index.js')
+    const environment = { id: 2, name: 'testing', cluster_id: 7, namespace: 'commerce-test' }
+    const order = { id: 3, name: 'order-api', project_id: 1, environment_id: 2, environment }
+    const apps = single ? [order] : [order, { ...order, id: 4, name: 'billing-api' }]
+    api.get.mockImplementation(async path => {
+      if (path === '/projects') return [{ id: 1, name: 'commerce', environments: [environment] }]
+      if (path === '/applications?environment_id=2') return [...apps, { ...order, id: 5, name: 'other-project-app', management_project_id: 8 }]
+      if (path.startsWith('/workspace/overview')) return workspacePage(path, { applications: apps })
+      if (path === '/applications/3?releases=false') return { application: order }
+      if (path === '/applications/3/deployment-templates') return [{ id: 4, name: '订单上线模板', spec: { image: 'orders' } }]
+      if (path.startsWith('/applications/3/releases?')) return { items: [{ id: 9, version: '1.2.3', status: 'succeeded' }], total: 1 }
+      if (path === '/applications/3/deploy-webhook') return { enabled: true, configured: false }
+      return []
+    })
+    const wrapper = mount(Applications, { global: { stubs: {
+      ApplicationRuntime: { template: '<div class="test-runtime">当前应用 Pod</div>' },
+      Teleport: true,
+      RouterLink: { props: ['to'], template: '<a><slot /></a>' },
+    } } })
+    try {
+      await flushPromises()
+      if (!single) {
+        expect(wrapper.findAll('.workspace-applications-table tbody tr')).toHaveLength(2)
+        await wrapper.findAll('button').find(button => button.text() === '查看运行').trigger('click')
+        await flushPromises()
+      }
+      expect(wrapper.get('button[aria-label="应用"]').text()).toBe('order-api')
+      expect(wrapper.get('button[aria-label="清空应用"]').exists()).toBe(true)
+      expect(wrapper.get('.workspace-header-actions .back-link').text()).toBe('返回应用列表')
+      expect(wrapper.get('.workspace-header').classes()).not.toContain('workspace-header-with-back')
+      expect(wrapper.findAll('.section-tabs')).toHaveLength(1)
+      expect(wrapper.text()).toContain('当前应用 Pod')
+      expect(route.query.application_id).toBe('3')
+      await wrapper.get('.application-actions summary').trigger('click')
+      await wrapper.findAll('.application-actions button').find(button => button.text() === '应用设置').trigger('click')
+      expect(wrapper.get('.application-settings-modal').isVisible()).toBe(true)
+      await wrapper.get('.application-settings-modal [aria-label="关闭"]').trigger('click')
+      await wrapper.get('[data-testid="workspace-tab-config"]').trigger('click')
+      await flushPromises()
+      expect(route.query).toMatchObject({ project_id: '1', environment_id: '2', application_id: '3', tab: 'config' })
+      expect(wrapper.get('.detail-config-card').isVisible()).toBe(true)
+      expect(wrapper.get('.detail-config-card').text()).toContain('订单上线模板')
+      await wrapper.findAll('button').find(button => button.text() === '镜像仓库').trigger('click')
+      expect(route.query).toMatchObject({ tab: 'registries', registry_from: 'config', application_id: '3' })
+      await wrapper.findAll('button').find(button => button.text() === '返回应用部署').trigger('click')
+      await flushPromises()
+      expect(route.query).toMatchObject({ tab: 'config', application_id: '3' })
+      expect(route.query.registry_from).toBeUndefined()
+      await wrapper.get('[data-testid="workspace-tab-releases"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('.detail-releases-card tbody tr').trigger('click')
+      expect(push).toHaveBeenLastCalledWith({ path: '/applications/3/releases/9', query: { return_to: '/applications?project_id=1&environment_id=2&tab=releases&application_id=3' } })
+      expect(wrapper.getComponent(PageBackLink).props('to')).toEqual({
+        path: '/applications', query: { project_id: '1', environment_id: '2', application_id: 'all', tab: 'releases' },
+      })
+      await wrapper.get('button[aria-label="应用"]').trigger('click')
+      expect(wrapper.text()).not.toContain('other-project-app')
+      expect(wrapper.findAll('[role="option"]').map(option => option.text())).toEqual(apps.map(app => app.name))
+      await wrapper.get('button[aria-label="清空应用"]').trigger('click')
+      await flushPromises()
+      expect(route.query).toMatchObject({ application_id: 'all', tab: 'releases' })
+      expect(wrapper.find('button[aria-label="清空应用"]').exists()).toBe(false)
+      expect(wrapper.get('button[aria-label="应用"]').text()).toBe('全部应用')
+      expect(wrapper.find('.workspace-application-details').exists()).toBe(false)
+      await wrapper.get('[data-testid="workspace-tab-runtime"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.workspace-applications-table tbody tr')).toHaveLength(apps.length)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('opens an old application link in its current project and environment', async () => {
+    const { api } = await import('../../api/index.js')
+    route.query = { tab: 'access', return_to: '/applications?project_id=1&environment_id=2&return_to=%2Fprojects%2F8%3Ftab%3Denvironments' }
+    api.get.mockImplementation(async path => path === '/applications/3?releases=false'
+      ? { application: { id: 3, project_id: 1, management_project_id: 8, environment_id: 5 } }
+      : [])
+    const wrapper = mount(Applications, { props: { legacyApplicationID: '3' }, global: { stubs: { RouterLink: true } } })
+    try {
+      await flushPromises()
+      expect(replace).toHaveBeenCalledWith({ path: '/applications', query: {
+        project_id: '8', environment_id: '5', application_id: '3', tab: 'access', return_to: '/projects/8?tab=environments',
+      } })
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('shows a dismissible dialog when deleting an associated project fails', async () => {

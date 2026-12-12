@@ -119,7 +119,8 @@ describe('ApplicationDetails view', () => {
     expect(wrapper.find('.detail-config-card > :first-child').classes()).toContain('template-section')
     await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
     await flushPromises()
-    expect(wrapper.find('.deploy-webhook-details').attributes('open')).toBeUndefined()
+    expect(wrapper.find('.deploy-webhook-modal').exists()).toBe(false)
+    expect(wrapper.get('.template-table').classes()).toContain('data-table--nowrap')
     await wrapper.find('[aria-label="应用设置"]').trigger('click')
     expect(wrapper.find('[aria-label="工作负载类型"].select-menu-native').element.value).toBe('deployment')
   })
@@ -140,23 +141,27 @@ describe('ApplicationDetails view', () => {
     try {
       await new Promise(resolve => setTimeout(resolve, 0))
       await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
-      await new Promise(resolve => setTimeout(resolve, 0))
-      expect(wrapper.find('.deploy-webhook-section .badge').text()).toBe('待配置密钥')
-      expect(wrapper.find('[aria-label="自动发布回调地址"]').element.value).toContain('/api/applications/1/deployments')
+      const settingsButton = wrapper.findAll('.template-section button').find(button => button.text() === '自动发布设置')
+      await settingsButton.trigger('click')
+      await flushPromises()
+      const dialog = () => wrapper.get('.deploy-webhook-modal')
+      expect(dialog().get('.badge').text()).toBe('待配置密钥')
+      expect(dialog().get('[aria-label="自动发布回调地址"]').element.value).toContain('/api/applications/1/deployments')
 
-      await wrapper.find('.deploy-webhook-section .btn').trigger('click')
-      await wrapper.find('.base-modal-actions .btn-primary').trigger('click')
-      await new Promise(resolve => setTimeout(resolve, 0))
+      await dialog().get('.base-modal-actions .btn').trigger('click')
+      await dialog().get('.base-modal-actions .btn-primary').trigger('click')
+      await flushPromises()
       expect(api.post).toHaveBeenCalledWith('/applications/1/deploy-webhook/secret')
-      expect(wrapper.text()).toContain('generated-secret')
-      expect(wrapper.find('.deploy-webhook-section .badge').text()).toBe('已启用')
+      expect(dialog().text()).toContain('generated-secret')
 
-      await wrapper.find('.base-modal-actions .btn-primary').trigger('click')
-      await wrapper.find('.deploy-webhook-section .btn-danger').trigger('click')
-      await wrapper.find('.base-modal-actions .btn-danger').trigger('click')
-      await new Promise(resolve => setTimeout(resolve, 0))
+      await dialog().get('.base-modal-actions .btn-primary').trigger('click')
+      expect(dialog().get('.badge').text()).toBe('已启用')
+      expect(dialog().text()).not.toContain('generated-secret')
+      await dialog().get('.base-modal-actions .btn-danger').trigger('click')
+      await dialog().get('.base-modal-actions .btn-danger').trigger('click')
+      await flushPromises()
       expect(api.delete).toHaveBeenCalledWith('/applications/1/deploy-webhook')
-      expect(wrapper.find('.deploy-webhook-section .badge').text()).toBe('已关闭')
+      expect(dialog().get('.badge').text()).toBe('已关闭')
     } finally {
       wrapper.unmount()
       api.get.mockImplementation(originalGet)
@@ -176,18 +181,20 @@ describe('ApplicationDetails view', () => {
     try {
       await flushPromises()
       await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
+      await wrapper.findAll('.template-section button').find(button => button.text() === '自动发布设置').trigger('click')
       await flushPromises()
-      const section = wrapper.get('.deploy-webhook-section')
-      expect(section.get('.badge').text()).toBe('已关闭')
-      expect(section.find('.deploy-webhook-details').exists()).toBe(false)
-      expect(section.findAll('button').map(button => button.text())).toEqual(['开启并生成密钥'])
-      await section.get('.btn').trigger('click')
-      expect(wrapper.text()).toContain('原有回调密钥将立即失效')
-      await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
+      const dialog = () => wrapper.get('.deploy-webhook-modal')
+      expect(dialog().get('.badge').text()).toBe('已关闭')
+      expect(dialog().find('.deploy-webhook-example').exists()).toBe(false)
+      expect(dialog().get('.base-modal-actions .btn').text()).toBe('开启并生成密钥')
+      await dialog().get('.base-modal-actions .btn').trigger('click')
+      expect(dialog().text()).toContain('原有回调密钥将立即失效')
+      await dialog().get('.base-modal-actions .btn-primary').trigger('click')
       await flushPromises()
       expect(api.post).toHaveBeenCalledWith('/applications/1/deploy-webhook/secret')
-      expect(section.get('.badge').text()).toBe('已启用')
-      expect(section.find('.deploy-webhook-details').exists()).toBe(true)
+      await dialog().get('.base-modal-actions .btn-primary').trigger('click')
+      expect(dialog().get('.badge').text()).toBe('已启用')
+      expect(dialog().find('.deploy-webhook-example').exists()).toBe(true)
     } finally {
       wrapper.unmount()
       api.get.mockImplementation(originalGet)
@@ -197,8 +204,11 @@ describe('ApplicationDetails view', () => {
   it('allows retrying when deploy webhook status cannot be loaded', async () => {
     const { api } = await import('../../api/index.js')
     const originalGet = api.get.getMockImplementation()
+    const getWebhookStatus = vi.fn()
+      .mockRejectedValueOnce(new Error('API 路径不存在'))
+      .mockResolvedValueOnce({ enabled: false, configured: false })
     api.get.mockImplementation((path, options) => path === '/applications/1/deploy-webhook'
-      ? Promise.reject(new Error('API 路径不存在')) : originalGet(path, options))
+      ? getWebhookStatus() : originalGet(path, options))
     const wrapper = mount(ApplicationDetails, {
       props: { applicationID: '1' },
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, Teleport: true } },
@@ -206,10 +216,16 @@ describe('ApplicationDetails view', () => {
     try {
       await new Promise(resolve => setTimeout(resolve, 0))
       await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
-      await new Promise(resolve => setTimeout(resolve, 0))
-      expect(wrapper.find('.deploy-webhook-section .badge').text()).toBe('读取失败')
-      expect(wrapper.find('.deploy-webhook-section [aria-label="重试读取"]').exists()).toBe(true)
-      expect(wrapper.find('.deploy-webhook-section .btn').exists()).toBe(false)
+      await wrapper.findAll('.template-section button').find(button => button.text() === '自动发布设置').trigger('click')
+      await flushPromises()
+      const dialog = () => wrapper.get('.deploy-webhook-modal')
+      expect(dialog().get('.badge').text()).toBe('读取失败')
+      await wrapper.get('[data-testid="dismiss-error-notice"]').trigger('click')
+      const retry = dialog().get('.base-modal-actions .btn')
+      expect(retry.text()).toBe('重试读取')
+      await retry.trigger('click')
+      await flushPromises()
+      expect(dialog().get('.badge').text()).toBe('已关闭')
     } finally {
       wrapper.unmount()
       api.get.mockImplementation(originalGet)
@@ -432,6 +448,49 @@ describe('ApplicationDetails view', () => {
     const serviceType = wrapper.findAll('.editor-modal select').find(select => select.findAll('option').some(option => option.element.value === 'LoadBalancer'))
     await serviceType.setValue('LoadBalancer')
     expect(wrapper.text()).toContain('由集群负载均衡器分配外部地址，适用于 TCP 或 UDP 直出。')
+  })
+
+  it('opens database binding above the template editor and returns to it on cancel', async () => {
+    const { api } = await import('../../api/index.js')
+    const originalGet = api.get.getMockImplementation()
+    api.get.mockImplementation((path, options) => {
+      if (path === '/cloud/databases') return Promise.resolve([{ id: 8, name: 'app-mysql', host: 'mysql', port: 3306, status: 'registered' }])
+      if (path === '/cloud/databases/execution-nodes?cluster_id=2') return Promise.resolve([{ name: 'worker', database_allowed: true }])
+      return originalGet(path, options)
+    })
+    api.put.mockResolvedValueOnce({ id: 4 })
+    const wrapper = mount(ApplicationDetails, {
+      props: { applicationID: '1', workspaceTab: 'config' },
+      attachTo: document.body,
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.template-section button').find(button => button.text() === '编辑').trigger('click')
+      const editor = document.body.querySelector('.editor-modal')
+      const databaseSection = [...editor.querySelectorAll('.editor-nav button')].find(button => button.textContent.includes('数据库连接与迁移'))
+      databaseSection.click()
+      await nextTick()
+      editor.querySelector('#template-migration .template-group-heading button').click()
+      await flushPromises()
+
+      const bindingDialog = [...document.body.querySelectorAll('.base-modal')].find(dialog => dialog.querySelector('.modal-title')?.textContent === '接入数据库')
+      const editorOverlay = editor.closest('.overlay')
+      const bindingOverlay = bindingDialog.closest('.overlay')
+      expect(editorOverlay.compareDocumentPosition(bindingOverlay)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+      expect(editorOverlay.hasAttribute('inert')).toBe(true)
+      expect(bindingDialog.querySelector('.btn-primary').disabled).toBe(false)
+
+      bindingDialog.querySelector('.base-modal-actions button').click()
+      await nextTick()
+      expect(bindingDialog.isConnected).toBe(false)
+      expect(editor.isConnected).toBe(true)
+      expect(editorOverlay.hasAttribute('inert')).toBe(false)
+      expect(databaseSection.getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      wrapper.unmount()
+      api.get.mockImplementation(originalGet)
+    }
   })
 
   it('shows database binding details and reveals the password through the audited secret endpoint', async () => {

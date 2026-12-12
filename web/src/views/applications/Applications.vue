@@ -1,7 +1,8 @@
 <template>
-  <div @click="closeWorkspacePicker" @keydown.esc="closeWorkspacePicker">
+  <div @click="closeApplicationActions">
     <SectionTabsHeader
       v-if="section === 'workspace'"
+      class="workspace-header"
       :class="{ 'workspace-header-with-back': sourceProjectPath }"
       title="应用部署"
       :tabs="workspaceTabs"
@@ -15,13 +16,19 @@
           <h1 class="page-title">应用部署</h1>
         </div>
       </template>
+      <template #actions>
+        <div class="workspace-header-actions">
+          <PageBackLink v-if="workspaceListLocation" :to="workspaceListLocation">返回应用列表</PageBackLink>
+          <button class="btn btn-sm" type="button" @click="toggleWorkspaceRegistries">{{ showRegistries ? '返回应用部署' : '镜像仓库' }}</button>
+        </div>
+      </template>
     </SectionTabsHeader>
     <PageHeader v-else :title="pageMeta.title" :description="pageMeta.subtitle" sticky><template #actions><button class="btn btn-primary" @click="showProjectModal = true">+ 新建项目</button></template></PageHeader>
     <FeedbackBanner v-if="readError && !showRegistries" data-testid="applications-read-error" tone="warning" :message="readError" />
 
     <ImageRegistries v-if="showRegistries" embedded />
     <template v-else-if="section === 'workspace'">
-      <SurfaceCard as="div" padding="none" class="workspace-list" data-testid="workspace-list">
+      <SurfaceCard as="div" padding="none" class="workspace-list" :class="{ 'workspace-list--focused': focusedApplication }" data-testid="workspace-list">
         <div class="workspace-toolbar">
           <div class="workspace-context">
             <div class="workspace-picker">
@@ -32,23 +39,42 @@
               <span class="context-picker-label">环境</span>
               <SelectMenu data-testid="workspace-environment-picker" class="context-picker-select context-picker-select--environment" :model-value="workspaceEnvironmentID" :options="workspaceEnvironmentOptions" placeholder="选择环境" aria-label="环境" :disabled="!workspaceProject" @update:model-value="selectWorkspaceEnvironment" />
             </div>
+            <div v-if="workspaceReady && workspaceApplicationOptions.length" class="workspace-picker">
+              <span class="context-picker-label">应用</span>
+              <SelectMenu class="context-picker-select" :model-value="focusedApplication?.id ?? ''" :options="workspaceApplicationOptions"
+                placeholder="全部应用" aria-label="应用" clearable @update:model-value="selectWorkspaceApplication" />
+            </div>
           </div>
           <div class="workspace-toolbar-actions">
-            <button
-              v-if="workspaceProject && workspaceEnvironment?.cluster_id !== 0"
-              type="button"
-              class="btn btn-sm"
-              @click="openProjectEnvironments(workspaceProject)"
-            >管理项目环境</button>
-            <span v-if="workspaceReady && workspaceOverview && activeWorkspaceTab === 'runtime'" class="workspace-count" title="依据 Pod 就绪状态汇总，未探测应用请求或域名连通性">组件就绪 {{ readyApplicationCount }}/{{ workspaceOverview.applications_total }}</span>
-            <span v-if="workspaceReady && workspaceOverview" class="workspace-count">{{ workspaceCount }} 条记录</span>
-            <template v-if="activeWorkspaceTab === 'runtime'">
-              <button class="btn btn-sm btn-primary" @click="showCreateMenu = true">新建应用</button>
-              <button v-if="canCreateInWorkspace && copySourceEnvironments.length" type="button" class="btn btn-sm" @click="showApplicationCopy = true">从其他环境复制应用</button>
+            <template v-if="focusedApplication">
+              <button class="btn btn-sm btn-primary" type="button" @click="openRelease(focusedApplication)">发布版本</button>
+              <details ref="applicationActions" class="application-actions" @click.stop @keydown.esc="closeApplicationActions">
+                <summary class="btn btn-sm">应用操作 <ChevronDown :size="14" aria-hidden="true" /></summary>
+                <div class="application-actions-list">
+                  <button type="button" :disabled="!applicationDetails?.ready" @click="applicationDetails.openApplicationSettings(); closeApplicationActions()">应用设置</button>
+                  <button type="button" :disabled="!applicationDetails?.ready" @click="applicationDetails.openProjectTransfer(); closeApplicationActions()">迁移到其他项目</button>
+                  <button v-if="workspaceEnvironment?.cluster_id" type="button" :disabled="!applicationDetails?.ready" @click="applicationDetails.openNamespaceMove(); closeApplicationActions()">迁移运行环境</button>
+                </div>
+              </details>
+            </template>
+            <template v-else>
+              <button v-if="workspaceProject && workspaceEnvironment?.cluster_id !== 0" type="button" class="btn btn-sm" @click="openProjectEnvironments(workspaceProject)">管理项目环境</button>
+              <span v-if="workspaceReady && workspaceOverview && activeWorkspaceTab === 'runtime'" class="workspace-count" title="依据 Pod 就绪状态汇总，未探测应用请求或域名连通性">组件就绪 {{ readyApplicationCount }}/{{ workspaceOverview.applications_total }}</span>
+              <span v-if="workspaceReady && workspaceOverview" class="workspace-count">{{ workspaceCount }} 条记录</span>
+              <template v-if="activeWorkspaceTab === 'runtime'">
+                <button class="btn btn-sm btn-primary" @click="showCreateMenu = true">新建应用</button>
+                <button v-if="canCreateInWorkspace && copySourceEnvironments.length" type="button" class="btn btn-sm" @click="showApplicationCopy = true">从其他环境复制应用</button>
+              </template>
             </template>
           </div>
         </div>
-        <EmptyState v-if="!projectsLoaded || (workspaceReady && !workspaceOverview && !readError && workspaceEnvironment?.cluster_id !== 0)" variant="loading" message="正在读取应用部署..." />
+        <EmptyState v-if="!readError && (!projectsLoaded || legacyApplicationID || (workspaceReady && !applicationsInScopeLoaded && workspaceEnvironment?.cluster_id !== 0))" variant="loading" message="正在读取应用部署..." />
+        <EmptyState v-else-if="missingWorkspaceApplication" message="所选应用不在当前环境中">
+          <template #action><button class="btn btn-sm" type="button" @click="selectWorkspaceApplication('')">查看全部应用</button></template>
+        </EmptyState>
+        <ApplicationDetails v-else-if="focusedApplication" :key="focusedApplication.id" ref="applicationDetails"
+          :applicationID="String(focusedApplication.id)" :workspace-tab="activeWorkspaceTab" :workspace-path="workspaceReturnPath" />
+        <EmptyState v-else-if="workspaceReady && !workspaceOverview && !readError && workspaceEnvironment?.cluster_id !== 0" variant="loading" message="正在读取应用部署..." />
         <EmptyState v-else-if="workspaceEnvironment?.cluster_id === 0" variant="actionable" message="当前环境尚未绑定集群">
           <template #action><button class="btn btn-primary" @click="openProjectEnvironments(workspaceProject)">绑定集群</button></template>
         </EmptyState>
@@ -69,8 +95,15 @@
             </EmptyState>
           </template>
         <template v-else-if="activeWorkspaceTab === 'releases'">
-          <div v-if="workspaceReleases.length" class="workspace-table-content"><div class="table-wrap workspace-applications-table-wrap"><DataTable class="workspace-applications-table"><thead><tr><th>部署组件</th><th>版本</th><th>镜像</th><th>状态</th><th>发布时间</th><TableActionCell header /></tr></thead><tbody>
-            <tr v-for="release in workspaceReleases" :key="release.id"><td class="cell-primary">{{ release.application_name }}</td><td>{{ release.version || `#${release.sequence}` }}</td><td>{{ release.image || '-' }}</td><td><span :class="['badge', releaseBadge(release.status)]">{{ releaseLabel(release.status) }}</span></td><td>{{ formatWorkspaceTime(release.created_at) }}</td><TableActionCell><button class="btn btn-sm" @click="openReleaseDetails(release)">查看发布</button></TableActionCell></tr>
+          <div v-if="workspaceReleases.length" class="workspace-table-content"><div class="table-wrap workspace-applications-table-wrap"><DataTable class="workspace-applications-table workspace-release-table data-table--nowrap"><thead><tr><th>部署组件</th><th>版本</th><th>镜像</th><th>状态</th><th>发布时间</th><TableActionCell header /></tr></thead><tbody>
+            <tr v-for="release in workspaceReleases" :key="release.id">
+              <td class="cell-primary release-application"><OverflowTooltip :text="release.application_name" /></td>
+              <td class="release-version"><OverflowTooltip :text="release.version || `#${release.sequence}`" /></td>
+              <td class="release-image"><OverflowTooltip :text="release.image || '-'" /></td>
+              <td><span :class="['badge', releaseBadge(release.status)]">{{ releaseLabel(release.status) }}</span></td>
+              <td>{{ formatWorkspaceTime(release.created_at) }}</td>
+              <TableActionCell><button class="btn btn-sm" @click="openReleaseDetails(release)">查看发布</button></TableActionCell>
+            </tr>
           </tbody></DataTable></div></div>
           <EmptyState v-else message="当前环境还没有发布记录" />
           <PaginationControls :page="workspaceReleasePage" :page-size="workspaceReleasePageSize" :total="workspaceReleaseTotal" :loading="workspaceReleasesLoading" @page-change="changeWorkspaceReleasePage" @page-size-change="changeWorkspaceReleasePageSize" />
@@ -78,14 +111,14 @@
         <template v-else-if="activeWorkspaceTab === 'config'">
           <FeedbackBanner v-if="workspaceTemplatesError" tone="warning" :message="workspaceTemplatesError" />
           <EmptyState v-if="workspaceTemplatesLoading" variant="loading" message="正在读取部署配置" />
-          <div v-else-if="applications.length" class="workspace-table-content"><div class="table-wrap workspace-applications-table-wrap"><DataTable class="workspace-applications-table"><thead><tr><th>部署组件</th><th>默认模板</th><th>镜像</th><th>默认版本</th><th>副本</th><TableActionCell header /></tr></thead><tbody>
-            <tr v-for="app in applications" :key="app.id"><td class="cell-primary">{{ app.name }}</td><td>{{ defaultWorkspaceTemplate(app.id)?.name || '未配置' }}</td><td>{{ defaultWorkspaceTemplate(app.id)?.spec?.image || '-' }}</td><td>{{ defaultWorkspaceTemplate(app.id)?.default_version || '-' }}</td><td>{{ defaultWorkspaceTemplate(app.id)?.spec?.replicas ?? '-' }}</td><TableActionCell><button class="btn btn-sm" @click="openApplicationTab(app, 'config')">管理配置</button></TableActionCell></tr>
+          <div v-else-if="applications.length" class="workspace-table-content"><div class="table-wrap workspace-applications-table-wrap"><DataTable class="workspace-applications-table workspace-config-table"><thead><tr><th>部署组件</th><th>默认模板</th><th>镜像</th><th>默认版本</th><th>副本</th><TableActionCell header /></tr></thead><tbody>
+            <tr v-for="app in applications" :key="app.id"><td class="cell-primary">{{ app.name }}</td><td>{{ defaultWorkspaceTemplate(app.id)?.name || '未配置' }}</td><td><OverflowTooltip :text="defaultWorkspaceTemplate(app.id)?.spec?.image || '-'" /></td><td><OverflowTooltip :text="defaultWorkspaceTemplate(app.id)?.default_version || '-'" /></td><td>{{ defaultWorkspaceTemplate(app.id)?.spec?.replicas ?? '-' }}</td><TableActionCell><button class="btn btn-sm" @click="openApplicationTab(app, 'config')">查看配置</button></TableActionCell></tr>
           </tbody></DataTable></div></div>
           <EmptyState v-else message="当前环境还没有部署组件" />
         </template>
         <template v-else>
           <div v-if="applications.length" class="workspace-table-content"><div class="table-wrap workspace-applications-table-wrap"><DataTable class="workspace-applications-table"><thead><tr><th>部署组件</th><th>访问域名</th><th>用途</th><th>路径</th><th>协议</th><th>Service 端口</th><TableActionCell header /></tr></thead><tbody>
-            <tr v-for="entry in workspaceEndpointRows" :key="entry.key"><td class="cell-primary">{{ entry.app.name }}</td><td>{{ entry.endpoint?.domain || '未配置' }}</td><td><span v-if="entry.endpoint" class="badge" :class="entry.endpoint.ingress_enabled === false ? 'badge-offline' : 'badge-online'">{{ entry.endpoint.ingress_enabled === false ? '仅记录域名' : '启用 HTTP Ingress' }}</span><span v-else>-</span></td><td>{{ entry.endpoint?.path || '-' }}</td><td>{{ entry.endpoint ? (entry.endpoint.ingress_enabled === false ? entry.endpoint.protocol || 'TCP' : entry.endpoint.tls_enabled ? 'HTTPS' : 'HTTP') : '-' }}</td><td>{{ entry.endpoint?.service_port || '-' }}</td><TableActionCell><button class="btn btn-sm" @click="openApplicationTab(entry.app, 'access')">管理入口</button></TableActionCell></tr>
+            <tr v-for="entry in workspaceEndpointRows" :key="entry.key"><td class="cell-primary">{{ entry.app.name }}</td><td>{{ entry.endpoint?.domain || '未配置' }}</td><td><span v-if="entry.endpoint" class="badge" :class="entry.endpoint.ingress_enabled === false ? 'badge-offline' : 'badge-online'">{{ entry.endpoint.ingress_enabled === false ? '仅记录域名' : '启用 HTTP Ingress' }}</span><span v-else>-</span></td><td>{{ entry.endpoint?.path || '-' }}</td><td>{{ entry.endpoint ? (entry.endpoint.ingress_enabled === false ? entry.endpoint.protocol || 'TCP' : entry.endpoint.tls_enabled ? 'HTTPS' : 'HTTP') : '-' }}</td><td>{{ entry.endpoint?.service_port || '-' }}</td><TableActionCell><button class="btn btn-sm" @click="openApplicationTab(entry.app, 'access')">查看入口</button></TableActionCell></tr>
           </tbody></DataTable></div></div>
           <EmptyState v-else message="当前环境还没有部署组件" />
         </template>
@@ -113,7 +146,7 @@
     <BaseModal teleport :open="showCreateMenu" title="新建应用" @close="showCreateMenu = false">
       <p v-if="!canCreateInWorkspace" class="form-hint">选择该项目下已绑定集群的环境后，即可创建或导入应用。</p>
       <template #actions>
-        <router-link class="btn" to="/applications/catalog" @click="showCreateMenu = false">管理应用模板</router-link>
+        <router-link class="btn" :to="{ path: '/applications/catalog', query: { return_to: workspaceReturnPath } }" @click="showCreateMenu = false">管理应用模板</router-link>
         <button class="btn" :disabled="!canCreateInWorkspace" @click="showCreateMenu = false; openCatalogImport()">从模板导入</button>
         <button class="btn btn-primary" :disabled="!canCreateInWorkspace" @click="showCreateMenu = false; openCreateApplication()">手动创建</button>
       </template>
@@ -223,6 +256,7 @@ import {
   preflightRelease,
   deleteApplication as deleteApplicationRequest,
   deleteProject as deleteProjectRequest,
+  getApplication,
   getApplicationCatalog,
   getApplications,
   getDeploymentTemplates,
@@ -237,6 +271,7 @@ import { getWorkspacePage, getWorkspaceReleasePage } from '../../api/list-pages.
 import { useAsyncResource } from '../../composables/useAsyncResource.js'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import EmptyState from '../../components/EmptyState.vue'
+import OverflowTooltip from '../../components/OverflowTooltip.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import FeedbackBanner from '../../components/FeedbackBanner.vue'
 import PageHeader from '../../components/PageHeader.vue'
@@ -245,11 +280,17 @@ import SurfaceCard from '../../components/SurfaceCard.vue'
 import BaseModal from '../../components/BaseModal.vue'
 import ImageRegistries from './ImageRegistries.vue'
 import ApplicationCopyDialog from './ApplicationCopyDialog.vue'
+import ApplicationDetails from './ApplicationDetails.vue'
+import { ChevronDown } from 'lucide-vue-next'
 
-const props = defineProps({ section: { type: String, default: 'workspace' } })
+const props = defineProps({ section: { type: String, default: 'workspace' }, legacyApplicationID: String })
 const router = useRouter()
 const route = useRoute()
 const applications = ref([])
+const applicationsInScope = ref([])
+const applicationsInScopeLoaded = ref(false)
+const applicationActions = ref(null)
+const applicationDetails = ref(null)
 const catalogItems = ref([])
 const selectedCatalogIDs = ref([])
 const catalogLoading = ref(false)
@@ -277,14 +318,16 @@ const createForm = ref(newApplicationForm())
 const projectForm = ref({ name: '', slug: '', description: '', defaultImageRegistryID: 0 })
 const releaseForm = ref(newReleaseForm())
 const workspaceOverview = ref(null)
-const workspaceTabs = [{ id: 'runtime', label: '运行概览' }, { id: 'releases', label: '发布记录' }, { id: 'config', label: '部署配置' }, { id: 'access', label: '访问入口' }, { id: 'registries', label: '镜像仓库' }]
-const activeWorkspaceTab = ref('runtime')
-const showRegistries = computed(() => props.section === 'workspace' && activeWorkspaceTab.value === 'registries')
+const workspaceTabs = [{ id: 'runtime', label: '运行概览' }, { id: 'releases', label: '发布记录' }, { id: 'config', label: '部署配置' }, { id: 'access', label: '访问入口' }]
+const activeWorkspaceTab = computed(() => workspaceTabs.some(item => item.id === route.query.tab) ? route.query.tab : route.query.tab === 'registries' ? '' : 'runtime')
+const showRegistries = computed(() => props.section === 'workspace' && route.query.tab === 'registries')
 const workspaceTemplates = ref({})
 const workspaceTemplatesLoading = ref(false)
 const workspaceTemplatesError = ref('')
 let workspaceTemplateLoadID = 0
 const applicationsResource = useAsyncResource(({ signal }, scope = {}) => getApplications(scope, { signal }), [])
+const applicationsInScopeResource = useAsyncResource(({ signal }, environmentID) => getApplications({ environmentID }, { signal }), [])
+const legacyApplicationResource = useAsyncResource(({ signal }, id) => getApplication(id, { signal, omitReleases: true }), null)
 const projectsResource = useAsyncResource(({ signal }) => getProjects({ signal }), [])
 const clustersResource = useAsyncResource(({ signal }) => getClusters({ signal }), [])
 const imageRegistriesResource = useAsyncResource(({ signal }, projectID) => getImageRegistries({ projectID }, { signal }), [])
@@ -300,12 +343,24 @@ const pageMeta = computed(() => ({
 
 const workspaceProjectID = computed(() => Number(route.query.project_id) || 0)
 const workspaceEnvironmentID = computed(() => Number(route.query.environment_id) || 0)
+const focusedApplication = computed(() => {
+  if (!workspaceReady.value) return null
+  const requested = route.query.application_id
+  if (requested) return applicationsInScope.value.find(item => String(item.id) === requested) || null
+  return applicationsInScope.value.length === 1 ? applicationsInScope.value[0] : null
+})
+const missingWorkspaceApplication = computed(() => workspaceReady.value && applicationsInScopeLoaded.value &&
+  route.query.application_id && route.query.application_id !== 'all' && !focusedApplication.value && !readError.value)
+const workspaceApplicationOptions = computed(() => applicationsInScope.value.map(item => ({ value: item.id, label: item.name })))
 const sourceProjectPath = computed(() => {
   const path = deploymentReturnPath(route.query.return_to)
   return path.startsWith('/projects/') ? path : ''
 })
+const workspaceListLocation = computed(() => !showRegistries.value && focusedApplication.value
+  ? workspaceApplicationLocation('') : null)
 const workspaceReturnPath = computed(() => {
   const query = new URLSearchParams({ project_id: workspaceProjectID.value, environment_id: workspaceEnvironmentID.value, tab: activeWorkspaceTab.value })
+  query.set('application_id', focusedApplication.value?.id || 'all')
   if (sourceProjectPath.value) query.set('return_to', sourceProjectPath.value)
   return `/applications?${query}`
 })
@@ -368,18 +423,41 @@ watch(workspaceResource.error, cause => { if (cause) readError.value = cause.mes
 function defaultWorkspaceTemplate(applicationID) { const templates = workspaceTemplates.value[applicationID] || []; return templates.find(item => item.is_default) || templates.find(item => item.enabled) || templates[0] }
 function formatWorkspaceTime(value) { return value ? new Date(value).toLocaleString('zh-CN') : '-' }
 function selectWorkspaceTab(tab) {
-  if (tab === 'registries' || route.query.tab === 'registries') {
-    void router.push({ path: '/applications', query: { ...route.query, tab } })
+  if (!showRegistries.value) {
+    if (tab !== route.query.tab) void router.push({ path: '/applications', query: { ...route.query, tab } })
     return
   }
-  activeWorkspaceTab.value = tab
-  workspaceTemplateLoadID++
-  workspaceTemplatesLoading.value = false
-  if (!workspaceReady.value || workspaceEnvironment.value?.cluster_id === 0) return
-  if (tab === 'releases' && workspaceOverview.value) {
-    workspaceResource.cancel()
-    void loadWorkspaceReleases()
-  } else void fetchWorkspace()
+  const { registry_from, ...query } = route.query
+  void router.push({ path: '/applications', query: { ...query, tab } })
+}
+function toggleWorkspaceRegistries() {
+  if (showRegistries.value) {
+    const sourceTab = workspaceTabs.find(tab => tab.id === route.query.registry_from)
+    selectWorkspaceTab(sourceTab?.id || 'runtime')
+    return
+  }
+  void router.push({ path: '/applications', query: { ...route.query, tab: 'registries', registry_from: activeWorkspaceTab.value } })
+}
+function closeApplicationActions() {
+  if (applicationActions.value) applicationActions.value.open = false
+}
+function workspaceApplicationLocation(applicationID, tab = activeWorkspaceTab.value) {
+  return { path: '/applications', query: { ...route.query, tab, application_id: String(applicationID || 'all') } }
+}
+function selectWorkspaceApplication(applicationID) {
+  return router.push(workspaceApplicationLocation(applicationID))
+}
+async function loadApplicationsInScope() {
+  const projectID = workspaceProjectID.value
+  const environmentID = workspaceEnvironmentID.value
+  const result = await applicationsInScopeResource.refresh(environmentID)
+  if (showRegistries.value || projectID !== workspaceProjectID.value || environmentID !== workspaceEnvironmentID.value) return
+  if (result !== undefined) applicationsInScope.value = (result || []).filter(item => Number(item.management_project_id || item.project_id) === projectID)
+  else if (applicationsInScopeResource.error.value) readError.value = applicationsInScopeResource.error.value.message || '读取应用列表失败'
+  applicationsInScopeLoaded.value = true
+  if (!route.query.application_id && focusedApplication.value) {
+    void router.replace({ path: '/applications', query: { ...route.query, tab: activeWorkspaceTab.value, application_id: String(focusedApplication.value.id) } })
+  }
 }
 async function loadWorkspaceTemplates() {
   const loadID = ++workspaceTemplateLoadID
@@ -429,6 +507,7 @@ async function fetchImageRegistries(projectID) {
 }
 
 async function fetchWorkspace({ firstPage = false } = {}) {
+  if (focusedApplication.value || missingWorkspaceApplication.value) return
   const filters = { project_id: workspaceProjectID.value, environment_id: workspaceEnvironmentID.value, view: activeWorkspaceTab.value === 'releases' ? 'runtime' : activeWorkspaceTab.value }
   const applied = workspaceResource.filters.value
   const sameScope = Object.keys(filters).every(key => filters[key] === applied[key])
@@ -444,6 +523,26 @@ async function loadSection(section) {
     await Promise.all([fetchProjects(), fetchApplications(), fetchImageRegistries()])
     return
   }
+  if (props.legacyApplicationID) {
+    const result = await legacyApplicationResource.refresh(props.legacyApplicationID)
+    if (loadID !== sectionLoadID) return
+    const app = result?.application
+    if (!app) {
+      projectsLoaded.value = true
+      readError.value = legacyApplicationResource.error.value?.message || '读取应用失败'
+      return
+    }
+    const oldSource = deploymentReturnPath(route.query.return_to)
+    const projectSource = oldSource.startsWith('/projects/') ? oldSource : deploymentReturnPath(new URLSearchParams(oldSource.split('?')[1]).get('return_to'))
+    await router.replace({ path: '/applications', query: {
+      project_id: String(app.management_project_id || app.project_id),
+      environment_id: String(app.environment_id),
+      application_id: String(app.id),
+      tab: activeWorkspaceTab.value || 'runtime',
+      ...(projectSource?.startsWith('/projects/') ? { return_to: projectSource } : {}),
+    } })
+    return
+  }
   if (workspaceProjectID.value && workspaceEnvironmentID.value) {
     await fetchProjects()
     if (loadID !== sectionLoadID) return
@@ -451,7 +550,10 @@ async function loadSection(section) {
       workspaceOverview.value = null
       applications.value = []
       applicationsLoaded.value = true
-    } else if (workspaceReady.value) await fetchWorkspace()
+    } else if (workspaceReady.value) {
+      await loadApplicationsInScope()
+      if (loadID === sectionLoadID) await fetchWorkspace()
+    }
     return
   }
 
@@ -466,7 +568,10 @@ async function loadSection(section) {
       return
     }
   }
-  if (workspaceReady.value) await fetchWorkspace()
+  if (workspaceReady.value) {
+    await loadApplicationsInScope()
+    if (loadID === sectionLoadID) await fetchWorkspace()
+  }
   else {
     workspaceOverview.value = null
     applications.value = []
@@ -482,6 +587,7 @@ async function openCreateApplication() {
 }
 async function onApplicationCopied() {
   showApplicationCopy.value = false
+  await loadApplicationsInScope()
   await fetchWorkspace({ firstPage: true })
 }
 async function openCatalogImport() {
@@ -502,15 +608,16 @@ async function importCatalogItems() {
     await importApplicationCatalogItems({ project_id: workspaceProjectID.value, environment_id: workspaceEnvironmentID.value, item_ids: selectedCatalogItems.value.map(item => item.id) })
     showCatalogImport.value = false
     selectedCatalogIDs.value = []
+    await loadApplicationsInScope()
     await fetchWorkspace()
   } catch (error) { mutationError.value = error.message || '导入商城应用失败' }
   finally { submitting.value = false }
 }
-async function createApplication() { submitting.value = true; mutationError.value = ''; try { await createApplicationRequest({ projectID: createForm.value.projectID, environmentID: createForm.value.environmentID, name: createForm.value.applicationName }); showCreate.value = false; createForm.value = newApplicationForm(); await fetchWorkspace() } catch (e) { mutationError.value = e.message || '创建应用失败' } finally { submitting.value = false } }
+async function createApplication() { submitting.value = true; mutationError.value = ''; try { await createApplicationRequest({ projectID: createForm.value.projectID, environmentID: createForm.value.environmentID, name: createForm.value.applicationName }); showCreate.value = false; createForm.value = newApplicationForm(); await loadApplicationsInScope(); await fetchWorkspace() } catch (e) { mutationError.value = e.message || '创建应用失败' } finally { submitting.value = false } }
 async function confirmDeleteApplication() {
   if (!deleteApplicationTarget.value) return
   submitting.value = true; mutationError.value = ''
-  try { await deleteApplicationRequest(deleteApplicationTarget.value.id); deleteApplicationTarget.value = null; await fetchWorkspace() }
+  try { await deleteApplicationRequest(deleteApplicationTarget.value.id); deleteApplicationTarget.value = null; await loadApplicationsInScope(); await fetchWorkspace() }
   catch (error) { mutationError.value = error.message || '删除部署组件失败' }
   finally { submitting.value = false }
 }
@@ -521,9 +628,17 @@ async function saveProject() { const isEditing = !!editingProject.value; submitt
 function requestProjectDelete(project) { projectDeleteTarget.value = project }
 async function deleteProject() { if (!projectDeleteTarget.value) return; submitting.value = true; mutationError.value = ''; try { await deleteProjectRequest(projectDeleteTarget.value.id); projectDeleteTarget.value = null; await Promise.all([fetchProjects(), fetchApplications()]) } catch (e) { mutationError.value = e.message || '删除项目失败' } finally { submitting.value = false } }
 async function openProjectEnvironments(project) {
-  await router.push({ path: `/projects/${project.id}`, query: { tab: 'environments' } })
+  const path = `/projects/${project.id}`
+  const [sourcePath, sourceQuery] = sourceProjectPath.value.split('?')
+  if (sourcePath === path && new URLSearchParams(sourceQuery).get('tab') === 'environments') {
+    await router.push(sourceProjectPath.value)
+    return
+  }
+  const query = { tab: 'environments' }
+  if (props.section === 'workspace') query.return_to = workspaceReturnPath.value
+  await router.push({ path, query })
 }
-async function updateWorkspace(projectID, environmentID) { const query = {}; if (projectID) query.project_id = String(projectID); if (environmentID) query.environment_id = String(environmentID); if (sourceProjectPath.value) query.return_to = sourceProjectPath.value; if (projectID && environmentID) localStorage.setItem('cylism.application-workspace', JSON.stringify({ project_id: projectID, environment_id: environmentID })); await router.push({ path: '/applications', query }) }
+async function updateWorkspace(projectID, environmentID) { const query = {}; if (route.query.tab && activeWorkspaceTab.value) query.tab = activeWorkspaceTab.value; if (projectID) query.project_id = String(projectID); if (environmentID) query.environment_id = String(environmentID); if (sourceProjectPath.value) query.return_to = sourceProjectPath.value; if (projectID && environmentID) localStorage.setItem('cylism.application-workspace', JSON.stringify({ project_id: projectID, environment_id: environmentID })); await router.push({ path: '/applications', query }) }
 async function selectWorkspaceProject(value) {
   const projectID = Number(value) || 0
   const project = projects.value.find(item => item.id === projectID)
@@ -606,16 +721,19 @@ async function createRelease() {
     submitting.value = false
   }
 }
-async function openTemplateManagement(app) { releaseApp.value = null; await openDetails(app) }
+async function openTemplateManagement(app) { releaseApp.value = null; await openApplicationTab(app, 'config') }
 async function openDetails(app) { await openApplicationTab(app, 'runtime') }
-async function openApplicationTab(app, tab) { await router.push({ path: `/applications/${app.id}`, query: { tab, return_to: workspaceReturnPath.value } }) }
+async function openApplicationTab(app, tab) { await router.push(workspaceApplicationLocation(app.id, tab)) }
 async function openReleaseDetails(release) { await router.push({ path: `/applications/${release.application_id}/releases/${release.id}`, query: { return_to: workspaceReturnPath.value } }) }
 
-watch(() => [props.section, route.query.project_id, route.query.environment_id, route.query.tab], ([, , , tab], previous) => {
-  if (!previous?.length || tab !== previous[3]) activeWorkspaceTab.value = workspaceTabs.some(item => item.id === tab) ? tab : 'runtime'
+watch([() => props.section, () => props.legacyApplicationID, workspaceProjectID, workspaceEnvironmentID, showRegistries], () => {
   workspaceResource.reset()
   workspaceOverview.value = null
   applications.value = []
+  applicationsInScopeResource.cancel()
+  legacyApplicationResource.cancel()
+  applicationsInScope.value = []
+  applicationsInScopeLoaded.value = false
   workspaceReleaseResource.reset()
   showCatalogImport.value = false
   showCreateMenu.value = false
@@ -626,6 +744,23 @@ watch(() => [props.section, route.query.project_id, route.query.environment_id, 
   if (showRegistries.value) sectionLoadID++
   else void loadSection(props.section)
 }, { immediate: true })
+watch([activeWorkspaceTab, () => route.query.application_id], ([tab]) => {
+  closeApplicationActions()
+  if (props.section !== 'workspace' || showRegistries.value || !workspaceReady.value ||
+    !applicationsInScopeLoaded.value || workspaceEnvironment.value?.cluster_id === 0) return
+  workspaceTemplateLoadID++
+  workspaceTemplatesLoading.value = false
+  if (focusedApplication.value || missingWorkspaceApplication.value) {
+    workspaceResource.cancel()
+    workspaceReleaseResource.cancel()
+    return
+  }
+  readError.value = ''
+  if (tab === 'releases' && workspaceOverview.value) {
+    workspaceResource.cancel()
+    void loadWorkspaceReleases()
+  } else void fetchWorkspace()
+})
 watch(() => [releaseForm.value.template_id, releaseForm.value.product_version_id, releaseForm.value.version_mode, releaseForm.value.version, releaseForm.value.force_image_pull], () => { releasePreflight.value = null })
 </script>
 
@@ -633,6 +768,9 @@ watch(() => [releaseForm.value.template_id, releaseForm.value.product_version_id
 .section-tabs-header.workspace-header-with-back { height: auto; min-height: var(--tabbed-page-header-height); }
 .workspace-heading { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; margin-bottom: 23px; }
 .workspace-heading .page-title { margin: 0; font-size: var(--tabbed-page-header-title-size); }
+.workspace-header :deep(.section-tabs-actions) { margin-left: auto; }
+.workspace-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-8) var(--space-12); }
+.workspace-header-actions :deep(.back-link) { margin: 0; white-space: nowrap; }
 .release-migration-status { margin: 0 0 var(--space-16); color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
 @media (max-width: 640px) { .workspace-heading { width: 100%; margin-bottom: 0; } }
 .workspace-applications-table-wrap{padding:0 20px 12px}.workspace-applications-table{min-width:760px}.workspace-applications-table th:first-child,.workspace-applications-table td:first-child{min-width:200px;overflow-wrap:anywhere}.workspace-applications-table th:nth-child(2),.workspace-applications-table td:nth-child(2){min-width:120px;white-space:nowrap}.page-header { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--space-16); }
@@ -663,15 +801,29 @@ watch(() => [releaseForm.value.template_id, releaseForm.value.product_version_id
 @media (max-width:760px){.workspace-grid{grid-template-columns:1fr}.workspace-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}@media (max-width:640px) { .page-header { align-items:stretch; flex-direction:column; }.page-header .btn { width:100%; }.page-actions{width:100%}.workspace-context{width:100%}.workspace-picker{flex:1;min-width:0}.context-picker-menu{max-width:calc(100vw - 32px)} }
 @media (max-width:640px){.workspace-applications-table-wrap{padding-right:14px;padding-left:14px}}
 .workspace-list { margin-top: var(--tabbed-page-content-gap); }
+.workspace-list--focused { overflow: visible; }
+.workspace-list--focused .workspace-toolbar { border-bottom: 1px solid var(--border-muted); }
 .workspace-toolbar { display: flex; min-height: 62px; align-items: center; justify-content: space-between; gap: var(--space-16); padding: 12px var(--space-16); }
 .workspace-context { display: flex; flex: 1 1 auto; min-width: 0; flex-wrap: wrap; align-items: center; gap: var(--space-12); }
 .workspace-picker { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: var(--space-8); }
 .context-picker-label { flex: 0 0 auto; padding: 0; color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1; }
-.context-picker-select { width: 190px; }
-.context-picker-select--environment { width: 240px; min-width: 0; }
+.context-picker-select { width: clamp(112px, 12vw, 158px); }
+.context-picker-select--environment { width: clamp(144px, 15vw, 196px); min-width: 0; }
 .workspace-toolbar-actions { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: var(--space-8); }
+.application-actions { position: relative; }
+.application-actions summary { display: flex; gap: var(--space-4); list-style: none; }
+.application-actions summary::-webkit-details-marker { display: none; }
+.application-actions-list { position: absolute; z-index: 3; top: calc(100% + var(--space-4)); right: 0; display: grid; min-width: max-content; padding: var(--space-4); border: 1px solid var(--border-muted); border-radius: var(--radius-control); background: var(--surface-raised); box-shadow: var(--shadow-soft); }
+.application-actions-list button { padding: var(--space-8) var(--space-12); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.application-actions-list button:hover:not(:disabled) { background: var(--surface-hover); }
+.application-actions-list button:disabled { opacity: .5; cursor: not-allowed; }
 .workspace-count { margin-right: 4px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .workspace-table-content { min-width: 0; }
+.workspace-config-table td:nth-child(3) { max-width: clamp(140px, 20vw, 320px); }
+.workspace-config-table td:nth-child(4) { max-width: 140px; }
+.workspace-release-table .release-application { max-width: 200px; }
+.workspace-release-table .release-version { max-width: 160px; }
+.workspace-release-table .release-image { max-width: clamp(180px, 26vw, 380px); }
 @media (max-width: 860px) {
   .workspace-toolbar { flex-wrap: wrap; }
   .workspace-toolbar-actions { margin-left: auto; }

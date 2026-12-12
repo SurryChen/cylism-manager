@@ -367,7 +367,32 @@ func parseEvents(output []byte) (summary, result, reason string, done bool) {
 	}
 	return
 }
+
+const (
+	provisionReadOnlyMessage          = "目标数据库实例当前只读，请选择可写实例"
+	provisionMissingPrivilegesMessage = "应用账号缺少目标库权限"
+)
+
 func errorMessage(code string) string {
+	if code == "provision_target_read_only" {
+		return provisionReadOnlyMessage
+	}
+	if code == "provision_unverified_roles" {
+		return "无法读取应用账号当前启用的角色权限，请核对数据库角色配置"
+	}
+	if detail, ok := strings.CutPrefix(code, "provision_missing_privileges:"); ok {
+		var missing []string
+		for _, privilege := range strings.Split(detail, ",") {
+			switch privilege {
+			case "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "INDEX", "REFERENCES":
+				missing = append(missing, privilege)
+			}
+		}
+		if len(missing) == 0 {
+			return provisionMissingPrivilegesMessage
+		}
+		return provisionMissingPrivilegesMessage + "：" + strings.Join(missing, "、")
+	}
 	if detail, ok := strings.CutPrefix(code, "mysql_command_failed@"); ok {
 		stage, errno, _ := strings.Cut(detail, ":")
 		stage, _, _ = strings.Cut(stage, "@")
@@ -378,6 +403,8 @@ func errorMessage(code string) string {
 			"provision_admin_connect": "连接数据库管理账号", "provision_check_existing": "检查数据库和账号",
 			"provision_create_database": "创建业务数据库", "provision_create_user": "创建应用账号",
 			"provision_verify_account": "验证已有应用账号", "provision_grant": "授权应用账号",
+			"provision_check_writable": "检查目标实例只读状态", "provision_check_privileges": "读取应用账号权限",
+			"provision_select_database": "验证应用账号能使用指定数据库",
 		}
 		step := steps[stage]
 		if step == "" {
@@ -388,6 +415,9 @@ func errorMessage(code string) string {
 				return "验证目标实例已有应用账号失败：平台未修改该账号，请确认账号归属和凭据"
 			}
 			return step + "失败：MySQL 拒绝了账号或权限（错误码 " + errno + "）"
+		}
+		if stage == "provision_select_database" && errno == "1049" {
+			return "目标实例中不存在指定数据库，请核对实例和库名"
 		}
 		if errno != "" && errno != "0" {
 			return step + "失败（MySQL 错误码 " + errno + "）；请核对连接、权限及实例状态"

@@ -3,8 +3,8 @@
     <SectionTabsHeader :title="product?.name || (projectMode ? '项目详情' : '产品详情')" :tabs="tabs" :active-tab="tab" @select="selectTab">
       <template #title>
         <div class="product-detail-title">
-          <PageBackLink :to="projectMode ? '/projects' : '/products'">
-            {{ projectMode ? '返回项目中心' : '返回产品中心' }}
+          <PageBackLink :to="workspaceSource || (projectMode ? '/projects' : '/products')">
+            {{ workspaceSource ? '返回应用部署' : projectMode ? '返回项目中心' : '返回产品中心' }}
           </PageBackLink>
           <h1 class="page-title">{{ product?.name || (projectMode ? '项目详情' : '产品详情') }}</h1>
         </div>
@@ -60,6 +60,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { getProduct, updateProduct, deleteProduct, getProjectWorkspace, deleteProjectWorkspace } from '../../api/products.js'
 import { useAsyncResource } from '../../composables/useAsyncResource.js'
 import PageBackLink from '../../components/PageBackLink.vue'
+import { applicationWorkspaceReturnPath } from '../applications/deployment-navigation.js'
 import SectionTabsHeader from '../../components/SectionTabsHeader.vue'
 import SurfaceCard from '../../components/SurfaceCard.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -77,6 +78,7 @@ import '../../styles/products.css'
 
 const props = defineProps({ projectMode: Boolean })
 const route = useRoute()
+const workspaceSource = computed(() => props.projectMode ? applicationWorkspaceReturnPath(route.query?.return_to) : '')
 const routeID = computed(() => props.projectMode ? route.params.projectID : route.params.id)
 const router = useRouter()
 const resource = useAsyncResource(({ signal }, id) => props.projectMode ? getProjectWorkspace(id, { signal }) : getProduct(id, { signal }))

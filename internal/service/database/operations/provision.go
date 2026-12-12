@@ -51,6 +51,14 @@ func validProvisionPrefix(prefix string) bool {
 	return true
 }
 
+func migrationUsesProvisionAccount(templateSpec, prefix string) (bool, error) {
+	var spec application.ReleaseSpec
+	if err := json.Unmarshal([]byte(templateSpec), &spec); err != nil {
+		return false, fmt.Errorf("读取上线模板配置失败")
+	}
+	return spec.Migration != nil && spec.Migration.Enabled && spec.Migration.DatabasePrefix == prefix, nil
+}
+
 func (s *Service) finalizeProvision(tx *gorm.DB, task *model.DatabaseOperation, input jobInput) error {
 	provisions := input.Provisions
 	if len(provisions) == 0 && input.Provision != nil {

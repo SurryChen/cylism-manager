@@ -30,32 +30,32 @@ type SwitchConnection struct {
 }
 
 type Request struct {
-	ApplicationID                 uint                          `json:"application_id,omitempty"`
-	EnvironmentID                 uint                          `json:"environment_id,omitempty"`
-	DatabaseInstanceID            uint                          `json:"database_instance_id,omitempty"`
-	TemplateID                    uint                          `json:"template_id,omitempty"`
-	TemplateRevision              uint                          `json:"template_revision,omitempty"`
-	Prefix                        string                        `json:"prefix,omitempty"`
-	DatabaseName                  string                        `json:"database_name,omitempty"`
-	DatabaseUser                  string                        `json:"database_user,omitempty"`
-	DatabasePassword              string                        `json:"database_password,omitempty"`
-	UseExistingDatabase           bool                          `json:"use_existing_database,omitempty"`
-	UseExistingAccount            bool                          `json:"use_existing_account,omitempty"`
-	CPULimit                      string                        `json:"cpu_limit,omitempty"`
-	MemoryLimit                   string                        `json:"memory_limit,omitempty"`
-	Kind                          string                        `json:"kind"`
-	Source                        string                        `json:"source"`
-	Target                        string                        `json:"target"`
-	ClusterID                     uint                          `json:"cluster_id"`
-	NodeName                      string                        `json:"node_name"`
-	Schemas                       []string                      `json:"schemas,omitempty"`
-	WritesStopped                 bool                          `json:"writes_stopped"`
-	StorageSize                   string                        `json:"storage_size,omitempty"`
-	StorageClass                  string                        `json:"storage_class,omitempty"`
-	Image                         string                        `json:"image,omitempty"`
-	ReplicationUser               string                        `json:"replication_user,omitempty"`
-	ReplicationPassword           string                        `json:"replication_password,omitempty"`
-	Connections                   []SwitchConnection            `json:"connections,omitempty"`
+	ApplicationID       uint               `json:"application_id,omitempty"`
+	EnvironmentID       uint               `json:"environment_id,omitempty"`
+	DatabaseInstanceID  uint               `json:"database_instance_id,omitempty"`
+	TemplateID          uint               `json:"template_id,omitempty"`
+	TemplateRevision    uint               `json:"template_revision,omitempty"`
+	Prefix              string             `json:"prefix,omitempty"`
+	DatabaseName        string             `json:"database_name,omitempty"`
+	DatabaseUser        string             `json:"database_user,omitempty"`
+	DatabasePassword    string             `json:"database_password,omitempty"`
+	UseExistingDatabase bool               `json:"use_existing_database,omitempty"`
+	UseExistingAccount  bool               `json:"use_existing_account,omitempty"`
+	CPULimit            string             `json:"cpu_limit,omitempty"`
+	MemoryLimit         string             `json:"memory_limit,omitempty"`
+	Kind                string             `json:"kind"`
+	Source              string             `json:"source"`
+	Target              string             `json:"target"`
+	ClusterID           uint               `json:"cluster_id"`
+	NodeName            string             `json:"node_name"`
+	Schemas             []string           `json:"schemas,omitempty"`
+	WritesStopped       bool               `json:"writes_stopped"`
+	StorageSize         string             `json:"storage_size,omitempty"`
+	StorageClass        string             `json:"storage_class,omitempty"`
+	Image               string             `json:"image,omitempty"`
+	ReplicationUser     string             `json:"replication_user,omitempty"`
+	ReplicationPassword string             `json:"replication_password,omitempty"`
+	Connections         []SwitchConnection `json:"connections,omitempty"`
 }
 
 type endpoint struct {
@@ -79,18 +79,19 @@ type jobInput struct {
 }
 
 type provisionInput struct {
-	ApplicationID           uint   `json:"application_id"`
-	TemplateID              uint   `json:"template_id"`
-	Prefix                  string `json:"prefix"`
-	DatabaseName            string `json:"database_name"`
-	Username                string `json:"username"`
-	Password                string `json:"password"`
-	UseExistingDatabase     bool   `json:"use_existing_database"`
-	RequireExistingDatabase bool   `json:"require_existing_database,omitempty"`
-	UseExistingAccount      bool   `json:"use_existing_account,omitempty"`
-	ResumePartial           bool   `json:"resume_partial,omitempty"`
-	AppHost                 string `json:"app_host"`
-	AppPort                 int    `json:"app_port"`
+	ApplicationID            uint   `json:"application_id"`
+	TemplateID               uint   `json:"template_id"`
+	Prefix                   string `json:"prefix"`
+	DatabaseName             string `json:"database_name"`
+	Username                 string `json:"username"`
+	Password                 string `json:"password"`
+	UseExistingDatabase      bool   `json:"use_existing_database"`
+	RequireExistingDatabase  bool   `json:"require_existing_database,omitempty"`
+	UseExistingAccount       bool   `json:"use_existing_account,omitempty"`
+	CheckMigrationPrivileges bool   `json:"check_migration_privileges,omitempty"`
+	ResumePartial            bool   `json:"resume_partial,omitempty"`
+	AppHost                  string `json:"app_host"`
+	AppPort                  int    `json:"app_port"`
 }
 
 type ProvisionApplicationRequest struct {
@@ -119,7 +120,7 @@ func Phases(kind string) []string {
 	case "switch":
 		return []string{"验证目标业务连接", "更新所选上线模板（待发布生效）"}
 	case "provision":
-		return []string{"创建业务数据库与账号", "注入应用模板配置"}
+		return []string{"检查或创建数据库和账号", "注入应用模板配置"}
 	}
 	return nil
 }

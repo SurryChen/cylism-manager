@@ -42,3 +42,10 @@ func TestDiscoveryErrorIdentifiesStageWithoutRawCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestProvisionErrorReportsOnlyAllowedMissingPrivileges(t *testing.T) {
+	message := errorMessage("provision_missing_privileges:SELECT,app-password,DELETE")
+	if message != "应用账号缺少目标库权限：SELECT、DELETE" {
+		t.Fatalf("unsafe or unclear permission error: %q", message)
+	}
+}

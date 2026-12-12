@@ -1,6 +1,6 @@
 <template>
-  <section class="application-runtime">
-    <SurfaceCard as="div" padding="none">
+  <section class="application-runtime" :class="{ 'application-runtime--embedded': embedded }">
+    <component :is="embedded ? 'div' : SurfaceCard" v-bind="embedded ? {} : { as: 'div', padding: 'none' }">
       <div class="runtime-toolbar">
         <div v-if="loaded" class="runtime-summary">
           <span :class="['badge', statusClass]">{{ statusLabel }}</span>
@@ -30,7 +30,7 @@
           </tr></tbody>
         </DataTable>
       </div>
-    </SurfaceCard>
+    </component>
 
     <Teleport to="body"><div v-if="logPod" class="overlay" @click.self="closeLogs"><div class="modal pod-log-modal" role="dialog" aria-modal="true" aria-label="Pod 日志">
       <div class="log-header"><div><h2 class="modal-title">容器日志</h2><p>{{ logPod.name }}</p></div><button class="icon-button" title="关闭日志" aria-label="关闭日志" @click="closeLogs"><X :size="16" /></button></div>
@@ -58,7 +58,7 @@ import SelectMenu from '../../components/SelectMenu.vue'
 import SurfaceCard from '../../components/SurfaceCard.vue'
 import PodTerminal from '../resources/PodTerminal.vue'
 
-const props = defineProps({ applicationId: { type: [String, Number], required: true }, clusterId: { type: [String, Number], required: true }, releases: { type: Array, default: () => [] } })
+const props = defineProps({ applicationId: { type: [String, Number], required: true }, clusterId: { type: [String, Number], required: true }, releases: { type: Array, default: () => [] }, embedded: Boolean })
 const runtime = ref(null)
 const pods = ref([])
 const metricsAvailable = ref(false)
@@ -132,6 +132,7 @@ onBeforeUnmount(() => { clearInterval(runtimeTimer); clearInterval(logTimer); lo
 
 <style scoped>
 .application-runtime{min-width:0;margin-top:var(--space-16)}
+.application-runtime--embedded{margin-top:0}
 .runtime-toolbar,.runtime-summary,.runtime-actions,.log-header,.log-controls,.pod-actions{display:flex;align-items:center;gap:12px}
 .runtime-toolbar{min-height:62px;justify-content:space-between;padding:12px 20px}
 .runtime-summary{flex-wrap:wrap;color:var(--text-secondary);font-size:12px}

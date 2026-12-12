@@ -1,58 +1,62 @@
 <template>
-  <div>
-    <SectionTabsHeader class="page-header detail-tabs-header" :title="application?.name || '应用详情'" :tabs="detailTabs" :active-tab="activeTab" @select="activeTab = $event">
+  <div :class="{ 'workspace-application-details': embeddedInWorkspace }">
+    <SectionTabsHeader v-if="!embeddedInWorkspace" class="page-header detail-tabs-header" :title="application?.name || '应用详情'" :tabs="detailTabs" :active-tab="activeTab" @select="standaloneTab = $event">
       <template #title><div class="detail-heading"><div class="detail-context"><PageBackLink :to="backPath">{{ backPath.startsWith('/projects/') ? '返回项目' : '返回工作台' }}</PageBackLink></div><h1 v-if="application || readError" class="page-title">{{ application?.name || '应用详情' }}</h1><div v-else class="detail-title-placeholder" aria-hidden="true"></div></div></template>
-      <template #actions><div v-if="application" class="detail-heading-actions"><button class="btn btn-sm" @click="openProjectTransfer">迁移到其他项目</button><button v-if="application.environment?.cluster_id" class="btn btn-sm" @click="showNamespaceMove = true">迁移运行环境</button><button class="btn btn-sm" aria-label="应用设置" @click="openApplicationSettings"><Settings :size="14" />应用设置</button></div></template>
+      <template #actions><div v-if="application" class="detail-heading-actions"><button class="btn btn-sm" @click="openProjectTransfer">迁移到其他项目</button><button v-if="application.environment?.cluster_id" class="btn btn-sm" @click="openNamespaceMove">迁移运行环境</button><button class="btn btn-sm" aria-label="应用设置" @click="openApplicationSettings"><Settings :size="14" />应用设置</button></div></template>
     </SectionTabsHeader>
     <div v-if="readError" data-testid="application-detail-read-error" class="k8s-banner k8s-banner-warn section-gap">{{ readError }}</div>
-    <ErrorNoticeModal :open="Boolean(mutationError)" :message="mutationError" teleport @close="mutationError = ''" />
+    <EmptyState v-else-if="embeddedInWorkspace && !application" variant="loading" message="正在读取应用..." />
 
-    <ApplicationRuntime v-if="application && activeTab === 'runtime' && application.environment?.cluster_id" :application-id="applicationID" :cluster-id="application.environment.cluster_id" :releases="runtimeReleases">
+    <ApplicationRuntime v-if="application && activeTab === 'runtime' && application.environment?.cluster_id" :application-id="applicationID" :cluster-id="application.environment.cluster_id" :releases="runtimeReleases" :embedded="embeddedInWorkspace">
       <template #actions><button class="btn btn-sm" :disabled="restarting || !releasesTotal" @click="openRestartConfirmation"><RefreshCw :size="14" :class="{ 'is-spinning': restarting }" />{{ restarting ? '重启中...' : '重启应用' }}</button></template>
     </ApplicationRuntime>
     <EmptyState v-else-if="application && activeTab === 'runtime'" message="当前环境尚未绑定集群" />
 
-    <ApplicationDatabaseProvisionDialog :open="Boolean(databaseProvisionTemplate)" :application="application" :template="databaseProvisionTemplate" @close="databaseProvisionTemplate = null" @created="databaseProvisionCreated" />
-    <DatabaseTaskDialog :open="Boolean(databaseProvisionTaskID)" :taskID="databaseProvisionTaskID" :resources="[]" :clusters="[]" @close="closeDatabaseProvisionTask" />
-
-    <SurfaceCard v-show="activeTab === 'config' && application" as="div" padding="none" class="detail-tab-card detail-config-card">
+    <component :is="panelComponent" v-show="activeTab === 'config' && application" v-bind="panelProps" class="detail-tab-card detail-config-card">
 
     <section v-if="application" class="detail-section template-section">
-      <div class="section-heading"><div><h2>上线模板</h2><p>保存模板后，发布或滚动重启应用以生效。</p></div><button class="btn btn-sm btn-primary" @click="openTemplateEditor()">新建模板</button></div>
-      <div v-if="templates.length" class="table-wrap detail-table-wrap"><DataTable><thead><tr><th>模板</th><th>镜像与版本</th><th>运行配置</th><TableActionCell header /></tr></thead><tbody><tr v-for="template in templates" :key="template.id"><td class="cell-primary template-name-cell"><div class="template-name-heading"><span class="template-name" :title="template.name">{{ template.name }}</span><span class="badge" :class="template.enabled ? 'badge-online' : 'badge-offline'">{{ template.enabled ? template.is_default ? '默认' : '启用' : '停用' }}</span></div><small v-if="template.database_binding" class="template-database-binding" :title="templateDatabaseBindingLabel(template)">{{ templateDatabaseBindingLabel(template) }}</small><small v-else-if="template.description" class="template-description" :title="template.description">{{ template.description }}</small></td><td class="template-image-cell"><OverflowTooltip :text="template.spec.image" /><small class="template-version" :title="template.default_version || '未设置默认版本'">{{ template.default_version || '未设置默认版本' }}</small></td><td class="template-runtime-cell"><div>{{ template.spec.replicas }} 副本 · {{ template.spec.container_port }} 容器端口</div><div class="cell-secondary">{{ templateServiceSummary(template.spec.service) }}<template v-if="template.spec.dns_ndots != null"> · ndots={{ template.spec.dns_ndots }}</template></div></td><TableActionCell><div class="btn-group"><button v-if="template.enabled && !template.is_default" class="btn btn-sm" @click="setDefaultTemplate(template)">设为默认</button><button class="btn btn-sm" @click="openTemplateEditor(template)">编辑</button><button class="btn btn-sm btn-danger" @click="deleteTemplate(template)">删除</button></div></TableActionCell></tr></tbody></DataTable></div>
+      <div class="section-heading">
+        <div><h2>上线模板</h2><p>保存模板后，发布或滚动重启应用以生效。</p></div>
+        <div class="detail-heading-actions">
+          <button class="btn btn-sm" type="button" @click="openWebhookSettings">自动发布设置</button>
+          <button class="btn btn-sm btn-primary" type="button" @click="openTemplateEditor()">新建模板</button>
+        </div>
+      </div>
+      <div v-if="templates.length" class="table-wrap detail-table-wrap">
+        <DataTable class="template-table data-table--nowrap">
+          <thead><tr><th class="template-name-column">模板</th><th>镜像与版本</th><th class="template-runtime-column">运行配置</th><TableActionCell header /></tr></thead>
+          <tbody>
+            <tr v-for="template in templates" :key="template.id">
+              <td>
+                <div class="template-cell-content">
+                  <OverflowTooltip class="cell-primary" :text="template.name" />
+                  <span class="badge" :class="template.enabled ? 'badge-online' : 'badge-offline'">{{ template.enabled ? template.is_default ? '默认' : '启用' : '停用' }}</span>
+                  <OverflowTooltip v-if="template.database_binding || template.description" class="cell-secondary template-note" :text="template.database_binding ? templateDatabaseBindingLabel(template) : template.description" />
+                </div>
+              </td>
+              <td>
+                <div class="template-cell-content">
+                  <OverflowTooltip :text="template.spec.image || '-'" />
+                  <OverflowTooltip class="cell-secondary template-version" :text="template.default_version || '未设置默认版本'" />
+                </div>
+              </td>
+              <td><OverflowTooltip :text="templateRuntimeSummary(template.spec)" /></td>
+              <TableActionCell>
+                <button v-if="template.enabled && !template.is_default" class="btn btn-sm" type="button" @click="setDefaultTemplate(template)">设为默认</button>
+                <button class="btn btn-sm" type="button" @click="openTemplateEditor(template)">编辑</button>
+                <button class="btn btn-sm btn-danger" type="button" @click="deleteTemplate(template)">删除</button>
+              </TableActionCell>
+            </tr>
+          </tbody>
+        </DataTable>
+      </div>
       <EmptyState v-else message="尚未配置上线模板" />
     </section>
 
-    <section v-if="application" class="detail-section deploy-webhook-section">
-      <div class="section-heading">
-        <div>
-          <h2>自动发布回调</h2>
-          <p>测试环境默认开启，其他环境可在这里手动开启。</p>
-        </div>
-        <div class="detail-heading-actions">
-          <span class="badge" :class="deployWebhookStatus?.enabled && deployWebhookStatus.configured ? 'badge-online' : 'badge-offline'">{{ webhookStatusLabel }}</span>
-          <button v-if="deployWebhookStatus?.unavailable" class="icon-button" type="button" title="重试读取" aria-label="重试读取" @click="loadDeployWebhookStatus"><RefreshCw :size="15" /></button>
-          <button v-else-if="deployWebhookStatus" class="btn btn-sm" type="button" :disabled="webhookBusy" @click="showWebhookSecretModal = true">{{ webhookSecretAction }}</button>
-          <button v-if="deployWebhookStatus?.enabled" class="btn btn-sm btn-danger" type="button" :disabled="webhookBusy" @click="showWebhookDisableModal = true">关闭回调</button>
-        </div>
-      </div>
-      <details v-if="deployWebhookStatus?.enabled" class="deploy-webhook-details"><summary>回调地址与 CI 接入</summary>
-      <div class="deploy-webhook-endpoint"><input class="form-input" aria-label="自动发布回调地址" readonly :value="deployWebhookURL" /><button class="icon-button" type="button" title="复制回调地址" aria-label="复制回调地址" @click="copyWebhookValue(deployWebhookURL)"><Copy :size="15" /></button></div>
-      <div class="deploy-webhook-example"><pre><code>POST {{ deployWebhookURL }}
-X-Cylism-Timestamp: Unix 秒
-X-Cylism-Nonce: 至少 16 位随机值
-X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + 原始请求体) 的十六进制值
-
-{"version":"1.2.3"}
-
-启用数据库迁移的模板：
-{"version":"1.2.3","migration":{"target":"202611220001"}}</code></pre></div></details>
-    </section>
-
     <details v-if="application && templateDependencies.length" class="detail-section config-dependencies" :open="templateDependencies.some(item => !item.ready)"><summary>运行依赖 · {{ templateDependencies.length }} 项<span v-if="templateDependencies.some(item => !item.ready)" class="badge badge-danger">存在缺失</span></summary><div class="section-heading"><p>模板引用的文件资源会在发布前再次验证。</p><button class="btn btn-sm" @click="openResourceManagement">管理资源</button></div><div class="dependency-list"><div v-for="dependency in templateDependencies" :key="dependency.id" class="dependency-row"><div><strong>{{ dependency.template }}</strong><small>{{ dependency.type }} · {{ dependency.name }} · {{ dependency.key }} → {{ dependency.path }}</small></div><span class="badge" :class="dependency.ready ? 'badge-online' : 'badge-danger'">{{ dependency.ready ? '可用' : '缺失' }}</span></div></div></details>
-    </SurfaceCard>
+    </component>
 
-    <SurfaceCard v-show="activeTab === 'access' && application" as="div" padding="none" class="detail-tab-card detail-access-card">
+    <component :is="panelComponent" v-show="activeTab === 'access' && application" v-bind="panelProps" class="detail-tab-card detail-access-card">
 
     <section v-if="application" class="detail-section">
       <div class="section-heading"><div><h2>对外域名</h2><p v-if="application?.ingress_namespace">入口和证书保留在 {{ application.ingress_namespace }}，流量转发至当前运行环境。</p><p v-else>域名可以作为 HTTP Ingress 入口，也可以只保存为其他协议的访问标识。变更时仅同步实际启用的 Ingress。</p></div><div class="detail-heading-actions"><span class="detail-count">{{ endpoints.length }} 个域名</span><button class="btn btn-sm" @click="openCertificateManagement">导入/申请域名</button><button class="btn btn-sm btn-primary" @click="openEndpointEditor()">绑定域名</button></div></div>
@@ -60,14 +64,22 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
       <div v-else class="empty-inline">当前应用仅限集群内访问</div>
     </section>
 
-    </SurfaceCard>
+    </component>
 
-    <SurfaceCard v-show="activeTab === 'releases' && application" as="div" padding="none" class="detail-tab-card detail-releases-card">
+    <component :is="panelComponent" v-show="activeTab === 'releases' && application" v-bind="panelProps" class="detail-tab-card detail-releases-card">
       <div class="detail-card-toolbar"><span>发布记录</span><span class="detail-count">共 {{ releasesTotal }} 条</span></div>
-      <div v-if="releases.length" class="table-wrap detail-table-wrap"><DataTable><thead><tr><th>版本</th><th>镜像</th><th>模板</th><th>状态</th><th>时间</th></tr></thead><tbody><tr v-for="release in releases" :key="release.id" class="clickable" @click="openRelease(release)"><td class="cell-primary">{{ release.version || `Release #${release.sequence}` }}</td><td>{{ release.image }}</td><td>{{ templateName(release.template_id) || '-' }}</td><td><span class="badge" :class="releaseBadge(release.status)">{{ release.status }}</span></td><td>{{ formatTime(release.created_at) }}</td></tr></tbody></DataTable></div>
+      <div v-if="releases.length" class="table-wrap detail-table-wrap"><DataTable class="detail-release-table data-table--nowrap"><thead><tr><th>版本</th><th>镜像</th><th>模板</th><th>状态</th><th>时间</th></tr></thead><tbody>
+        <tr v-for="release in releases" :key="release.id" class="clickable" @click="openRelease(release)">
+          <td class="cell-primary release-version"><OverflowTooltip :text="release.version || `Release #${release.sequence}`" /></td>
+          <td class="release-image"><OverflowTooltip :text="release.image || '-'" /></td>
+          <td class="release-template"><OverflowTooltip :text="templateName(release.template_id) || '-'" /></td>
+          <td><span class="badge" :class="releaseBadge(release.status)">{{ release.status }}</span></td>
+          <td>{{ formatTime(release.created_at) }}</td>
+        </tr>
+      </tbody></DataTable></div>
       <EmptyState v-else message="暂无发布记录" />
     <PaginationControls :page="releasesPage" :page-size="releasesPageSize" :total="releasesTotal" :loading="releasesLoading" @page-change="changeReleasesPage" @page-size-change="changeReleasesPageSize" />
-    </SurfaceCard>
+    </component>
 
     <ApplicationNamespaceMoveDialog v-if="showNamespaceMove" :key="applicationID" :application-id="applicationID" @close="showNamespaceMove = false" @error="mutationError = $event" @adopted="finishNamespaceMove" />
     <BaseModal teleport :open="showProjectTransfer" title="迁移到其他项目" :show-close="!transferringProject" :close-on-overlay="!transferringProject" :close-on-escape="!transferringProject" @close="closeProjectTransfer">
@@ -91,7 +103,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
       </template>
     </BaseModal>
 
-    <BaseModal :open="showApplicationSettings && !showWorkloadEditor" title="应用设置" dialog-class="application-settings-modal capability-section" :close-on-overlay="!savingCapabilities" :close-on-escape="!savingCapabilities" @close="closeApplicationSettings">
+    <BaseModal :open="showApplicationSettings && !showWorkloadEditor" :teleport="embeddedInWorkspace" title="应用设置" dialog-class="application-settings-modal capability-section" :close-on-overlay="!savingCapabilities" :close-on-escape="!savingCapabilities" @close="closeApplicationSettings">
       <section class="application-setting-group">
         <h3>工作负载类型</h3>
         <p class="form-hint">Deployment 适用于无状态服务，StatefulSet 适用于持久服务。</p>
@@ -104,26 +116,63 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
       </section>
       <template #actions><button class="btn btn-sm" :disabled="savingCapabilities" @click="closeApplicationSettings">取消</button><button class="btn btn-sm btn-primary" :disabled="savingCapabilities" @click="saveCapabilities">{{ savingCapabilities ? '保存中...' : '保存能力标签' }}</button></template>
     </BaseModal>
-    <BaseModal :open="showWorkloadEditor" title="确认迁移工作负载" size="small" dialog-class="workload-editor" :close-on-overlay="!saving" :close-on-escape="!saving" @close="closeWorkloadEditor">
+    <BaseModal :open="showWorkloadEditor" :teleport="embeddedInWorkspace" title="确认迁移工作负载" size="small" dialog-class="workload-editor" :close-on-overlay="!saving" :close-on-escape="!saving" @close="closeWorkloadEditor">
       <p class="form-hint">Deployment 适用于无状态服务，StatefulSet 适用于持久服务。迁移会先停止当前 Pod，再创建新的控制器并复用 PVC，服务会短暂中断。</p>
       <p class="workload-migration-summary">{{ application?.workload_kind === 'statefulset' ? 'StatefulSet' : 'Deployment' }} → {{ workloadKind === 'statefulset' ? 'StatefulSet' : 'Deployment' }}</p>
       <template #actions><button class="btn btn-sm" :disabled="saving" @click="closeWorkloadEditor">取消</button><button class="btn btn-sm btn-primary" :disabled="saving || workloadKind === (application?.workload_kind || 'deployment')" @click="updateWorkloadKind">{{ saving ? '迁移中...' : '确认迁移' }}</button></template>
     </BaseModal>
 
-    <BaseModal :open="showWebhookSecretModal" :title="generatedWebhookSecret ? '自动发布密钥' : webhookSecretAction" size="small" teleport @close="closeWebhookSecretModal">
-      <template v-if="generatedWebhookSecret"><p>密钥仅显示本次。</p><code class="deploy-webhook-secret">{{ generatedWebhookSecret }}</code></template>
-      <template v-else>
-        <p v-if="!deployWebhookStatus?.enabled">开启后，CI 可使用新密钥向当前环境发起自动发布。</p>
-        <p v-if="deployWebhookStatus?.configured">生成后，原有回调密钥将立即失效。</p>
+    <BaseModal :open="Boolean(webhookDialog)" :title="webhookDialogTitle" dialog-class="deploy-webhook-modal" teleport :close-on-overlay="!webhookBusy" :close-on-escape="!webhookBusy && !mutationError" @close="closeWebhookSettings">
+      <template v-if="webhookDialog === 'settings'">
+        <div class="deploy-webhook-status">
+          <span>回调状态</span>
+          <span class="badge" :class="deployWebhookStatus?.enabled && deployWebhookStatus.configured ? 'badge-online' : 'badge-offline'">{{ webhookStatusLabel }}</span>
+        </div>
+        <p class="modal-copy">测试环境默认开启，其他环境可在这里手动开启。</p>
+        <div v-if="deployWebhookStatus?.enabled" class="deploy-webhook-example">
+          <label class="form-label" for="deploy-webhook-url">回调地址</label>
+          <div class="deploy-webhook-endpoint">
+            <input id="deploy-webhook-url" class="form-input" aria-label="自动发布回调地址" readonly :value="deployWebhookURL" />
+            <button class="icon-button" type="button" title="复制回调地址" aria-label="复制回调地址" @click="copyWebhookValue(deployWebhookURL)"><Copy :size="15" /></button>
+          </div>
+          <pre aria-label="CI 请求示例"><code>POST {{ deployWebhookURL }}
+X-Cylism-Timestamp: Unix 秒
+X-Cylism-Nonce: 至少 16 位随机值
+X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + 原始请求体) 的十六进制值
+
+{"version":"1.2.3"}
+
+启用数据库迁移的模板：
+{"version":"1.2.3","migration":{"target":"202611220001"}}</code></pre>
+        </div>
       </template>
-      <template #actions><button v-if="generatedWebhookSecret" class="btn btn-sm" type="button" @click="copyWebhookValue(generatedWebhookSecret)">复制密钥</button><button class="btn btn-sm btn-primary" type="button" :disabled="webhookBusy" @click="generatedWebhookSecret ? closeWebhookSecretModal() : generateWebhookSecret()">{{ generatedWebhookSecret ? '完成' : webhookBusy ? '生成中...' : webhookSecretAction }}</button></template>
-    </BaseModal>
-    <BaseModal :open="showWebhookDisableModal" title="关闭自动发布回调" size="small" teleport @close="showWebhookDisableModal = false">
-      <p>{{ deployWebhookStatus?.configured ? '关闭后，现有密钥将立即失效。' : '关闭后，可在此重新开启并生成密钥。' }}</p>
-      <template #actions><button class="btn btn-sm" type="button" @click="showWebhookDisableModal = false">取消</button><button class="btn btn-sm btn-danger" type="button" :disabled="webhookBusy" @click="disableWebhook">{{ webhookBusy ? '关闭中...' : '确认关闭' }}</button></template>
+      <template v-else-if="webhookDialog === 'secret'">
+        <template v-if="generatedWebhookSecret"><p class="modal-copy">密钥仅显示本次。</p><code class="deploy-webhook-secret">{{ generatedWebhookSecret }}</code></template>
+        <template v-else>
+          <p v-if="!deployWebhookStatus?.enabled" class="modal-copy">开启后，CI 可使用新密钥向当前环境发起自动发布。</p>
+          <p v-if="deployWebhookStatus?.configured" class="modal-copy">生成后，原有回调密钥将立即失效。</p>
+        </template>
+      </template>
+      <p v-else-if="webhookDialog === 'disable'" class="modal-copy">{{ deployWebhookStatus?.configured ? '关闭后，现有密钥将立即失效。' : '关闭后，可在此重新开启并生成密钥。' }}</p>
+      <template #actions>
+        <template v-if="webhookDialog === 'settings'">
+          <button v-if="deployWebhookStatus?.unavailable" class="btn btn-sm" type="button" @click="loadDeployWebhookStatus">重试读取</button>
+          <button v-else-if="deployWebhookStatus" class="btn btn-sm" type="button" @click="webhookDialog = 'secret'">{{ webhookSecretAction }}</button>
+          <button v-if="deployWebhookStatus?.enabled" class="btn btn-sm btn-danger" type="button" @click="webhookDialog = 'disable'">关闭回调</button>
+        </template>
+        <template v-else-if="webhookDialog === 'secret'">
+          <button v-if="generatedWebhookSecret" class="btn btn-sm" type="button" @click="copyWebhookValue(generatedWebhookSecret)">复制密钥</button>
+          <button v-else class="btn btn-sm" type="button" :disabled="webhookBusy" @click="backToWebhookSettings">取消</button>
+          <button class="btn btn-sm btn-primary" type="button" :disabled="webhookBusy" @click="generatedWebhookSecret ? backToWebhookSettings() : generateWebhookSecret()">{{ generatedWebhookSecret ? '完成' : webhookBusy ? '生成中...' : webhookSecretAction }}</button>
+        </template>
+        <template v-else-if="webhookDialog === 'disable'">
+          <button class="btn btn-sm" type="button" :disabled="webhookBusy" @click="backToWebhookSettings">取消</button>
+          <button class="btn btn-sm btn-danger" type="button" :disabled="webhookBusy" @click="disableWebhook">{{ webhookBusy ? '关闭中...' : '确认关闭' }}</button>
+        </template>
+      </template>
     </BaseModal>
 
-    <Teleport to="body"><div v-if="showTemplateEditor" class="overlay" @click.self="!saving && closeTemplateEditor()"><div class="modal editor-modal" role="dialog" aria-modal="true" aria-label="上线模板编辑器"><div class="editor-header"><div><h2 class="modal-title">{{ editingTemplate ? '编辑上线模板' : '新建上线模板' }}</h2><p>{{ templateEditorSummary }}</p></div><label class="check-row"><input v-model="templateForm.enabled" type="checkbox" /> 启用</label></div><div class="template-editor-layout"><nav class="editor-nav" aria-label="模板配置分区"><button v-for="section in templateEditorSections" :key="section.id" type="button" :class="{ active: activeTemplateSection === section.id }" :aria-pressed="activeTemplateSection === section.id" :aria-controls="`template-${section.id}`" @click="selectTemplateSection(section.id)"><span>{{ section.label }}</span><small>{{ section.summary }}</small></button></nav><form id="template-editor-form" ref="templateEditorFormElement" class="template-editor-form" @submit.prevent="saveTemplate" @invalid.capture="revealInvalidTemplateSection">
+    <Teleport to="body"><div v-if="showTemplateEditor" class="overlay" :inert="databaseProvisionTemplate ? '' : null" @click.self="!saving && closeTemplateEditor()"><div class="modal editor-modal" role="dialog" aria-modal="true" aria-label="上线模板编辑器"><div class="editor-header"><div><h2 class="modal-title">{{ editingTemplate ? '编辑上线模板' : '新建上线模板' }}</h2><p>{{ templateEditorSummary }}</p></div><label class="check-row"><input v-model="templateForm.enabled" type="checkbox" /> 启用</label></div><div class="template-editor-layout"><nav class="editor-nav" aria-label="模板配置分区"><button v-for="section in templateEditorSections" :key="section.id" type="button" :class="{ active: activeTemplateSection === section.id }" :aria-pressed="activeTemplateSection === section.id" :aria-controls="`template-${section.id}`" @click="selectTemplateSection(section.id)"><span>{{ section.label }}</span><small>{{ section.summary }}</small></button></nav><form id="template-editor-form" ref="templateEditorFormElement" class="template-editor-form" @submit.prevent="saveTemplate" @invalid.capture="revealInvalidTemplateSection">
       <section id="template-basic" v-show="activeTemplateSection === 'basic'" class="editor-section">
         <div class="editor-section-heading"><h3>基础信息</h3></div>
         <div class="template-field-group">
@@ -328,7 +377,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
             </div>
           </div>
           <p v-if="editingTemplate?.database_binding" class="form-hint">查看密码会记录审计日志。</p>
-          <p v-else class="form-hint">尚未绑定数据库。绑定已有数据库时，平台仅验证连接和账号。</p>
+          <p v-else class="form-hint">尚未绑定数据库。使用已有账号时，平台会验证连接和目标库权限。</p>
         </div>
         <div class="template-field-group">
           <MigrationConfigurationEditor :form="templateForm.migration" />
@@ -400,6 +449,9 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
         </div>
       </section>
     </form></div><div class="modal-actions editor-actions"><span class="editor-save-hint">保存后需发布或滚动重启以生效</span><button type="button" class="btn" :disabled="saving" @click="closeTemplateEditor">取消</button><button form="template-editor-form" class="btn btn-primary" :disabled="saving">{{ saving ? '保存中...' : '保存模板' }}</button></div></div></div></Teleport>
+    <!-- These overlays share the template editor's z-index and must follow it in the teleport target. -->
+    <ApplicationDatabaseProvisionDialog :open="Boolean(databaseProvisionTemplate)" :application="application" :template="databaseProvisionTemplate" @close="databaseProvisionTemplate = null" @created="databaseProvisionCreated" />
+    <DatabaseTaskDialog :open="Boolean(databaseProvisionTaskID)" :taskID="databaseProvisionTaskID" :resources="[]" :clusters="[]" @close="closeDatabaseProvisionTask" />
     <Teleport to="body"><div v-if="showEndpointEditor" class="overlay" @click.self="closeEndpointEditor"><div class="modal"><h2 class="modal-title">{{ editingEndpoint ? '编辑对外域名' : '绑定对外域名' }}</h2><form @submit.prevent="saveEndpoint">
       <div class="form-group"><label class="form-label">受管域名</label><SelectMenu v-model.number="endpointForm.domain_id" class="form-select" required><option :value="0" disabled>选择当前环境的域名</option><option v-for="domain in endpointDomains" :key="domain.id" :value="domain.id">{{ domain.hostname }}</option></SelectMenu><button type="button" class="btn btn-sm domain-management-link" @click="openCertificateManagement">导入/申请域名</button></div>
       <div class="form-row"><div class="form-group"><label class="form-label">Service 端口</label><SelectMenu v-model.number="endpointForm.service_port" class="form-select" required @change="syncEndpointProtocol"><option :value="0" disabled>选择端口</option><option v-for="port in endpointServicePorts" :key="`${port.port}-${port.protocol}`" :value="port.port">{{ port.port }} · {{ port.protocol }}{{ port.name ? ` · ${port.name}` : '' }}</option></SelectMenu></div><div class="form-group"><label class="form-label">协议</label><SelectMenu v-model="endpointForm.protocol" class="form-select" required><option value="TCP">TCP</option><option value="UDP">UDP</option></SelectMenu><p class="form-hint">必须与模板 Service 端口协议一致。</p></div></div>
@@ -411,6 +463,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
     </form></div></div></Teleport>
     <Teleport to="body"><div v-if="showLocalDebugEditor" class="overlay" @click.self="closeLocalDebugEditor"><div class="modal"><h2 class="modal-title">本地联调</h2><p class="form-hint">地址仅保存到当前浏览器。点击“本地打开”后，平台会签发一次性会话并跳转到此地址；本地前端可再代理 API 到云端服务。</p><form @submit.prevent="openLocalDebugEndpoint"><div class="form-group"><label class="form-label">本地访问地址</label><input v-model.trim="localDebugURL" class="form-input" required placeholder="http://localhost:5178" /><p class="form-hint">仅支持 http(s)://localhost、127.0.0.1 或 [::1]，可包含本地路径。</p></div><div class="modal-actions"><button type="button" class="btn" @click="closeLocalDebugEditor">取消</button><button class="btn btn-primary">本地打开</button></div></form></div></div></Teleport>
     <Teleport to="body"><div v-if="showRestartConfirmation" class="overlay" @click.self="closeRestartConfirmation"><div class="modal restart-modal"><h2 class="modal-title">重启应用</h2><p class="form-hint">将使用当前上线模板重建工作负载，并保留最近成功发布的镜像版本。模板中的配置变更将一并生效，服务可能短暂中断。</p><div class="modal-actions"><button type="button" class="btn" :disabled="restarting" @click="closeRestartConfirmation">取消</button><button type="button" class="btn btn-primary" :disabled="restarting" @click="restartApplication"><RefreshCw :size="14" :class="{ 'is-spinning': restarting }" />{{ restarting ? '重启中...' : '确认重启' }}</button></div></div></div></Teleport>
+    <ErrorNoticeModal :open="Boolean(mutationError)" :message="mutationError" teleport @close="mutationError = ''" />
   </div>
 </template>
 
@@ -488,13 +541,18 @@ const QuantityInput = defineComponent({
   },
 })
 
-const props = defineProps({ applicationID: { type: String, required: true } })
+const props = defineProps({ applicationID: { type: String, required: true }, workspaceTab: String, workspacePath: String })
 const router = useRouter()
 const detailTabs = [{ id: 'runtime', label: '运行概览' }, { id: 'releases', label: '发布记录' }, { id: 'config', label: '部署配置' }, { id: 'access', label: '访问入口' }]
 const route = useRoute()
-const activeTab = ref(detailTabs.some(tab => tab.id === route?.query?.tab) ? route.query.tab : 'runtime')
-watch(() => route?.query?.tab, tab => { if (detailTabs.some(item => item.id === tab)) activeTab.value = tab })
+const embeddedInWorkspace = computed(() => Boolean(props.workspacePath))
+const panelComponent = computed(() => embeddedInWorkspace.value ? 'div' : SurfaceCard)
+const panelProps = computed(() => embeddedInWorkspace.value ? {} : { as: 'div', padding: 'none' })
+const standaloneTab = ref(detailTabs.some(tab => tab.id === route?.query?.tab) ? route.query.tab : 'runtime')
+const activeTab = computed(() => embeddedInWorkspace.value ? props.workspaceTab : standaloneTab.value)
+watch(() => route?.query?.tab, tab => { if (detailTabs.some(item => item.id === tab)) standaloneTab.value = tab })
 const application = ref(null)
+defineExpose({ ready: computed(() => Boolean(application.value)), openApplicationSettings, openProjectTransfer, openNamespaceMove })
 const activeRelease = ref(null)
 const sourcePath = computed(() => deploymentReturnPath(route?.query?.return_to))
 const backPath = computed(() => {
@@ -542,9 +600,13 @@ const webhookStatusLabel = computed(() => {
   return status.configured ? '已启用' : '待配置密钥'
 })
 const webhookBusy = ref(false)
-const showWebhookSecretModal = ref(false)
-const showWebhookDisableModal = ref(false)
+const webhookDialog = ref('')
 const generatedWebhookSecret = ref('')
+const webhookDialogTitle = computed(() => {
+  if (webhookDialog.value === 'secret') return generatedWebhookSecret.value ? '自动发布密钥' : webhookSecretAction.value
+  if (webhookDialog.value === 'disable') return '关闭自动发布回调'
+  return '自动发布设置'
+})
 let deployWebhookStatusRequest = 0
 const deployWebhookURL = computed(() => `${window.location.origin}/api/applications/${encodeURIComponent(props.applicationID)}/deployments`)
 const showTemplateEditor = ref(false)
@@ -716,11 +778,20 @@ function validateConfiguration(form) {
 function managedKeys(items) { return items.filter(item => item.key.trim() && item.externally_managed).map(item => item.key.trim()) }
 function templatePayload() { const form = templateForm.value; validateConfiguration(form); const service = { type: form.service.type, external_traffic_policy: form.service.type === 'ClusterIP' ? '' : form.service.external_traffic_policy, ports: form.service.ports.map(port => ({ name: port.name, port: port.port, target_port: port.target_port, protocol: port.protocol, node_port: form.service.type === 'NodePort' ? port.node_port || 0 : 0 })) }; const fileMounts = form.file_mounts.map(({ source_type, source_name, key, mount_path }) => ({ source_type, source_name, key, mount_path })); return { ...(editingTemplate.value ? { revision: editingTemplate.value.revision, delete_secret_keys: form.delete_secret_keys } : {}), name: form.name, description: form.description, enabled: form.enabled, default_version: form.default_version, ...(form.secret_items.some(item => item.file_edit?.changes?.length) ? { secret_file_edits: form.secret_items.filter(item => item.file_edit?.changes?.length).map(item => item.file_edit) } : {}), spec: { image: form.image, ...(migrationPayload(form.migration) ? { migration: migrationPayload(form.migration) } : {}), registry_id: form.registry_id, command: stringValues(form.command_items), args: stringValues(form.argument_items), container_port: form.container_port, replicas: form.replicas, node_name: form.node_name, host_network: form.host_network, ...(form.dns_ndots === '' ? {} : { dns_ndots: Number(form.dns_ndots) }), volumes: form.volumes, file_mounts: fileMounts, config: keyValueMap(form.config_items), config_disabled: disabledKeys(form.config_items), config_file_keys: fileOnlyKeys(form.config_items), config_managed_keys: managedKeys(form.config_items), secrets: keyValueMap(form.secret_items), secrets_disabled: disabledKeys(form.secret_items), secret_file_keys: fileOnlyKeys(form.secret_items), secret_managed_keys: managedKeys(form.secret_items), resources: { requests_cpu: `${form.resources.requests_cpu}${form.resources.requests_cpu_unit}`, requests_memory: `${form.resources.requests_memory}${form.resources.requests_memory_unit}`, limits_cpu: `${form.resources.limits_cpu}${form.resources.limits_cpu_unit}`, limits_memory: `${form.resources.limits_memory}${form.resources.limits_memory_unit}` }, health: hasTCPServicePort.value ? form.health : { ...form.health, readiness_enabled: false, liveness_enabled: false }, service } } }
 function templateServiceSummary(service) { const ports = servicePortsFromSpec(service, 0); return `${service?.type || 'ClusterIP'} · ${ports.map(port => `${port.protocol} ${port.port}`).join(', ')}` }
+function templateRuntimeSummary(spec) {
+  const summary = `${spec.replicas} 副本 · ${spec.container_port} 容器端口 · ${templateServiceSummary(spec.service)}`
+  return spec.dns_ndots == null ? summary : `${summary} · ndots=${spec.dns_ndots}`
+}
 
 let applicationLoadRequest = 0
+function openNamespaceMove() { showNamespaceMove.value = true }
 async function finishNamespaceMove(result) {
   showNamespaceMove.value = false
-  await router.push({ path: '/applications', query: { project_id: result.project_id, environment_id: result.environment_id } })
+  await router.push({ path: '/applications', query: {
+    project_id: result.project_id,
+    environment_id: result.environment_id,
+    ...(embeddedInWorkspace.value ? { application_id: props.applicationID, tab: activeTab.value } : {}),
+  } })
 }
 async function openProjectTransfer() {
   transferTargetID.value = 0
@@ -773,8 +844,7 @@ async function loadApplication() {
   deployWebhookStatusRequest += 1
   deployWebhookStatus.value = null
   generatedWebhookSecret.value = ''
-  showWebhookSecretModal.value = false
-  showWebhookDisableModal.value = false
+  webhookDialog.value = ''
   readError.value = ''
   storageResourcesLoaded.value = false
   persistentVolumeClaims.value = []
@@ -800,7 +870,20 @@ async function loadApplication() {
   configResources.value = configmaps || []
   secretResources.value = secrets || []
   syncReleaseHistoryPolling()
-  if (activeTab.value === 'config') void loadDeployWebhookStatus()
+}
+function openWebhookSettings() {
+  webhookDialog.value = 'settings'
+  void loadDeployWebhookStatus()
+}
+function closeWebhookSettings() {
+  if (webhookBusy.value) return
+  deployWebhookStatusRequest += 1
+  generatedWebhookSecret.value = ''
+  webhookDialog.value = ''
+}
+function backToWebhookSettings() {
+  generatedWebhookSecret.value = ''
+  webhookDialog.value = 'settings'
 }
 async function loadDeployWebhookStatus() {
   const applicationID = props.applicationID
@@ -837,12 +920,11 @@ async function disableWebhook() {
     const status = await disableApplicationDeployWebhook(applicationID)
     if (applicationID !== props.applicationID) return
     deployWebhookStatus.value = status
-    showWebhookDisableModal.value = false
+    backToWebhookSettings()
   } catch (e) {
     if (applicationID === props.applicationID) mutationError.value = e.message || '关闭自动发布失败'
   } finally { webhookBusy.value = false }
 }
-function closeWebhookSecretModal() { if (!webhookBusy.value) { generatedWebhookSecret.value = ''; showWebhookSecretModal.value = false } }
 async function copyWebhookValue(value) { try { await navigator.clipboard.writeText(value) } catch { mutationError.value = '复制失败，请手动复制' } }
 async function refreshReleaseHistory() { if (!releasesLoading.value) await releaseHistoryResource.refresh() }
 function openDatabaseProvision(template) { databaseProvisionTemplate.value = template }
@@ -902,7 +984,7 @@ async function loadStorageResources() {
 async function openRelease(release) {
   const query = new URLSearchParams({ tab: activeTab.value })
   if (sourcePath.value) query.set('return_to', sourcePath.value)
-  await router.push({ path: `/applications/${props.applicationID}/releases/${release.id}`, query: { return_to: `/applications/${props.applicationID}?${query}` } })
+  await router.push({ path: `/applications/${props.applicationID}/releases/${release.id}`, query: { return_to: props.workspacePath || `/applications/${props.applicationID}?${query}` } })
 }
 function openTemplateEditor(template = null) { clearDatabasePassword(); editingTemplate.value = template; templateForm.value = template ? formFromTemplate(template) : newTemplateForm(); activeTemplateSection.value = 'basic'; showTemplateEditor.value = true; loadStorageResources() }
 function selectTemplateSection(section) {
@@ -957,7 +1039,12 @@ function closeLocalDebugEditor() { showLocalDebugEditor.value = false; localDebu
 async function openLocalDebugEndpoint() { mutationError.value = ''; try { const endpoint = localDebugEndpoint.value; if (!endpoint) return; window.localStorage.setItem(localDebugStorageKey(endpoint), localDebugURL.value); await openProtectedConsole(endpoint, localDebugURL.value); closeLocalDebugEditor() } catch (e) { mutationError.value = e.message || '打开本地联调失败' } }
 function addVolume() { const claim = mountableClaims.value[0]; if (claim) templateForm.value.volumes.push({ claim_name: claim.name, mount_path: '/data', read_only: false }) }
 function removeVolume(index) { templateForm.value.volumes.splice(index, 1) }
-async function openResourceManagement() { await router.push(`/cluster/${application.value.environment.cluster_id}/resources?tab=configs`) }
+async function openResourceManagement() {
+  await router.push({ path: `/cluster/${application.value.environment.cluster_id}/resources`, query: {
+    tab: 'configs',
+    ...(props.workspacePath ? { return_to: props.workspacePath } : {}),
+  } })
+}
 async function openCertificateManagement() {
   if (!application.value) return
   await router.push({ path: '/applications/domains', query: {
@@ -965,7 +1052,7 @@ async function openCertificateManagement() {
     environment_id: activeTab.value === 'access' ? application.value.ingress_environment_id || application.value.environment_id : application.value.environment_id,
     application_id: props.applicationID,
     return_tab: activeTab.value,
-    ...(sourcePath.value ? { return_to: sourcePath.value } : {}),
+    ...(props.workspacePath || sourcePath.value ? { return_to: props.workspacePath || sourcePath.value } : {}),
   } })
 }
 function addServicePort() { const ports = templateForm.value.service.ports; ports.push(newServicePort(ports.length + 1, templateForm.value.container_port)) }
@@ -984,7 +1071,6 @@ async function removeEndpoint(endpoint) { mutationError.value = ''; try { await 
 async function updateWorkloadKind() { saving.value = true; mutationError.value = ''; try { application.value = await updateWorkloadKindRequest(props.applicationID, workloadKind.value); showWorkloadEditor.value = false } catch (e) { mutationError.value = e.message || '迁移工作负载失败'; } finally { saving.value = false } }
 watch(() => props.applicationID, loadApplication, { immediate: true })
 watch(activeTab, () => syncReleaseHistoryPolling(true))
-watch(activeTab, tab => { if (tab === 'config' && application.value) void loadDeployWebhookStatus() })
 onMounted(() => document.addEventListener('visibilitychange', onVisibilityChange))
 onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisibilityChange))
 function onVisibilityChange() { syncReleaseHistoryPolling(true) }
@@ -1065,6 +1151,7 @@ watch(() => templateForm.value.volumes.map(volume => volume.claim_name).join(','
 .detail-tabs-header :deep(.section-tab){flex:none;padding-bottom:13px;white-space:nowrap}
 .detail-tabs-header::after{bottom:0}
 .detail-tab-card{margin-top:var(--space-16)}
+.workspace-application-details .detail-tab-card{margin-top:0}
 .detail-config-card .detail-section,.detail-access-card .detail-section{padding:18px 20px}
 .detail-config-card .detail-section:first-child,.detail-access-card .detail-section:first-child{border-top:0}
 .detail-card-toolbar{display:flex;min-height:62px;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px;color:var(--text-primary);font-size:13px;font-weight:650}
@@ -1072,23 +1159,31 @@ watch(() => templateForm.value.volumes.map(volume => volume.claim_name).join(','
 .detail-heading-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;white-space:nowrap}
 .domain-management-link{margin-top:8px}
 .detail-table-wrap{padding:0 20px 12px}
+.detail-release-table .release-version,.detail-release-table .release-template{max-width:160px}
+.detail-release-table .release-image{max-width:clamp(180px,32vw,480px)}
 .detail-access-card .endpoint-row{border:0;border-bottom:1px solid var(--border-muted);border-radius:0;background:transparent;padding:12px 0}
 .detail-access-card .endpoint-row:last-child{border-bottom:0}
-.deploy-webhook-endpoint{display:flex;max-width:850px;align-items:center;gap:8px}.deploy-webhook-endpoint .form-input{min-width:0;font-family:var(--font-mono);font-size:12px}.deploy-webhook-endpoint .icon-button{flex:none}.deploy-webhook-example{margin-top:14px;color:var(--text-secondary);font-size:12px}.deploy-webhook-example summary{width:max-content;cursor:pointer}.deploy-webhook-example pre{max-width:850px;overflow-x:auto;margin:10px 0 0;padding:12px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle);font:11px/1.6 var(--font-mono)}.deploy-webhook-secret{display:block;overflow-wrap:anywhere;padding:10px;border:1px solid var(--border-muted);border-radius:var(--radius-control);font:12px/1.5 var(--font-mono)}
+.deploy-webhook-status{display:flex;align-items:center;gap:var(--space-8);margin-bottom:var(--space-8);color:var(--text-primary);font-size:13px;font-weight:600}
+.deploy-webhook-endpoint{display:flex;align-items:center;gap:var(--space-8)}
+.deploy-webhook-endpoint .form-input{min-width:0;font-family:var(--font-mono);font-size:12px}
+.deploy-webhook-endpoint .icon-button{flex:none}
+.deploy-webhook-example{margin-top:var(--space-16);color:var(--text-secondary)}
+.deploy-webhook-example pre,.deploy-webhook-secret{margin:var(--space-8) 0 0;padding:var(--space-12);border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle);font:12px/1.6 var(--font-mono)}
+.deploy-webhook-example pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.deploy-webhook-secret{display:block;overflow-wrap:anywhere}
 @media(max-width:640px){.detail-context{gap:10px}.page-header.detail-tabs-header{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto 46px;padding-top:10px}.detail-heading{grid-row:1}.detail-tabs-header :deep(.section-tabs-actions){grid-column:1;grid-row:2;justify-self:start}.detail-tabs-header :deep(.section-tabs){grid-row:3;width:100%;gap:22px}.detail-config-card .detail-section,.detail-access-card .detail-section{padding:16px 14px}.detail-card-toolbar{padding:12px 14px}.detail-table-wrap{padding:0 14px 10px}}
 
-/* Keep frequent template actions prominent and application settings compact. */
-.template-section .detail-table-wrap{padding:0;overflow-x:auto}
+.template-section .detail-table-wrap{padding:0}
 .template-section .section-heading{align-items:center}
-.template-section .data-table{min-width:760px}
-.template-name-cell{max-width:230px;min-width:170px}
-.template-name-heading{display:flex;min-width:0;align-items:flex-start;gap:8px}
-.template-name-heading .badge{flex:none;margin-top:1px}
-.template-name{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere;line-height:1.5}
-.template-name-cell small.template-description,.template-name-cell small.template-database-binding{display:-webkit-box;max-width:100%;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:1;line-clamp:1;text-overflow:ellipsis;white-space:normal;overflow-wrap:anywhere}
-.template-image-cell{max-width:clamp(210px,30vw,420px)}
-.template-version{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary);font-size:11px}
-.template-runtime-cell{min-width:180px;line-height:1.6}
+.template-table{min-width:760px;table-layout:fixed}
+.template-name-column{width:24%}
+.template-runtime-column{width:28%}
+.template-table .table-action-column{width:190px}
+.template-cell-content{display:flex;align-items:center;gap:var(--space-8)}
+.template-cell-content .badge{flex:none}
+.template-note{max-width:55%}
+.template-version{flex:none;max-width:42%}
+@media(max-width:640px){.template-section .section-heading{align-items:stretch}}
 .template-database-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.template-database-fact{display:grid;min-width:0;align-content:start;gap:5px;padding:9px 10px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-raised)}.template-database-fact>span{color:var(--text-secondary);font-size:10px}.template-database-fact>strong{overflow:hidden;color:var(--text-primary);font-size:12px;text-overflow:ellipsis;white-space:nowrap}.template-database-password-value{display:flex;min-width:0;align-items:center;justify-content:space-between;gap:6px}.template-database-password-value>code,.template-database-password-value>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary);font:12px/1.5 var(--font-mono)}.template-password-actions{display:flex;flex:none;gap:2px}.template-password-actions .icon-button{width:26px;height:26px;background:transparent;border-color:transparent}
 @media(max-width:760px){.template-database-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:480px){.template-database-facts{grid-template-columns:minmax(0,1fr)}}
@@ -1103,14 +1198,9 @@ watch(() => templateForm.value.volumes.map(volume => volume.claim_name).join(','
 .settings-workload-row .form-select{flex:1;min-width:0}
 .settings-workload-row>.btn{flex:none}
 .workload-migration-summary{font-size:13px;font-weight:600}
-.deploy-webhook-section .section-heading{align-items:center;margin-bottom:0}
-.deploy-webhook-details{margin-top:var(--space-12);font-size:12px;color:var(--text-secondary)}
-.deploy-webhook-details>summary,.config-dependencies>summary{cursor:pointer}
-.deploy-webhook-details .deploy-webhook-endpoint{margin-top:var(--space-12)}
 .config-dependencies{font-size:12px;color:var(--text-secondary)}
-.config-dependencies>summary{display:list-item}
+.config-dependencies>summary{display:list-item;cursor:pointer}
 .config-dependencies>summary .badge{margin-left:8px}
 .config-dependencies .section-heading{margin-top:var(--space-16)}
 .workload-editor .form-hint{margin:0 0 var(--space-16);line-height:1.6}
-@media(max-width:640px){.deploy-webhook-section .section-heading{flex-wrap:wrap}.deploy-webhook-section .detail-heading-actions{justify-content:flex-start}}
 </style>

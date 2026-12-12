@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="select-menu" :class="[rootClasses, { 'is-open': open, 'is-disabled': disabled }]" :style="$attrs.style">
+  <div ref="root" class="select-menu" :class="[rootClasses, { 'is-open': open, 'is-disabled': disabled, 'has-clear': canClear }]" :style="$attrs.style">
     <button
       class="select-menu-trigger"
       ref="trigger"
@@ -15,6 +15,10 @@
     >
       <span class="select-menu-value" :class="{ 'is-placeholder': !selectedOption && (!multiple || !modelValue.length) }">{{ selectedOption?.triggerLabel || selectedOption?.label || effectivePlaceholder }}</span>
       <ChevronDown :size="14" aria-hidden="true" />
+    </button>
+    <button v-if="canClear" class="select-menu-clear" type="button" :disabled="disabled"
+      :aria-label="`清空${ariaLabel}`" :title="`清空${ariaLabel}`" @click="clearSelection">
+      <X :size="14" aria-hidden="true" />
     </button>
     <select v-if="!multiple" v-bind="controlAttrs" :class="['select-menu-native', $attrs.class]" :value="modelValue" :aria-label="ariaLabel" :required="required" :disabled="disabled" tabindex="-1" aria-hidden="true" @change="selectNative">
       <template v-if="hasOptionSlot"><slot /></template>
@@ -47,11 +51,12 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, useSlots, watch } from 'vue'
-import { Check, ChevronDown } from 'lucide-vue-next'
+import { Check, ChevronDown, X } from 'lucide-vue-next'
 
 const props = defineProps({
   modelValue: { type: [String, Number, Array], default: '' },
   multiple: Boolean,
+  clearable: Boolean,
   searchable: Boolean,
   searchLabel: { type: String, default: '搜索选项' },
   options: { type: Array, default: () => [] },
@@ -82,6 +87,7 @@ const slotOptions = computed(() => flattenOptionNodes(slots.default?.()).map(nod
 const hasOptionSlot = computed(() => slotOptions.value.length > 0)
 const normalizedOptions = computed(() => (props.options.length ? props.options : slotOptions.value.filter(option => !option.disabled)).map(option => typeof option === 'object' ? option : { value: option, label: String(option) }))
 const selectedOption = computed(() => props.multiple ? undefined : normalizedOptions.value.find(option => isSelected(option.value)))
+const canClear = computed(() => props.clearable && !props.required && !props.multiple && props.modelValue !== '')
 const effectivePlaceholder = computed(() => props.placeholder || slotOptions.value.find(option => option.disabled)?.label || '请选择')
 const controlAttrs = computed(() => {
   const { class: ignoredClass, style: ignoredStyle, ...rest } = attrs
@@ -151,6 +157,11 @@ function selectNative(event) {
   select(props.modelModifiers.number && typeof value === 'string' && value !== '' ? Number(value) : value)
 }
 
+function clearSelection() {
+  select('')
+  trigger.value?.focus()
+}
+
 function handleTriggerKeydown(event) {
   if (event.key === 'Escape' && open.value) { event.stopPropagation(); closeAndFocusTrigger(); return }
   if (event.key === 'Escape') { open.value = false; return }
@@ -205,6 +216,11 @@ onBeforeUnmount(() => {
 .select-menu-trigger:hover { border-color: var(--action-primary); background: var(--surface-hover); }
 .select-menu-trigger:focus-visible, .select-menu.is-open .select-menu-trigger { outline: 2px solid var(--focus); outline-offset: 1px; border-color: var(--action-primary); }
 .select-menu-trigger svg { flex: 0 0 auto; color: var(--text-muted); transition: transform .18s ease; }
+.select-menu.has-clear .select-menu-trigger { padding-right: 34px; }
+.select-menu-clear { position: absolute; top: 50%; right: 5px; display: grid; width: 25px; height: 25px; padding: 0; place-items: center; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-muted); cursor: pointer; transform: translateY(-50%); }
+.select-menu-clear:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.select-menu-clear:focus-visible { outline: 2px solid var(--focus); }
+.select-menu-clear:disabled { cursor: not-allowed; opacity: .5; }
 .select-menu.is-open .select-menu-trigger svg { color: var(--action-primary); transform: rotate(180deg); }
 .select-menu-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-menu-value.is-placeholder { color: var(--text-muted); }
