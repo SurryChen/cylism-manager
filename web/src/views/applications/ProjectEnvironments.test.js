@@ -94,7 +94,7 @@ describe('ProjectEnvironments view', () => {
     expect(wrapper.text()).toContain('就绪')
   })
 
-  it('previews the generated namespace and submits only the environment name and cluster', async () => {
+  it('generates the namespace from the classification and submits the classification and cluster', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation((path) => {
       if (path === '/projects') return Promise.resolve([{ id: 1, name: '电商', slug: 'commerce' }])
@@ -106,17 +106,19 @@ describe('ProjectEnvironments view', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
 
     await wrapper.get('.product-toolbar .btn-primary').trigger('click')
-    expect(wrapper.find('input[placeholder="frontend-dev"]').exists()).toBe(false)
-    expect(wrapper.get('input[disabled][value="project-commerce-testing"]').exists()).toBe(true)
-    await wrapper.get('input[placeholder="production"]').setValue('development')
-    expect(wrapper.get('input[disabled][value="project-commerce-development"]').exists()).toBe(true)
+    expect(wrapper.get('.modal').text()).not.toContain('环境名称')
+    expect(wrapper.get('input[readonly][value="project-commerce-testing"]').exists()).toBe(true)
+    await wrapper.get('button[aria-label="环境分类"]').trigger('click')
+    await wrapper.findAll('[role="option"]').find(option => option.text() === '正式').trigger('click')
+    expect(wrapper.get('input[readonly][value="project-commerce-production"]').exists()).toBe(true)
     await wrapper.get('.modal form').trigger('submit')
     expect(api.post).toHaveBeenCalledWith('/projects/1/environments', {
-      name: 'development', kind: 'testing', cluster_id: 1,
+      kind: 'production', cluster_id: 1,
     })
+    wrapper.unmount()
   })
 
-  it('keeps a legacy environment namespace when its name is unchanged', async () => {
+  it('changes the classification while showing the existing namespace for a legacy environment', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation(path => {
       if (path === '/projects') return Promise.resolve([{ id: 1, name: '旧项目' }])
@@ -128,10 +130,12 @@ describe('ProjectEnvironments view', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
 
     await wrapper.get('[title="编辑环境"]').trigger('click')
-    expect(wrapper.get('input[placeholder="production"]').attributes('pattern')).toBeUndefined()
-    expect(wrapper.get('input[disabled][value="legacy-prod"]').exists()).toBe(true)
+    expect(wrapper.get('.modal').text()).not.toContain('环境名称')
+    await wrapper.get('button[aria-label="环境分类"]').trigger('click')
+    await wrapper.findAll('[role="option"]').find(option => option.text() === '测试').trigger('click')
+    expect(wrapper.get('input[readonly][value="legacy-prod"]').exists()).toBe(true)
     await wrapper.get('.modal form').trigger('submit')
-    expect(api.put).toHaveBeenCalledWith('/projects/1/environments/2', { name: '生产环境', kind: 'unclassified', cluster_id: 1 })
+    expect(api.put).toHaveBeenCalledWith('/projects/1/environments/2', { kind: 'testing', cluster_id: 1 })
     wrapper.unmount()
   })
 

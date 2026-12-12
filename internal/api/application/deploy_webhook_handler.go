@@ -30,16 +30,20 @@ func (h *ApplicationHandler) DeployWebhookStatus(c *gin.Context) {
 		apiShared.BadRequest(c, "应用 ID 无效")
 		return
 	}
-	if _, err := h.queries.GetApplication(id); err != nil {
+	app, err := h.queries.GetApplication(id)
+	if err != nil {
 		apiShared.NotFound(c, "应用不存在")
 		return
 	}
-	_, err = h.applications.GetApplicationDeployWebhook(id)
+	webhook, err := h.applications.GetApplicationDeployWebhook(id)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		apiShared.DBError(c, err.Error())
 		return
 	}
-	apiShared.Success(c, gin.H{"configured": err == nil})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		webhook = &model.ApplicationDeployWebhook{}
+	}
+	apiShared.Success(c, gin.H{"configured": webhook.EncryptedSecret != "", "enabled": webhook.EnabledFor(app.Environment.Kind)})
 }
 
 func (h *ApplicationHandler) GenerateDeployWebhookSecret(c *gin.Context) {
@@ -48,7 +52,8 @@ func (h *ApplicationHandler) GenerateDeployWebhookSecret(c *gin.Context) {
 		apiShared.BadRequest(c, "应用 ID 无效")
 		return
 	}
-	if _, err := h.queries.GetApplication(id); err != nil {
+	app, err := h.queries.GetApplication(id)
+	if err != nil {
 		apiShared.NotFound(c, "应用不存在")
 		return
 	}
@@ -63,11 +68,16 @@ func (h *ApplicationHandler) GenerateDeployWebhookSecret(c *gin.Context) {
 		apiShared.InternalError(c, "加密回调密钥失败")
 		return
 	}
-	if err := h.applications.SaveApplicationDeployWebhook(&model.ApplicationDeployWebhook{ApplicationID: id, EncryptedSecret: encrypted}); err != nil {
+	webhook := &model.ApplicationDeployWebhook{ApplicationID: id, EncryptedSecret: encrypted}
+	if !webhook.EnabledFor(app.Environment.Kind) {
+		enabled := true
+		webhook.Enabled = &enabled
+	}
+	if err := h.applications.SaveApplicationDeployWebhook(webhook); err != nil {
 		apiShared.InternalError(c, "保存回调密钥失败")
 		return
 	}
-	apiShared.Success(c, gin.H{"secret": secret})
+	apiShared.Success(c, gin.H{"secret": secret, "configured": true, "enabled": true})
 }
 
 func (h *ApplicationHandler) DisableDeployWebhook(c *gin.Context) {
@@ -80,11 +90,11 @@ func (h *ApplicationHandler) DisableDeployWebhook(c *gin.Context) {
 		apiShared.NotFound(c, "应用不存在")
 		return
 	}
-	if err := h.applications.DeleteApplicationDeployWebhook(id); err != nil {
+	if err := h.applications.DisableApplicationDeployWebhook(id); err != nil {
 		apiShared.InternalError(c, "关闭自动发布失败")
 		return
 	}
-	apiShared.Success(c, gin.H{"configured": false})
+	apiShared.Success(c, gin.H{"configured": false, "enabled": false})
 }
 
 // DeployWebhook accepts a signed version from CI and uses the application's
@@ -97,7 +107,7 @@ func (h *ApplicationHandler) DeployWebhook(c *gin.Context) {
 		return
 	}
 	webhook, err := h.applications.GetApplicationDeployWebhook(id)
-	if err != nil {
+	if err != nil || webhook.EncryptedSecret == "" {
 		unauthorized()
 		return
 	}
@@ -109,6 +119,15 @@ func (h *ApplicationHandler) DeployWebhook(c *gin.Context) {
 	secret, err := crypto.Decrypt(h.encKey, webhook.EncryptedSecret)
 	if err != nil || !validApplicationWebhookSignature(secret, c.GetHeader("X-Cylism-Timestamp"), c.GetHeader("X-Cylism-Nonce"), c.GetHeader("X-Cylism-Signature"), body) {
 		unauthorized()
+		return
+	}
+	app, err := h.queries.GetApplication(id)
+	if err != nil {
+		apiShared.NotFound(c, "应用不存在")
+		return
+	}
+	if !webhook.EnabledFor(app.Environment.Kind) {
+		apiShared.Error(c, http.StatusForbidden, apiShared.CodeForbidden, "当前应用的自动发布回调已关闭")
 		return
 	}
 	var request struct {
@@ -130,13 +149,13 @@ func (h *ApplicationHandler) DeployWebhook(c *gin.Context) {
 		apiShared.ValidationError(c, "请提供镜像版本号")
 		return
 	}
-	if h.kubernetes == nil || !h.kubernetes.KubernetesAvailable() {
-		apiShared.K8sUnavailable(c)
+	scoped, err := h.forCluster(c.Request.Context(), app.Environment.ClusterID)
+	if err != nil {
+		apiShared.ValidationError(c, err.Error())
 		return
 	}
-	app, err := h.queries.GetApplication(id)
-	if err != nil {
-		apiShared.NotFound(c, "应用不存在")
+	if scoped.kubernetes == nil || !scoped.kubernetes.KubernetesAvailable() {
+		apiShared.K8sUnavailable(c)
 		return
 	}
 	template, err := h.resources.GetDefaultApplicationDeploymentTemplate(id)
@@ -144,12 +163,12 @@ func (h *ApplicationHandler) DeployWebhook(c *gin.Context) {
 		apiShared.ValidationError(c, "应用没有可用的默认上线模板")
 		return
 	}
-	workflow := h.releaseWorkflow()
+	workflow := scoped.releaseWorkflow()
 	if _, err := workflow.PrepareTemplateSpec(app, template, request.Version, request.Migration); err != nil {
 		apiShared.ValidationError(c, err.Error())
 		return
 	}
-	if err := h.applications.ConsumeApplicationDeployWebhookNonce(id, c.GetHeader("X-Cylism-Nonce"), time.Now()); err != nil {
+	if err := h.applications.ConsumeApplicationDeployWebhookNonce(webhook, c.GetHeader("X-Cylism-Nonce"), time.Now()); err != nil {
 		unauthorized()
 		return
 	}

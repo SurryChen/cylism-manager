@@ -113,7 +113,7 @@ describe('applications API', () => {
 
   it('owns project environment reads and mutations', () => {
     const options = { signal: new AbortController().signal }
-    const body = { name: 'production', namespace: 'project-commerce' }
+    const body = { kind: 'production', cluster_id: 3 }
     getProjectEnvironmentResources(options)
     createProjectEnvironment('project/1', body, options)
     updateProjectEnvironment('project/1', 'environment/2', body, options)

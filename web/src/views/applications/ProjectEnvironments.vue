@@ -93,10 +93,9 @@
     </SurfaceCard>
 
     <BaseModal teleport :open="showEnvironmentModal" :title="editingEnvironment ? '编辑环境' : '新建环境'" @close="closeEnvironmentModal"><form id="project-environment-form" @submit.prevent="saveEnvironment">
-      <div class="form-group"><label class="form-label">环境分类</label><SelectMenu v-model="environmentForm.kind" aria-label="环境分类"><option v-for="item in environmentKinds" :key="item.id" :value="item.id">{{ item.label }}</option></SelectMenu></div>
-      <div class="form-group"><label class="form-label">环境名称</label><input v-model.trim="environmentForm.name" class="form-input" required :pattern="editingEnvironment && environmentForm.name === editingEnvironment.name ? undefined : '[a-z0-9]([-a-z0-9]*[a-z0-9])?'" :maxlength="editingEnvironment && environmentForm.name === editingEnvironment.name ? undefined : Math.max(1, 54 - (project?.slug?.length || 0))" title="仅支持小写英文字母、数字和连字符" placeholder="production" :disabled="editingEnvironment && environmentHasApplications(editingEnvironment.id)" /></div>
+      <div class="form-group"><label class="form-label">环境分类</label><SelectMenu v-model="environmentForm.kind" aria-label="环境分类" :options="environmentKindOptions" /></div>
       <div class="form-group"><label class="form-label">所属集群</label><SelectMenu v-model.number="environmentForm.cluster_id" class="form-select" :disabled="!!editingEnvironment?.cluster_id"><option :value="0" disabled>选择集群</option><option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option></SelectMenu></div>
-      <div class="form-group"><label class="form-label">命名空间</label><input class="form-input" :value="namespacePreview" disabled /><p v-if="!project?.slug" class="form-hint">请先编辑项目，设置项目英文名。</p></div>
+      <label class="form-group"><span class="form-label">命名空间</span><input class="form-input" :value="namespacePreview" readonly /><p v-if="!editingEnvironment && !project?.slug" class="form-hint">请先编辑项目，设置项目英文名。</p></label>
       </form><template #actions><button v-if="editingEnvironment" type="button" class="btn btn-danger environment-delete" :disabled="submitting" @click="requestEnvironmentDelete(editingEnvironment)">删除环境</button><button type="button" class="btn" :disabled="submitting" @click="closeEnvironmentModal">取消</button><button form="project-environment-form" type="submit" class="btn btn-primary" :disabled="submitting">{{ submitting ? '保存中...' : editingEnvironment ? '保存' : '创建环境' }}</button></template></BaseModal>
 
     <BaseModal teleport :open="settingsOpen" title="项目部署设置" @close="settingsOpen = false">
@@ -150,17 +149,17 @@ const showEnvironmentModal = ref(false)
 const editingEnvironment = ref(null)
 const environmentDeleteTarget = ref(null)
 const submitting = ref(false)
-const environmentForm = ref({ name: 'testing', kind: 'testing', cluster_id: 0 })
+const environmentForm = ref({ kind: 'testing', cluster_id: 0 })
+const environmentKindOptions = environmentKinds.map(({ id, label }) => ({ value: id, label }))
 const syncingEnvironmentID = ref(null)
 const projectEnvironmentResource = useAsyncResource(({ signal }) => Promise.all([getProjectEnvironmentResources({ signal }), getClusters({ signal })]), null)
 const project = computed(() => projects.value.find(item => String(item.id) === props.projectID))
 const showEnvironmentList = computed(() => loadedProjectID.value === props.projectID && !!project.value && environments.value.length > 0)
-const namespacePreview = computed(() => editingEnvironment.value && environmentForm.value.name === editingEnvironment.value.name
+const namespacePreview = computed(() => editingEnvironment.value
   ? editingEnvironment.value.namespace
-  : project.value?.slug ? `project-${project.value.slug}-${environmentForm.value.name}` : '')
+  : project.value?.slug ? `project-${project.value.slug}-${environmentForm.value.kind}` : '')
 function environmentApplicationCount(environmentID) { return applications.value.filter(application => application.environment_id === environmentID && (!application.management_project_id || String(application.management_project_id) === props.projectID)).length }
 function environmentIngressCount(environmentID) { return applications.value.filter(application => application.ingress_environment_id === environmentID).length }
-function environmentHasApplications(environmentID) { return applications.value.some(application => application.environment_id === environmentID || application.ingress_environment_id === environmentID) }
 function clusterName(clusterID) { return clusters.value.find(cluster => cluster.id === Number(clusterID))?.name || (clusterID ? `集群 #${clusterID}` : '未绑定') }
 
 const listPage = useListPage(() => '/projects/' + encodeURIComponent(props.projectID) + '/environments', environments, readError)
@@ -188,9 +187,9 @@ async function loadProject() {
 function namespaceStatusLabel(status) { return status === 'active' ? '就绪' : status === 'missing' ? '缺失' : status === 'pending' ? '创建中' : status === 'terminating' ? '删除中' : '未检测' }
 function namespaceStatusClass(status) { return status === 'active' ? 'badge-online' : status === 'missing' ? 'badge-danger' : status === 'pending' || status === 'terminating' ? 'badge-deploying' : 'badge-offline' }
 function needsNamespaceSync(environment) { return environment.namespace_status === 'missing' || environment.namespace_status === 'pending' }
-function openCreateEnvironment() { editingEnvironment.value = null; environmentForm.value = { name: 'testing', kind: 'testing', cluster_id: clusters.value.length === 1 ? clusters.value[0].id : 0 }; showEnvironmentModal.value = true }
-function openEnvironmentEditor(environment) { editingEnvironment.value = environment; environmentForm.value = { name: environment.name, kind: environment.kind || 'unclassified', cluster_id: environment.cluster_id || 0 }; showEnvironmentModal.value = true }
-function closeEnvironmentModal() { showEnvironmentModal.value = false; editingEnvironment.value = null; environmentForm.value = { name: 'testing', kind: 'testing', cluster_id: 0 } }
+function openCreateEnvironment() { editingEnvironment.value = null; environmentForm.value = { kind: 'testing', cluster_id: clusters.value.length === 1 ? clusters.value[0].id : 0 }; showEnvironmentModal.value = true }
+function openEnvironmentEditor(environment) { editingEnvironment.value = environment; environmentForm.value = { kind: environment.kind || 'unclassified', cluster_id: environment.cluster_id || 0 }; showEnvironmentModal.value = true }
+function closeEnvironmentModal() { showEnvironmentModal.value = false; editingEnvironment.value = null }
 async function saveEnvironment() {
   if (!project.value) return
 	if (!environmentForm.value.cluster_id) { actionError.value = '请选择所属集群'; return }

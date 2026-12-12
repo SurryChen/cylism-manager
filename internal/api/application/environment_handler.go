@@ -24,20 +24,6 @@ type environmentRequest struct {
 
 var namespaceSegmentPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
 
-func generatedEnvironmentNamespace(project *model.Project, name string) (string, error) {
-	if project.Slug == "" {
-		return "", fmt.Errorf("请先编辑项目，设置项目英文名")
-	}
-	if !namespaceSegmentPattern.MatchString(name) {
-		return "", fmt.Errorf("环境名称只能使用小写英文字母、数字和连字符，且不能以连字符开头或结尾")
-	}
-	namespace := "project-" + project.Slug + "-" + name
-	if len(namespace) > 63 {
-		return "", fmt.Errorf("项目英文名和环境名称组合后不能超过 63 位")
-	}
-	return namespace, nil
-}
-
 func (h *ApplicationHandler) ListEnvironments(c *gin.Context) {
 	projectID, err := apiShared.ParseID(c.Param("projectID"))
 	if err != nil {
@@ -82,23 +68,37 @@ func (h *ApplicationHandler) CreateEnvironment(c *gin.Context) {
 		return
 	}
 	var req environmentRequest
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
-		apiShared.BadRequest(c, "环境名称必填")
+	if err := c.ShouldBindJSON(&req); err != nil {
+		apiShared.BadRequest(c, "环境配置无效")
 		return
 	}
-	kind := "unclassified"
-	if req.Kind != nil {
-		kind = *req.Kind
+	if req.Kind == nil || *req.Kind == "" {
+		apiShared.ValidationError(c, "请选择环境分类")
+		return
 	}
+	kind := *req.Kind
 	if !validEnvironmentKind(kind) {
 		apiShared.ValidationError(c, "环境分类无效")
 		return
 	}
-	name := strings.TrimSpace(req.Name)
-	namespace, err := generatedEnvironmentNamespace(project, name)
-	if err != nil {
-		apiShared.ValidationError(c, err.Error())
+	if name := strings.TrimSpace(req.Name); name != "" && name != kind {
+		apiShared.ValidationError(c, "环境名称由分类自动生成")
 		return
+	}
+	if project.Slug == "" {
+		apiShared.ValidationError(c, "请先编辑项目，设置项目英文名")
+		return
+	}
+	namespace := "project-" + project.Slug + "-" + kind
+	if len(namespace) > 63 {
+		apiShared.ValidationError(c, "生成的命名空间不能超过 63 位")
+		return
+	}
+	for _, environment := range project.Environments {
+		if environment.Name == kind {
+			apiShared.Conflict(c, fmt.Sprintf("项目中已存在名为 %q 的环境", kind))
+			return
+		}
 	}
 	scoped, scopeErr := h.forCluster(c.Request.Context(), req.ClusterID)
 	if scopeErr != nil {
@@ -110,14 +110,16 @@ func (h *ApplicationHandler) CreateEnvironment(c *gin.Context) {
 		return
 	}
 	if err := h.applications.EnsureNamespaceAvailable(namespace, 0, req.ClusterID); err != nil {
-		handleEnvironmentNamespaceError(c, err)
+		if !handleEnvironmentNamespaceError(c, err) {
+			apiShared.DBError(c, err.Error())
+		}
 		return
 	}
 	if err := ensureEnvironmentNamespace(c.Request.Context(), scoped.namespaces(), projectID, namespace, false); err != nil {
 		apiShared.ValidationError(c, err.Error())
 		return
 	}
-	environment := &model.Environment{Kind: kind, ProjectID: projectID, ClusterID: req.ClusterID, Name: name, Namespace: namespace, NamespaceStatus: "active"}
+	environment := &model.Environment{Kind: kind, ProjectID: projectID, ClusterID: req.ClusterID, Name: kind, Namespace: namespace, NamespaceStatus: "active"}
 	if err := h.applications.CreateEnvironment(environment); err != nil {
 		if handleEnvironmentNamespaceError(c, err) {
 			return
@@ -134,13 +136,17 @@ func (h *ApplicationHandler) UpdateEnvironment(c *gin.Context) {
 		return
 	}
 	var req environmentRequest
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
-		apiShared.BadRequest(c, "环境名称必填")
+	if err := c.ShouldBindJSON(&req); err != nil {
+		apiShared.BadRequest(c, "环境配置无效")
 		return
 	}
 	environment, err := h.queries.ResolveEnvironment(projectID, environmentID)
 	if err != nil {
 		apiShared.NotFound(c, "环境不存在")
+		return
+	}
+	if req.Name != "" && req.Name != environment.Name {
+		apiShared.ValidationError(c, "环境名称创建后固定")
 		return
 	}
 	if req.Kind != nil {
@@ -149,19 +155,6 @@ func (h *ApplicationHandler) UpdateEnvironment(c *gin.Context) {
 			return
 		}
 		environment.Kind = *req.Kind
-	}
-	name, namespace := strings.TrimSpace(req.Name), environment.Namespace
-	if name != environment.Name {
-		project, projectErr := h.queries.GetProject(projectID)
-		if projectErr != nil {
-			apiShared.NotFound(c, "项目不存在")
-			return
-		}
-		namespace, err = generatedEnvironmentNamespace(project, name)
-		if err != nil {
-			apiShared.ValidationError(c, err.Error())
-			return
-		}
 	}
 	clusterID := req.ClusterID
 	if clusterID == 0 {
@@ -175,7 +168,7 @@ func (h *ApplicationHandler) UpdateEnvironment(c *gin.Context) {
 		apiShared.Conflict(c, "环境已绑定集群，不能直接变更部署目标，请新建环境")
 		return
 	}
-	if name == environment.Name && namespace == environment.Namespace && clusterID == environment.ClusterID {
+	if clusterID == environment.ClusterID {
 		if err := h.applications.UpdateEnvironment(environment); err != nil {
 			apiShared.DBError(c, err.Error())
 			return
@@ -188,35 +181,22 @@ func (h *ApplicationHandler) UpdateEnvironment(c *gin.Context) {
 		apiShared.ValidationError(c, scopeErr.Error())
 		return
 	}
-	if environment.Name != name || environment.Namespace != namespace || environment.ClusterID != clusterID {
-		applicationCount, err := h.applications.CountEnvironmentApplications(environmentID)
-		if err != nil {
-			apiShared.DBError(c, err.Error())
-			return
-		}
-		if applicationCount > 0 && (environment.Name != name || environment.Namespace != namespace) {
-			apiShared.Conflict(c, "环境已有应用，不能修改名称或命名空间")
-			return
-		}
-		if environment.Namespace != namespace || environment.ClusterID != clusterID {
-			if scoped.kubernetes == nil || !scoped.kubernetes.KubernetesAvailable() {
-				apiShared.K8sUnavailable(c)
-				return
-			}
-			if err := h.applications.EnsureNamespaceAvailable(namespace, environment.ID, clusterID); err != nil {
-				handleEnvironmentNamespaceError(c, err)
-				return
-			}
-			if err := ensureEnvironmentNamespace(c.Request.Context(), scoped.namespaces(), projectID, namespace, false); err != nil {
-				apiShared.ValidationError(c, err.Error())
-				return
-			}
-		}
+	if scoped.kubernetes == nil || !scoped.kubernetes.KubernetesAvailable() {
+		apiShared.K8sUnavailable(c)
+		return
 	}
-	environment.Name = name
+	if err := h.applications.EnsureNamespaceAvailable(environment.Namespace, environment.ID, clusterID); err != nil {
+		if !handleEnvironmentNamespaceError(c, err) {
+			apiShared.DBError(c, err.Error())
+		}
+		return
+	}
+	if err := ensureEnvironmentNamespace(c.Request.Context(), scoped.namespaces(), projectID, environment.Namespace, false); err != nil {
+		apiShared.ValidationError(c, err.Error())
+		return
+	}
 	environment.ClusterID = clusterID
-	environment.Namespace = namespace
-	environment.NamespaceStatus = environmentNamespaceStatus(c.Request.Context(), scoped.namespaces(), namespace)
+	environment.NamespaceStatus = environmentNamespaceStatus(c.Request.Context(), scoped.namespaces(), environment.Namespace)
 	if err := h.applications.UpdateEnvironment(environment); err != nil {
 		if handleEnvironmentNamespaceError(c, err) {
 			return

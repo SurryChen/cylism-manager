@@ -13,6 +13,7 @@ vi.mock('../../api/index.js', () => ({
       if (path === '/applications/1?releases=false') return Promise.resolve({ application: { id: 1, project_id: 2, environment_id: 3, name: 'order-api', workload_kind: 'deployment', capabilities: ['hysteria2'], project: { name: 'commerce' }, environment: { name: 'production', cluster_id: 2, namespace: 'commerce-prod' } }, releases: [{ id: 3, sequence: 2, image: 'registry.example.com/order-api:2.0.0', status: 'succeeded' }] })
       if (path.startsWith('/applications/1/releases?')) return Promise.resolve({ items: [{ id: 3, sequence: 2, image: 'registry.example.com/order-api:2.0.0', status: 'succeeded' }], total: 1 })
       if (path === '/applications/1/deployment-templates') return Promise.resolve([{ id: 4, name: '标准生产配置', enabled: true, is_default: true, revision: 2, spec: { image: 'registry.example.com/order-api', replicas: 2, container_port: 8080, service: { port: 80 } } }])
+      if (path === '/applications/1/deploy-webhook') return Promise.resolve({ enabled: true, configured: false })
       if (path === '/applications/1/endpoints') return Promise.resolve([{ id: 7, domain_id: 4, domain: 'api.example.com', path: '/', service_port: 80, tls_enabled: true, access_mode: 'protected_console' }, { id: 8, domain_id: 5, domain: 'admin.example.com', path: '/console', service_port: 80, tls_enabled: false, access_mode: 'public' }])
       if (path === '/domains?environment_id=3') return Promise.resolve([{ id: 4, hostname: 'api.example.com', enabled: true, certificate: { status: 'Ready' } }, { id: 5, hostname: 'admin.example.com', enabled: true, certificate: { status: 'Ready' } }])
       if (path === '/clusters/2/k8s/configmaps?namespace=commerce-prod&usage=false') return Promise.resolve([])
@@ -116,6 +117,8 @@ describe('ApplicationDetails view', () => {
     expect(wrapper.find('.section-tabs-actions [aria-label="应用设置"]').exists()).toBe(true)
     expect(wrapper.find('.capability-list').exists()).toBe(false)
     expect(wrapper.find('.detail-config-card > :first-child').classes()).toContain('template-section')
+    await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
+    await flushPromises()
     expect(wrapper.find('.deploy-webhook-details').attributes('open')).toBeUndefined()
     await wrapper.find('[aria-label="应用设置"]').trigger('click')
     expect(wrapper.find('[aria-label="工作负载类型"].select-menu-native').element.value).toBe('deployment')
@@ -125,11 +128,11 @@ describe('ApplicationDetails view', () => {
     const { api } = await import('../../api/index.js')
     const originalGet = api.get.getMockImplementation()
     api.get.mockImplementation((path, options) => path === '/applications/1/deploy-webhook'
-      ? Promise.resolve({ configured: false }) : originalGet(path, options))
+      ? Promise.resolve({ enabled: true, configured: false }) : originalGet(path, options))
     api.post.mockReset()
-    api.post.mockResolvedValue({ secret: 'generated-secret' })
+    api.post.mockResolvedValue({ secret: 'generated-secret', enabled: true, configured: true })
     api.delete.mockReset()
-    api.delete.mockResolvedValue({ configured: false })
+    api.delete.mockResolvedValue({ enabled: false, configured: false })
     const wrapper = mount(ApplicationDetails, {
       props: { applicationID: '1' },
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, Teleport: true } },
@@ -138,7 +141,7 @@ describe('ApplicationDetails view', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
       await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
       await new Promise(resolve => setTimeout(resolve, 0))
-      expect(wrapper.find('.deploy-webhook-section .badge').text()).toBe('未启用')
+      expect(wrapper.find('.deploy-webhook-section .badge').text()).toBe('待配置密钥')
       expect(wrapper.find('[aria-label="自动发布回调地址"]').element.value).toContain('/api/applications/1/deployments')
 
       await wrapper.find('.deploy-webhook-section .btn').trigger('click')
@@ -153,7 +156,38 @@ describe('ApplicationDetails view', () => {
       await wrapper.find('.base-modal-actions .btn-danger').trigger('click')
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(api.delete).toHaveBeenCalledWith('/applications/1/deploy-webhook')
-      expect(wrapper.find('.deploy-webhook-section .badge').text()).toBe('未启用')
+      expect(wrapper.find('.deploy-webhook-section .badge').text()).toBe('已关闭')
+    } finally {
+      wrapper.unmount()
+      api.get.mockImplementation(originalGet)
+    }
+  })
+
+  it('lets an administrator opt into callbacks when production defaults to off', async () => {
+    const { api } = await import('../../api/index.js')
+    const originalGet = api.get.getMockImplementation()
+    api.get.mockImplementation((path, options) => path === '/applications/1/deploy-webhook'
+      ? Promise.resolve({ enabled: false, configured: true }) : originalGet(path, options))
+    api.post.mockReset().mockResolvedValueOnce({ secret: 'new-production-secret', enabled: true, configured: true })
+    const wrapper = mount(ApplicationDetails, {
+      props: { applicationID: '1' },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, Teleport: true } },
+    })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
+      await flushPromises()
+      const section = wrapper.get('.deploy-webhook-section')
+      expect(section.get('.badge').text()).toBe('已关闭')
+      expect(section.find('.deploy-webhook-details').exists()).toBe(false)
+      expect(section.findAll('button').map(button => button.text())).toEqual(['开启并生成密钥'])
+      await section.get('.btn').trigger('click')
+      expect(wrapper.text()).toContain('原有回调密钥将立即失效')
+      await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
+      await flushPromises()
+      expect(api.post).toHaveBeenCalledWith('/applications/1/deploy-webhook/secret')
+      expect(section.get('.badge').text()).toBe('已启用')
+      expect(section.find('.deploy-webhook-details').exists()).toBe(true)
     } finally {
       wrapper.unmount()
       api.get.mockImplementation(originalGet)

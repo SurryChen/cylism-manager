@@ -29,8 +29,8 @@ type ApplicationQueryRepository interface {
 type ApplicationWebhookRepository interface {
 	GetApplicationDeployWebhook(uint) (*model.ApplicationDeployWebhook, error)
 	SaveApplicationDeployWebhook(*model.ApplicationDeployWebhook) error
-	DeleteApplicationDeployWebhook(uint) error
-	ConsumeApplicationDeployWebhookNonce(uint, string, time.Time) error
+	DisableApplicationDeployWebhook(uint) error
+	ConsumeApplicationDeployWebhookNonce(*model.ApplicationDeployWebhook, string, time.Time) error
 }
 
 // ApplicationManagementRepository contains the application-owned persistence

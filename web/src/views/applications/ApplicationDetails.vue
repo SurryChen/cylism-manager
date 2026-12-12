@@ -24,8 +24,19 @@
     </section>
 
     <section v-if="application" class="detail-section deploy-webhook-section">
-      <div class="section-heading"><div><h2>自动发布回调</h2><p>使用默认上线模板和回调提交的镜像版本创建发布。</p></div><div class="detail-heading-actions"><span class="badge" :class="deployWebhookStatus?.configured ? 'badge-online' : 'badge-offline'">{{ deployWebhookStatus === null ? '读取中' : deployWebhookStatus.unavailable ? '读取失败' : deployWebhookStatus.configured ? '已启用' : '未启用' }}</span><button v-if="deployWebhookStatus?.unavailable" class="icon-button" type="button" title="重试读取" aria-label="重试读取" @click="loadDeployWebhookStatus"><RefreshCw :size="15" /></button><button v-else class="btn btn-sm" type="button" :disabled="webhookBusy || deployWebhookStatus === null" @click="showWebhookSecretModal = true">{{ deployWebhookStatus?.configured ? '轮换密钥' : '生成密钥' }}</button><button v-if="deployWebhookStatus?.configured" class="btn btn-sm btn-danger" type="button" :disabled="webhookBusy" @click="showWebhookDisableModal = true">关闭</button></div></div>
-      <details class="deploy-webhook-details"><summary>回调地址与 CI 接入</summary>
+      <div class="section-heading">
+        <div>
+          <h2>自动发布回调</h2>
+          <p>测试环境默认开启，其他环境可在这里手动开启。</p>
+        </div>
+        <div class="detail-heading-actions">
+          <span class="badge" :class="deployWebhookStatus?.enabled && deployWebhookStatus.configured ? 'badge-online' : 'badge-offline'">{{ webhookStatusLabel }}</span>
+          <button v-if="deployWebhookStatus?.unavailable" class="icon-button" type="button" title="重试读取" aria-label="重试读取" @click="loadDeployWebhookStatus"><RefreshCw :size="15" /></button>
+          <button v-else-if="deployWebhookStatus" class="btn btn-sm" type="button" :disabled="webhookBusy" @click="showWebhookSecretModal = true">{{ webhookSecretAction }}</button>
+          <button v-if="deployWebhookStatus?.enabled" class="btn btn-sm btn-danger" type="button" :disabled="webhookBusy" @click="showWebhookDisableModal = true">关闭回调</button>
+        </div>
+      </div>
+      <details v-if="deployWebhookStatus?.enabled" class="deploy-webhook-details"><summary>回调地址与 CI 接入</summary>
       <div class="deploy-webhook-endpoint"><input class="form-input" aria-label="自动发布回调地址" readonly :value="deployWebhookURL" /><button class="icon-button" type="button" title="复制回调地址" aria-label="复制回调地址" @click="copyWebhookValue(deployWebhookURL)"><Copy :size="15" /></button></div>
       <div class="deploy-webhook-example"><pre><code>POST {{ deployWebhookURL }}
 X-Cylism-Timestamp: Unix 秒
@@ -99,13 +110,16 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
       <template #actions><button class="btn btn-sm" :disabled="saving" @click="closeWorkloadEditor">取消</button><button class="btn btn-sm btn-primary" :disabled="saving || workloadKind === (application?.workload_kind || 'deployment')" @click="updateWorkloadKind">{{ saving ? '迁移中...' : '确认迁移' }}</button></template>
     </BaseModal>
 
-    <BaseModal :open="showWebhookSecretModal" :title="generatedWebhookSecret ? '自动发布密钥' : '生成自动发布密钥'" size="small" teleport @close="closeWebhookSecretModal">
+    <BaseModal :open="showWebhookSecretModal" :title="generatedWebhookSecret ? '自动发布密钥' : webhookSecretAction" size="small" teleport @close="closeWebhookSecretModal">
       <template v-if="generatedWebhookSecret"><p>密钥仅显示本次。</p><code class="deploy-webhook-secret">{{ generatedWebhookSecret }}</code></template>
-      <p v-else>生成后，原有回调密钥将立即失效。</p>
-      <template #actions><button v-if="generatedWebhookSecret" class="btn btn-sm" type="button" @click="copyWebhookValue(generatedWebhookSecret)">复制密钥</button><button class="btn btn-sm btn-primary" type="button" :disabled="webhookBusy" @click="generatedWebhookSecret ? closeWebhookSecretModal() : generateWebhookSecret()">{{ generatedWebhookSecret ? '完成' : webhookBusy ? '生成中...' : '生成密钥' }}</button></template>
+      <template v-else>
+        <p v-if="!deployWebhookStatus?.enabled">开启后，CI 可使用新密钥向当前环境发起自动发布。</p>
+        <p v-if="deployWebhookStatus?.configured">生成后，原有回调密钥将立即失效。</p>
+      </template>
+      <template #actions><button v-if="generatedWebhookSecret" class="btn btn-sm" type="button" @click="copyWebhookValue(generatedWebhookSecret)">复制密钥</button><button class="btn btn-sm btn-primary" type="button" :disabled="webhookBusy" @click="generatedWebhookSecret ? closeWebhookSecretModal() : generateWebhookSecret()">{{ generatedWebhookSecret ? '完成' : webhookBusy ? '生成中...' : webhookSecretAction }}</button></template>
     </BaseModal>
     <BaseModal :open="showWebhookDisableModal" title="关闭自动发布回调" size="small" teleport @close="showWebhookDisableModal = false">
-      <p>关闭后，现有密钥将立即失效。</p>
+      <p>{{ deployWebhookStatus?.configured ? '关闭后，现有密钥将立即失效。' : '关闭后，可在此重新开启并生成密钥。' }}</p>
       <template #actions><button class="btn btn-sm" type="button" @click="showWebhookDisableModal = false">取消</button><button class="btn btn-sm btn-danger" type="button" :disabled="webhookBusy" @click="disableWebhook">{{ webhookBusy ? '关闭中...' : '确认关闭' }}</button></template>
     </BaseModal>
 
@@ -515,6 +529,18 @@ const mutationError = ref('')
 const saving = ref(false)
 const restarting = ref(false)
 const deployWebhookStatus = ref(null)
+const webhookSecretAction = computed(() => {
+  const status = deployWebhookStatus.value
+  if (!status?.enabled) return '开启并生成密钥'
+  return status.configured ? '轮换密钥' : '生成密钥'
+})
+const webhookStatusLabel = computed(() => {
+  const status = deployWebhookStatus.value
+  if (!status) return '读取中'
+  if (status.unavailable) return '读取失败'
+  if (!status.enabled) return '已关闭'
+  return status.configured ? '已启用' : '待配置密钥'
+})
 const webhookBusy = ref(false)
 const showWebhookSecretModal = ref(false)
 const showWebhookDisableModal = ref(false)
@@ -780,19 +806,41 @@ async function loadDeployWebhookStatus() {
   const applicationID = props.applicationID
   const request = ++deployWebhookStatusRequest
   deployWebhookStatus.value = null
-  try { const status = await getApplicationDeployWebhook(applicationID); if (request === deployWebhookStatusRequest && applicationID === props.applicationID) deployWebhookStatus.value = status } catch (e) { if (request === deployWebhookStatusRequest && applicationID === props.applicationID) { deployWebhookStatus.value = { unavailable: true }; mutationError.value = e.message || '读取自动发布配置失败' } }
+  try {
+    const status = await getApplicationDeployWebhook(applicationID)
+    if (request !== deployWebhookStatusRequest || applicationID !== props.applicationID) return
+    deployWebhookStatus.value = typeof status?.enabled === 'boolean' ? status : { unavailable: true }
+  } catch (e) {
+    if (request !== deployWebhookStatusRequest || applicationID !== props.applicationID) return
+    deployWebhookStatus.value = { unavailable: true }
+    mutationError.value = e.message || '读取自动发布配置失败'
+  }
 }
 async function generateWebhookSecret() {
   const applicationID = props.applicationID
   deployWebhookStatusRequest += 1
   webhookBusy.value = true
-  try { const result = await generateApplicationDeployWebhookSecret(applicationID); if (applicationID === props.applicationID) { generatedWebhookSecret.value = result.secret; deployWebhookStatus.value = { configured: true } } } catch (e) { if (applicationID === props.applicationID) mutationError.value = e.message || '生成自动发布密钥失败' } finally { webhookBusy.value = false }
+  try {
+    const { secret, ...status } = await generateApplicationDeployWebhookSecret(applicationID)
+    if (applicationID !== props.applicationID) return
+    generatedWebhookSecret.value = secret
+    deployWebhookStatus.value = status
+  } catch (e) {
+    if (applicationID === props.applicationID) mutationError.value = e.message || '生成自动发布密钥失败'
+  } finally { webhookBusy.value = false }
 }
 async function disableWebhook() {
   const applicationID = props.applicationID
   deployWebhookStatusRequest += 1
   webhookBusy.value = true
-  try { await disableApplicationDeployWebhook(applicationID); if (applicationID === props.applicationID) { deployWebhookStatus.value = { configured: false }; showWebhookDisableModal.value = false } } catch (e) { if (applicationID === props.applicationID) mutationError.value = e.message || '关闭自动发布失败' } finally { webhookBusy.value = false }
+  try {
+    const status = await disableApplicationDeployWebhook(applicationID)
+    if (applicationID !== props.applicationID) return
+    deployWebhookStatus.value = status
+    showWebhookDisableModal.value = false
+  } catch (e) {
+    if (applicationID === props.applicationID) mutationError.value = e.message || '关闭自动发布失败'
+  } finally { webhookBusy.value = false }
 }
 function closeWebhookSecretModal() { if (!webhookBusy.value) { generatedWebhookSecret.value = ''; showWebhookSecretModal.value = false } }
 async function copyWebhookValue(value) { try { await navigator.clipboard.writeText(value) } catch { mutationError.value = '复制失败，请手动复制' } }

@@ -35,6 +35,10 @@ func TestApplicationDeployWebhookSignsDefaultTemplateRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := createApplicationForReleaseRuntimeTest(t, s)
+	app.Environment.Kind = "testing"
+	if err := s.UpdateEnvironment(&app.Environment); err != nil {
+		t.Fatal(err)
+	}
 	spec := applicationservice.ReleaseSpec{Image: "ghcr.io/example/browser", ContainerPort: 8080, Replicas: 1, Resources: applicationservice.ResourceSpec{RequestsCPU: "100m", RequestsMemory: "128Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}, Service: applicationservice.ServiceSpec{Port: 80, TargetPort: 8080}}
 	snapshot, err := json.Marshal(spec)
 	if err != nil {
@@ -53,6 +57,8 @@ func TestApplicationDeployWebhookSignsDefaultTemplateRelease(t *testing.T) {
 	r.POST("/api/applications/:id/deployments", h.DeployWebhook)
 
 	path := fmt.Sprintf("/api/applications/%d/deployments", app.ID)
+	settingsPath := fmt.Sprintf("/api/applications/%d/deploy-webhook", app.ID)
+	assertDeployWebhookStatus(t, serve(r, newJSONRequest(http.MethodGet, settingsPath, nil)), true, false)
 	if response := serve(r, newJSONRequest(http.MethodPost, path, gin.H{"version": "1.2.3"})); response.Code != http.StatusUnauthorized {
 		t.Fatalf("unsigned callback = %d: %s", response.Code, response.Body.String())
 	}
@@ -68,10 +74,7 @@ func TestApplicationDeployWebhookSignsDefaultTemplateRelease(t *testing.T) {
 	if err := json.Unmarshal(generated.Body.Bytes(), &secretResponse); err != nil || len(secretResponse.Data.Secret) != 64 {
 		t.Fatalf("invalid generated secret: %v", err)
 	}
-	status := serve(r, newJSONRequest(http.MethodGet, fmt.Sprintf("/api/applications/%d/deploy-webhook", app.ID), nil))
-	if !strings.Contains(status.Body.String(), `"configured":true`) || strings.Contains(status.Body.String(), secretResponse.Data.Secret) {
-		t.Fatalf("status exposes secret or omits enabled state: %s", status.Body.String())
-	}
+	assertDeployWebhookStatus(t, serve(r, newJSONRequest(http.MethodGet, settingsPath, nil)), true, true)
 
 	body := `{"version":"1.2.3"}`
 	timestamp := time.Now().Unix()
@@ -107,11 +110,99 @@ func TestApplicationDeployWebhookSignsDefaultTemplateRelease(t *testing.T) {
 	if stale := serve(r, signedApplicationWebhookRequest(path, body, timestamp, "rotated-nonce-123456", secretResponse.Data.Secret)); stale.Code != http.StatusUnauthorized {
 		t.Fatalf("rotated secret still valid = %d: %s", stale.Code, stale.Body.String())
 	}
-	if disabled := serve(r, newJSONRequest(http.MethodDelete, fmt.Sprintf("/api/applications/%d/deploy-webhook", app.ID), nil)); disabled.Code != http.StatusOK {
-		t.Fatalf("disable webhook = %d: %s", disabled.Code, disabled.Body.String())
-	}
+	assertDeployWebhookStatus(t, serve(r, newJSONRequest(http.MethodDelete, settingsPath, nil)), false, false)
+	assertDeployWebhookStatus(t, serve(r, newJSONRequest(http.MethodGet, settingsPath, nil)), false, false)
 	if afterDisable := serve(r, signedApplicationWebhookRequest(path, body, timestamp, "disabled-nonce-123456", secretResponse.Data.Secret)); afterDisable.Code != http.StatusUnauthorized {
 		t.Fatalf("disabled callback = %d: %s", afterDisable.Code, afterDisable.Body.String())
+	}
+}
+
+func TestApplicationDeployWebhookUsesEnvironmentDefaultAndAllowsProductionOptIn(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "webhook-restricted-environment.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := createApplicationForReleaseRuntimeTest(t, s)
+	app.Environment.Name = "testing"
+	app.Environment.ClusterID = 2
+	key := []byte("01234567890123456789012345678901")
+	const secret = "existing-callback-key"
+	encrypted, err := crypto.Encrypt(key, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveApplicationDeployWebhook(&model.ApplicationDeployWebhook{ApplicationID: app.ID, EncryptedSecret: encrypted}); err != nil {
+		t.Fatal(err)
+	}
+	handler := newTestApplicationHandler(s, key, nil)
+	cluster := k8sfake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: app.Environment.Namespace}, Status: corev1.NamespaceStatus{Phase: corev1.NamespaceActive}})
+	handler.WithClusterClientFactory(func(_ context.Context, clusterID uint) (*k8s.Client, error) {
+		if clusterID != app.Environment.ClusterID {
+			t.Fatalf("callback routed to cluster %d", clusterID)
+		}
+		return &k8s.Client{Clientset: cluster}, nil
+	})
+	router := gin.New()
+	router.GET("/applications/:id/deploy-webhook", handler.DeployWebhookStatus)
+	router.POST("/applications/:id/deploy-webhook/secret", handler.GenerateDeployWebhookSecret)
+	router.DELETE("/applications/:id/deploy-webhook", handler.DisableDeployWebhook)
+	router.POST("/applications/:id/deployments", handler.DeployWebhook)
+	settingsPath := fmt.Sprintf("/applications/%d/deploy-webhook", app.ID)
+	callbackPath := fmt.Sprintf("/applications/%d/deployments", app.ID)
+	const body = `{"version":"1.2.3"}`
+	timestamp := time.Now().Unix()
+
+	for _, kind := range []string{"development", "unclassified", "staging", "production"} {
+		t.Run(kind, func(t *testing.T) {
+			app.Environment.Kind = kind
+			if err := s.UpdateEnvironment(&app.Environment); err != nil {
+				t.Fatal(err)
+			}
+			assertDeployWebhookStatus(t, serve(router, httptest.NewRequest(http.MethodGet, settingsPath, nil)), false, true)
+			callback := signedApplicationWebhookRequest(callbackPath, body, timestamp, "existing-callback-nonce-"+kind, secret)
+			if response := serve(router, callback); response.Code != http.StatusForbidden {
+				t.Fatalf("signed callback = %d, want 403", response.Code)
+			}
+		})
+	}
+	if err := s.CreateApplicationDeploymentTemplate(&model.ApplicationDeploymentTemplate{
+		ApplicationID: app.ID,
+		Name:          "default",
+		Enabled:       true,
+		Spec:          `{"image":"ghcr.io/example/browser","container_port":8080,"replicas":1,"resources":{"requests_cpu":"100m","requests_memory":"128Mi","limits_cpu":"500m","limits_memory":"512Mi"},"service":{"port":80,"target_port":8080}}`,
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	generated := serve(router, newJSONRequest(http.MethodPost, settingsPath+"/secret", nil))
+	var result struct {
+		Data struct{ Secret string } `json:"data"`
+	}
+	if err := json.Unmarshal(generated.Body.Bytes(), &result); generated.Code != http.StatusOK || err != nil || result.Data.Secret == "" {
+		t.Fatalf("production opt-in failed: HTTP %d, %v", generated.Code, err)
+	}
+	assertDeployWebhookStatus(t, serve(router, httptest.NewRequest(http.MethodGet, settingsPath, nil)), true, true)
+	if response := serve(router, signedApplicationWebhookRequest(callbackPath, body, timestamp, "production-opt-in-nonce", result.Data.Secret)); response.Code != http.StatusAccepted {
+		t.Fatalf("enabled production callback = %d: %s", response.Code, response.Body.String())
+	}
+	assertDeployWebhookStatus(t, serve(router, httptest.NewRequest(http.MethodDelete, settingsPath, nil)), false, false)
+	if response := serve(router, signedApplicationWebhookRequest(callbackPath, body, timestamp, "production-disabled-nonce", result.Data.Secret)); response.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled production callback = %d, want 401", response.Code)
+	}
+
+	releases, err := s.ListReleases(app.ID)
+	if err != nil || len(releases) != 1 {
+		t.Fatalf("expected one release, got %d: %v", len(releases), err)
+	}
+}
+
+func assertDeployWebhookStatus(t *testing.T, response *httptest.ResponseRecorder, enabled, configured bool) {
+	t.Helper()
+	var result struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); response.Code != http.StatusOK || err != nil ||
+		len(result.Data) != 2 || result.Data["enabled"] != enabled || result.Data["configured"] != configured {
+		t.Fatalf("unexpected callback status: %d %s", response.Code, response.Body.String())
 	}
 }
 
@@ -133,6 +224,10 @@ func TestMigrationWebhookAndPreflightContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := createApplicationForReleaseRuntimeTest(t, st)
+	app.Environment.Kind = "testing"
+	if err := st.UpdateEnvironment(&app.Environment); err != nil {
+		t.Fatal(err)
+	}
 	key := []byte("01234567890123456789012345678901")
 	spec := applicationservice.ReleaseSpec{Image: "ghcr.io/example/orders", ContainerPort: 8080, Replicas: 1, Resources: applicationservice.ResourceSpec{RequestsCPU: "100m", RequestsMemory: "128Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}, Service: applicationservice.ServiceSpec{Port: 80, TargetPort: 8080}, Config: map[string]string{"DATABASE_HOST": "mysql.internal", "DATABASE_NAME": "orders", "DATABASE_USER": "orders"}, Secrets: map[string]string{"DATABASE_PASSWORD": ""}, Migration: &applicationservice.MigrationSpec{Enabled: true, Command: []string{"/usr/local/bin/cylism-migrate"}, Directory: "/app/migrations", DatabasePrefix: "DATABASE", TimeoutSeconds: 30}}
 	snapshot, _ := json.Marshal(spec)
