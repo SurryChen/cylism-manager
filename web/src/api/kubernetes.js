@@ -133,6 +133,8 @@ export function createClusterKubernetesApi(clusterID) {
     getNamespaceNames: options => api.get(`${base}/namespace-names`, options),
     getConfigMap: (namespace, name, options) => api.get(path('configmaps', namespace, name), options),
     getSecret: (namespace, name, options) => api.get(path('secrets', namespace, name), options),
+    inspectSecretKey: (namespace, name, key, options) => api.get(`${path('secrets', namespace, name)}/data/${encodeURIComponent(key)}`, { ...options, cache: 'no-store' }),
+    updateSecretKey: (namespace, name, key, value, options) => api.put(`${path('secrets', namespace, name)}/data/${encodeURIComponent(key)}`, { value }, options),
     createConfigMap: (payload, options) => api.post(`${base}/configmaps`, payload, options),
     updateConfigMap: (namespace, name, payload, options) => api.put(path('configmaps', namespace, name), payload, options),
     deleteConfigMap: (namespace, name, options) => api.delete(path('configmaps', namespace, name), undefined, options),

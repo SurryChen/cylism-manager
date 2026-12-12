@@ -195,6 +195,7 @@ GET /api/clusters/:id/k8s/pods
 GET /api/clusters/:id/k8s/pods/:namespace/:name/terminal
 GET /api/clusters/:id/k8s/secrets
 GET /api/clusters/:id/k8s/secrets/:namespace/:name
+GET /api/clusters/:id/k8s/secrets/:namespace/:name/data/:key
 GET /api/clusters/:id/k8s/services
 GET /api/clusters/:id/k8s/services/:namespace/:name/endpoints
 GET /api/clusters/:id/k8s/statefulsets
@@ -264,6 +265,7 @@ GET /api/k8s/pods
 GET /api/k8s/pods/:namespace/:name/terminal
 GET /api/k8s/secrets
 GET /api/k8s/secrets/:namespace/:name
+GET /api/k8s/secrets/:namespace/:name/data/:key
 GET /api/k8s/services
 GET /api/k8s/services/:namespace/:name
 GET /api/k8s/services/:namespace/:name/endpoints
@@ -630,6 +632,7 @@ PUT /api/clusters/:id/k8s/certs/dns-credentials/:id
 PUT /api/clusters/:id/k8s/certs/issuers/:kind/:namespace/:name
 PUT /api/clusters/:id/k8s/configmaps/:namespace/:name
 PUT /api/clusters/:id/k8s/secrets/:namespace/:name
+PUT /api/clusters/:id/k8s/secrets/:namespace/:name/data/:key
 PUT /api/clusters/:id/monitoring/alerts/config
 PUT /api/clusters/:id/monitoring/alerts/suppression-rules/:ruleID
 PUT /api/clusters/:id/monitoring/logs/config
@@ -639,6 +642,7 @@ PUT /api/integrations/applications/:id/config-files/:source/:key
 PUT /api/integrations/applications/:id/configmaps/:configMapID
 PUT /api/k8s/configmaps/:namespace/:name
 PUT /api/k8s/secrets/:namespace/:name
+PUT /api/k8s/secrets/:namespace/:name/data/:key
 PUT /api/k8s/services/:namespace/:name
 PUT /api/managed-oci-registries/:id
 PUT /api/monitoring/alerts/automation-policy

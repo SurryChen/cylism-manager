@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	apiShared "github.com/cylism/cylism-manager/internal/api/shared"
 	k8sclient "github.com/cylism/cylism-manager/internal/k8s"
 	"github.com/cylism/cylism-manager/internal/model"
 	"github.com/cylism/cylism-manager/internal/repository"
+	auditservice "github.com/cylism/cylism-manager/internal/service/audit"
 	storageservice "github.com/cylism/cylism-manager/internal/service/storage"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -932,6 +934,95 @@ func (h *K8sHandler) GetSecret(c *gin.Context) {
 	}
 	result.Data = redacted
 	apiShared.Success(c, result)
+}
+
+// InspectSecretKey reveals one explicitly selected Secret key after recording
+// an audit event. The ordinary Secret detail endpoint remains redacted.
+func (h *K8sHandler) InspectSecretKey(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
+	if h.k8s == nil {
+		apiShared.K8sUnavailable(c)
+		return
+	}
+	if apiShared.UserID(c) == 0 {
+		apiShared.Unauthorized(c, "请使用平台管理账号查看 Secret 内容")
+		return
+	}
+	if _, delegated := c.Get("delegation"); delegated {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": http.StatusForbidden, "message": "委托账号不能查看 Secret 内容"})
+		return
+	}
+	namespace, name, key := c.Param("namespace"), c.Param("name"), c.Param("key")
+	secret, err := h.k8s.GetSecretContext(c.Request.Context(), namespace, name)
+	if err != nil {
+		apiShared.NotFound(c, "Secret 不存在")
+		return
+	}
+	value, exists := secret.Data[key]
+	if !exists {
+		apiShared.NotFound(c, "Secret 中不存在此 Key")
+		return
+	}
+	if !utf8.ValidString(value) {
+		apiShared.ValidationError(c, "此 Secret Key 不是文本内容，不能在编辑器中显示")
+		return
+	}
+	if h.audit == nil || auditservice.NewService(h.audit).Record(auditservice.AuditEventInput{
+		Action: "k8s.secret.read-key", ResourceType: "secret", TargetName: namespace + "/" + name,
+		Actor: apiShared.ActorFromContext(c), Source: model.AuditSourceAPI, Outcome: model.AuditOutcomeSucceeded,
+		Summary: "查看 Kubernetes Secret 内容", RequestID: apiShared.EnsureRequestID(c),
+		Metadata: map[string]any{"namespace": namespace, "secret": name, "key": key},
+	}) != nil {
+		apiShared.DBError(c, "无法记录审计，未返回 Secret 内容")
+		return
+	}
+	apiShared.Success(c, gin.H{"namespace": namespace, "name": name, "key": key, "value": value, "used_by": secret.UsedBy})
+}
+
+// UpdateSecretKey changes one key while preserving every other key in the
+// referenced Opaque Secret.
+func (h *K8sHandler) UpdateSecretKey(c *gin.Context) {
+	if h.k8s == nil {
+		apiShared.K8sUnavailable(c)
+		return
+	}
+	if apiShared.UserID(c) == 0 {
+		apiShared.Unauthorized(c, "请使用平台管理账号修改 Secret 内容")
+		return
+	}
+	if _, delegated := c.Get("delegation"); delegated {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": http.StatusForbidden, "message": "委托账号不能修改 Secret 内容"})
+		return
+	}
+	var request struct {
+		Value string `json:"value"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		apiShared.BadRequest(c, "Secret 内容格式无效")
+		return
+	}
+	namespace, name, key := c.Param("namespace"), c.Param("name"), c.Param("key")
+	secretClient := h.k8s.CoreV1().Secrets(namespace)
+	secret, err := secretClient.Get(c.Request.Context(), name, metav1.GetOptions{})
+	if err != nil {
+		apiShared.NotFound(c, "Secret 不存在")
+		return
+	}
+	if secret.Type != corev1.SecretTypeOpaque {
+		apiShared.ValidationError(c, "仅支持修改 Opaque Secret")
+		return
+	}
+	if _, exists := secret.Data[key]; !exists {
+		apiShared.NotFound(c, "Secret 中不存在此 Key")
+		return
+	}
+	secret.Data[key] = []byte(request.Value)
+	if _, err := secretClient.Update(c.Request.Context(), secret, metav1.UpdateOptions{}); err != nil {
+		apiShared.Error(c, http.StatusOK, apiShared.CodeK8sAPIError, err.Error())
+		return
+	}
+	apiShared.SuccessWithMessage(c, gin.H{"namespace": namespace, "name": name, "key": key}, "Secret 内容已更新")
 }
 
 func (h *K8sHandler) CreateOpaqueSecret(c *gin.Context) {

@@ -349,8 +349,8 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 							return fmt.Errorf("应用目标环境与数据库任务环境不一致")
 						}
 						var template model.ApplicationDeploymentTemplate
-						if e = tx.Where("id = ? AND application_id = ? AND enabled = ?", selected.TemplateID, app.ID, true).First(&template).Error; e != nil {
-							return fmt.Errorf("%s：上线模板不存在或已停用", app.Name)
+						if e = tx.Where("id = ? AND application_id = ?", selected.TemplateID, app.ID).First(&template).Error; e != nil {
+							return fmt.Errorf("%s：上线模板不存在", app.Name)
 						}
 						var existing model.DatabaseBinding
 						e = tx.Where("template_id = ?", template.ID).First(&existing).Error

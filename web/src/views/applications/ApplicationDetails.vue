@@ -19,7 +19,7 @@
 
     <section v-if="application" class="detail-section template-section">
       <div class="section-heading"><div><h2>上线模板</h2><p>保存模板后，发布或滚动重启应用以生效。</p></div><button class="btn btn-sm btn-primary" @click="openTemplateEditor()">新建模板</button></div>
-      <div v-if="templates.length" class="table-wrap detail-table-wrap"><DataTable><thead><tr><th>模板</th><th>镜像路径</th><th>默认版本号</th><th>运行配置</th><th>状态</th><TableActionCell header /></tr></thead><tbody><tr v-for="template in templates" :key="template.id"><td class="cell-primary template-name-cell"><span class="template-name" :title="template.name">{{ template.name }}</span><small v-if="template.database_binding" class="template-database-binding" :title="templateDatabaseBindingLabel(template)">{{ templateDatabaseBindingLabel(template) }}</small><small v-else-if="template.description" class="template-description" :title="template.description">{{ template.description }}</small></td><td class="template-image-cell"><OverflowTooltip :text="template.spec.image" /></td><td>{{ template.default_version || '-' }}</td><td class="template-runtime-cell"><div>{{ template.spec.replicas }} 副本 · {{ template.spec.container_port }} 容器端口</div><div class="cell-secondary">{{ templateServiceSummary(template.spec.service) }}<template v-if="template.spec.dns_ndots != null"> · ndots={{ template.spec.dns_ndots }}</template></div></td><td><span class="badge" :class="template.enabled ? 'badge-online' : 'badge-offline'">{{ template.enabled ? template.is_default ? '默认' : '启用' : '停用' }}</span></td><TableActionCell><div class="btn-group"><button v-if="template.enabled && !template.is_default" class="btn btn-sm" @click="setDefaultTemplate(template)">设为默认</button><button v-if="template.enabled" class="btn btn-sm" @click="openDatabaseProvision(template)">{{ template.database_binding ? '修改数据库' : '绑定数据库' }}</button><button class="btn btn-sm" @click="openTemplateEditor(template)">编辑</button><button class="btn btn-sm btn-danger" @click="deleteTemplate(template)">删除</button></div></TableActionCell></tr></tbody></DataTable></div>
+      <div v-if="templates.length" class="table-wrap detail-table-wrap"><DataTable><thead><tr><th>模板</th><th>镜像与版本</th><th>运行配置</th><TableActionCell header /></tr></thead><tbody><tr v-for="template in templates" :key="template.id"><td class="cell-primary template-name-cell"><div class="template-name-heading"><span class="template-name" :title="template.name">{{ template.name }}</span><span class="badge" :class="template.enabled ? 'badge-online' : 'badge-offline'">{{ template.enabled ? template.is_default ? '默认' : '启用' : '停用' }}</span></div><small v-if="template.database_binding" class="template-database-binding" :title="templateDatabaseBindingLabel(template)">{{ templateDatabaseBindingLabel(template) }}</small><small v-else-if="template.description" class="template-description" :title="template.description">{{ template.description }}</small></td><td class="template-image-cell"><OverflowTooltip :text="template.spec.image" /><small class="template-version" :title="template.default_version || '未设置默认版本'">{{ template.default_version || '未设置默认版本' }}</small></td><td class="template-runtime-cell"><div>{{ template.spec.replicas }} 副本 · {{ template.spec.container_port }} 容器端口</div><div class="cell-secondary">{{ templateServiceSummary(template.spec.service) }}<template v-if="template.spec.dns_ndots != null"> · ndots={{ template.spec.dns_ndots }}</template></div></td><TableActionCell><div class="btn-group"><button v-if="template.enabled && !template.is_default" class="btn btn-sm" @click="setDefaultTemplate(template)">设为默认</button><button class="btn btn-sm" @click="openTemplateEditor(template)">编辑</button><button class="btn btn-sm btn-danger" @click="deleteTemplate(template)">删除</button></div></TableActionCell></tr></tbody></DataTable></div>
       <EmptyState v-else message="尚未配置上线模板" />
     </section>
 
@@ -110,21 +110,281 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
     </BaseModal>
 
     <Teleport to="body"><div v-if="showTemplateEditor" class="overlay" @click.self="!saving && closeTemplateEditor()"><div class="modal editor-modal" role="dialog" aria-modal="true" aria-label="上线模板编辑器"><div class="editor-header"><div><h2 class="modal-title">{{ editingTemplate ? '编辑上线模板' : '新建上线模板' }}</h2><p>{{ templateEditorSummary }}</p></div><label class="check-row"><input v-model="templateForm.enabled" type="checkbox" /> 启用</label></div><div class="template-editor-layout"><nav class="editor-nav" aria-label="模板配置分区"><button v-for="section in templateEditorSections" :key="section.id" type="button" :class="{ active: activeTemplateSection === section.id }" :aria-pressed="activeTemplateSection === section.id" :aria-controls="`template-${section.id}`" @click="selectTemplateSection(section.id)"><span>{{ section.label }}</span><small>{{ section.summary }}</small></button></nav><form id="template-editor-form" ref="templateEditorFormElement" class="template-editor-form" @submit.prevent="saveTemplate" @invalid.capture="revealInvalidTemplateSection">
-      <section id="template-basic" v-show="activeTemplateSection === 'basic'" class="editor-section"><div class="editor-section-heading"><div><h3>基础信息</h3><p>模板标识与镜像来源。</p></div></div><div class="form-row"><div class="form-group"><label class="form-label">模板名称</label><input v-model.trim="templateForm.name" class="form-input" required placeholder="标准生产配置" /></div><div class="form-group"><label class="form-label">说明</label><input v-model.trim="templateForm.description" class="form-input" placeholder="2 副本、HTTP 就绪检查" /></div></div>
-      <div class="form-group"><label class="form-label">镜像仓库</label><SelectMenu v-model.number="templateForm.registry_id" class="form-select"><option :value="0">自定义完整镜像地址</option><option v-for="registry in registries" :key="registry.id" :value="registry.id">{{ registry.name }} · {{ registry.endpoint }}</option></SelectMenu></div>
-      <div class="form-row"><div class="form-group"><label class="form-label">镜像路径</label><input v-model.trim="templateForm.image" class="form-input" required :placeholder="templateForm.registry_id ? 'commerce/order-api' : 'registry.example.com/order-api'" /></div><div class="form-group"><label class="form-label">默认版本号</label><input v-model.trim="templateForm.default_version" class="form-input" pattern="[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}" placeholder="1.4.2" /><p class="form-hint">发布时留空则使用此版本；已有模板可以暂不设置。</p></div></div></section>
-      <section id="template-deployment" v-show="activeTemplateSection === 'deployment'" class="editor-section"><div class="editor-section-heading"><div><h3>服务部署</h3><p>容器启动方式、副本与节点调度。</p></div></div><details class="editor-disclosure" :open="templateForm.command_items.length > 0 || templateForm.argument_items.length > 0"><summary>自定义启动方式 <small>{{ templateForm.command_items.length || templateForm.argument_items.length ? '已配置' : '使用镜像默认值' }}</small></summary><div class="form-row"><div class="form-group"><div class="volume-heading"><label class="form-label sr-only">启动命令</label><button type="button" class="btn btn-sm" @click="addCommandItem">+ 添加命令</button></div><div v-if="templateForm.command_items.length" class="value-list"><div v-for="(item, index) in templateForm.command_items" :key="index" class="value-row"><input v-model="item.value" class="form-input" placeholder="/usr/bin/chromium-browser" /><button type="button" class="icon-button" title="移除启动命令" @click="removeCommandItem(index)"><Trash2 :size="16" /></button></div></div><p class="form-hint">留空则使用镜像默认入口命令。</p></div><div class="form-group"><div class="volume-heading"><label class="form-label">启动参数</label><button type="button" class="btn btn-sm" @click="addArgumentItem">+ 添加参数</button></div><div v-if="templateForm.argument_items.length" class="value-list"><div v-for="(item, index) in templateForm.argument_items" :key="index" class="value-row"><input v-model="item.value" class="form-input" placeholder="--remote-debugging-port=9222" /><button type="button" class="icon-button" title="移除启动参数" @click="removeArgumentItem(index)"><Trash2 :size="16" /></button></div></div><p class="form-hint">每行一个参数项，不执行 Shell 解析。</p></div></div></details>
-      <div class="form-row"><div class="form-group"><label class="form-label">容器端口</label><input v-model.number="templateForm.container_port" type="number" min="1" class="form-input" required /></div><div class="form-group"><label class="form-label">副本数</label><input v-model.number="templateForm.replicas" type="number" min="1" class="form-input" :disabled="templateForm.volumes.length > 0" required /><p v-if="templateForm.volumes.length" class="form-hint">ReadWriteOnce 存储卷仅支持单副本。</p></div></div>
-      <div class="form-group"><label class="form-label">部署节点</label><SelectMenu v-model="templateForm.node_name" class="form-select"><option value="">由 Kubernetes 调度</option><option v-for="node in clusterNodes" :key="node.name" :value="node.name">{{ node.display_name }} · hostname={{ node.name }}</option></SelectMenu><p class="form-hint">选择后将使用 kubernetes.io/hostname 标签调度；本地 PVC 必须与其已绑定节点一致，首次挂载 local-path PVC 时将决定数据落盘节点。</p></div></section>
-      <section id="template-storage" v-show="activeTemplateSection === 'storage'" class="editor-section"><div class="editor-section-heading"><div><h3>配置与存储</h3><p>应用配置、敏感信息与挂载资源。</p></div></div><TemplateConfigurationEditor :form="templateForm" :application-name="application?.name" :configmaps="configResources" :secrets="secretResources" :application-id="applicationID" :template-id="editingTemplate?.id || ''" :revision="editingTemplate?.revision || 0" @error="mutationError = $event" /><details class="editor-disclosure" :open="templateForm.volumes.length > 0"><summary>数据卷挂载 <small>{{ templateForm.volumes.length ? templateForm.volumes.length + ' 项' : '未配置' }}</small></summary><div class="form-group"><div class="volume-heading"><label class="form-label sr-only">数据卷挂载</label><button type="button" class="btn btn-sm" :disabled="!mountableClaims.length" @click="addVolume">+ 添加挂载</button></div><div v-if="templateForm.volumes.length" class="volume-list"><div v-for="(volume, index) in templateForm.volumes" :key="index" class="volume-row"><SelectMenu v-model="volume.claim_name" class="form-select"><option v-for="claim in mountableClaims" :key="claim.name" :value="claim.name">{{ claim.name }} · {{ claim.phase || 'Pending' }} · {{ claim.storage || '容量未知' }}{{ claim.bound_node ? ` · ${claim.bound_node}` : '' }}{{ claim.managed ? ' · 平台' : ' · 已有' }}</option></SelectMenu><input v-model.trim="volume.mount_path" class="form-input" required placeholder="/data" /><label class="check-row"><input v-model="volume.read_only" type="checkbox" /> 只读</label><button type="button" class="icon-button" title="移除数据卷挂载" @click="removeVolume(index)"><Trash2 :size="16" /></button></div></div><p v-else class="form-hint">可绑定当前命名空间的已有 PVC；保存与发布时会检查状态、节点和其他工作负载占用。</p></div></details>
-      <details class="editor-disclosure" :open="templateForm.file_mounts.some(item => item.source_type === 'secret' && ['tls.crt', 'tls.key'].includes(item.key))"><summary>TLS 证书 <small>证书文件挂载</small></summary><div class="form-group tls-certificate-field"><div class="volume-heading"><label class="form-label sr-only">TLS 证书</label><button type="button" class="btn btn-sm" @click="openCertificateManagement">申请证书</button></div><div class="tls-helper"><SelectMenu v-model="templateForm.tls_secret_name" class="form-select" aria-label="TLS 证书"><option value="">选择当前环境已就绪证书</option><option v-for="certificate in readyTLSCertificates" :key="certificate.id" :value="certificate.tls_secret_name">{{ certificate.hostname }} · {{ certificate.tls_secret_name }}</option></SelectMenu><input v-model.trim="templateForm.tls_mount_dir" class="form-input" aria-label="TLS 挂载目录" placeholder="/etc/tls" /><button type="button" class="btn btn-sm btn-primary" :disabled="!templateForm.tls_secret_name" @click="addTLSCertificateMounts">添加挂载</button></div><p class="form-hint">会添加标准 Secret 的 tls.crt 和 tls.key 文件挂载，不创建 HTTP Ingress。</p></div></details>
+      <section id="template-basic" v-show="activeTemplateSection === 'basic'" class="editor-section">
+        <div class="editor-section-heading"><h3>基础信息</h3></div>
+        <div class="template-field-group">
+          <h4>模板信息</h4>
+          <div class="template-field-grid">
+            <label class="form-group">
+              <span class="form-label">模板名称</span>
+              <input v-model.trim="templateForm.name" class="form-input" required placeholder="标准生产配置" />
+            </label>
+            <label class="form-group">
+              <span class="form-label">说明 <small class="optional-label">可选</small></span>
+              <input v-model.trim="templateForm.description" class="form-input" placeholder="2 副本、HTTP 就绪检查" />
+            </label>
+          </div>
+        </div>
+        <div class="template-field-group">
+          <h4>镜像与版本</h4>
+          <div class="form-group">
+            <label class="form-label" for="template-registry">镜像仓库</label>
+            <SelectMenu id="template-registry" v-model.number="templateForm.registry_id" class="form-select" aria-label="镜像仓库">
+              <option :value="0">自定义完整镜像地址</option>
+              <option v-for="registry in registries" :key="registry.id" :value="registry.id">{{ registry.name }} · {{ registry.endpoint }}</option>
+            </SelectMenu>
+          </div>
+          <div class="template-field-grid image-fields">
+            <label class="form-group">
+              <span class="form-label">镜像路径</span>
+              <input v-model.trim="templateForm.image" class="form-input" required :placeholder="templateForm.registry_id ? 'commerce/order-api' : 'registry.example.com/order-api'" />
+            </label>
+            <label class="form-group">
+              <span class="form-label">默认版本号 <small class="optional-label">可选</small></span>
+              <input v-model.trim="templateForm.default_version" class="form-input" pattern="[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}" placeholder="1.4.2" />
+              <span class="form-hint">发布时未指定版本，使用此值。</span>
+            </label>
+          </div>
+        </div>
       </section>
-      <section id="template-resources" v-show="activeTemplateSection === 'resources'" class="editor-section"><div class="editor-section-heading"><div><h3>资源与健康</h3><p>运行资源与容器就绪状态。</p></div></div><div class="form-row"><QuantityInput label="CPU 请求" v-model:value="templateForm.resources.requests_cpu" v-model:unit="templateForm.resources.requests_cpu_unit" :units="['m', '']" /><QuantityInput label="CPU 限制" v-model:value="templateForm.resources.limits_cpu" v-model:unit="templateForm.resources.limits_cpu_unit" :units="['m', '']" /></div>
-      <div class="form-row"><QuantityInput label="内存请求" v-model:value="templateForm.resources.requests_memory" v-model:unit="templateForm.resources.requests_memory_unit" :units="['Mi', 'Gi']" /><QuantityInput label="内存限制" v-model:value="templateForm.resources.limits_memory" v-model:unit="templateForm.resources.limits_memory_unit" :units="['Mi', 'Gi']" /></div>
-      <div v-if="!hasTCPServicePort" class="form-hint">仅 UDP Service 不支持当前 HTTP/TCP 健康检查；请通过 Pod 状态和 Service Endpoint 观察运行状态。</div><div v-else class="form-row"><div class="form-group"><label class="check-row"><input v-model="templateForm.health.readiness_enabled" type="checkbox" /> 启用就绪检查</label><div v-if="templateForm.health.readiness_enabled" class="form-row"><SelectMenu v-model="templateForm.health.readiness_type" class="form-select"><option value="http">HTTP</option><option value="tcp">TCP</option></SelectMenu><input v-if="templateForm.health.readiness_type === 'http'" v-model="templateForm.health.readiness_path" class="form-input" /></div></div><div class="form-group"><label class="check-row"><input v-model="templateForm.health.liveness_enabled" type="checkbox" /> 启用存活检查</label><div v-if="templateForm.health.liveness_enabled" class="form-row"><SelectMenu v-model="templateForm.health.liveness_type" class="form-select"><option value="http">HTTP</option><option value="tcp">TCP</option></SelectMenu><input v-if="templateForm.health.liveness_type === 'http'" v-model="templateForm.health.liveness_path" class="form-input" /></div></div></div></section>
-      <section id="template-migration" v-show="activeTemplateSection === 'migration'" class="editor-section"><div class="editor-section-heading"><div><h3>数据库迁移</h3><p>与发布版本绑定的 MySQL 结构变更。</p></div></div><MigrationConfigurationEditor :form="templateForm.migration" /></section>
-      <section id="template-network" v-show="activeTemplateSection === 'network'" class="editor-section"><div class="editor-section-heading"><div><h3>服务网络</h3><p>Service 暴露方式和端口映射。</p></div></div><div class="form-group"><label class="check-row"><input v-model="templateForm.host_network" type="checkbox" aria-label="使用宿主机网络" /> 使用宿主机网络</label></div><div class="form-group"><label class="form-label">DNS 解析策略</label><SelectMenu v-model="templateForm.dns_ndots" class="form-select" aria-label="DNS 解析策略"><option value="">使用集群默认值</option><option :value="1">优先查询完整域名（ndots=1，推荐）</option><option v-if="templateForm.dns_ndots !== '' && templateForm.dns_ndots !== 1" :value="templateForm.dns_ndots">自定义（ndots={{ templateForm.dns_ndots }}）</option></SelectMenu><p class="form-hint">ndots=1 让带点的域名优先直接查询，减少对完整 Service 域名追加搜索后缀的请求；不改变 DNS 服务器，无法消除网络故障。</p></div><div class="form-row"><div class="form-group"><label class="form-label">Service 类型</label><SelectMenu v-model="templateForm.service.type" class="form-select"><option value="ClusterIP">ClusterIP</option><option value="NodePort">NodePort</option><option value="LoadBalancer">LoadBalancer</option></SelectMenu><p class="form-hint">{{ serviceTypeHint }}</p></div><div v-if="templateForm.service.type !== 'ClusterIP'" class="form-group"><label class="form-label">外部流量策略</label><SelectMenu v-model="templateForm.service.external_traffic_policy" class="form-select"><option value="">使用集群默认值</option><option value="Cluster">Cluster</option><option value="Local">Local</option></SelectMenu></div></div>
-      <div class="form-group"><div class="volume-heading"><label class="form-label">Service 端口</label><button type="button" class="btn btn-sm" @click="addServicePort">+ 添加端口</button></div><div class="service-port-list" :class="{ 'with-node-port': templateForm.service.type === 'NodePort' }"><div class="service-port-headings"><span>名称</span><span>协议</span><span>Service 端口</span><span>Target Port</span><span v-if="templateForm.service.type === 'NodePort'">NodePort（可选）</span><span></span></div><div v-for="(servicePort, index) in templateForm.service.ports" :key="index" class="service-port-row"><input v-model.trim="servicePort.name" class="form-input" required aria-label="Service 端口名称" placeholder="端口名称" /><SelectMenu v-model="servicePort.protocol" class="form-select" aria-label="传输协议"><option value="TCP">TCP</option><option value="UDP">UDP</option></SelectMenu><input v-model.number="servicePort.port" type="number" min="1" class="form-input" required aria-label="Service 端口" placeholder="Service 端口" /><input v-model.number="servicePort.target_port" type="number" min="1" class="form-input" required aria-label="Target Port" placeholder="Target Port" /><input v-if="templateForm.service.type === 'NodePort'" v-model.number="servicePort.node_port" type="number" min="1" class="form-input" aria-label="NodePort" placeholder="自动分配" /><button type="button" class="icon-button" title="移除 Service 端口" :disabled="templateForm.service.ports.length === 1" @click="removeServicePort(index)"><Trash2 :size="16" /></button></div></div><p v-if="templateForm.service.type === 'NodePort'" class="form-hint">留空由 Kubernetes 自动分配 NodePort；发布完成后使用节点 IP 和实际分配端口访问。</p><p v-if="hasTCPServicePort" class="form-hint">HTTP 服务保存模板并发布后，在页面顶部“对外域名”绑定已就绪域名，平台会创建 HTTP Ingress 并转发到第一个 TCP Service 端口。Ingress 只转发 HTTP/HTTPS；其他 TCP 协议请使用 NodePort 或 LoadBalancer。</p><p v-else class="form-hint">仅 UDP Service 不支持 HTTP Ingress；请使用 NodePort 或 LoadBalancer 直接暴露端口。</p></div></section>
+      <section id="template-deployment" v-show="activeTemplateSection === 'deployment'" class="editor-section">
+        <div class="editor-section-heading"><h3>服务部署</h3></div>
+        <div class="template-field-group">
+          <h4>容器与调度</h4>
+          <div class="template-field-grid">
+            <label class="form-group">
+              <span class="form-label">容器端口</span>
+              <input v-model.number="templateForm.container_port" type="number" min="1" class="form-input" required />
+            </label>
+            <label class="form-group">
+              <span class="form-label">副本数</span>
+              <input v-model.number="templateForm.replicas" type="number" min="1" class="form-input" :disabled="templateForm.volumes.length > 0" required />
+              <span v-if="templateForm.volumes.length" class="form-hint">ReadWriteOnce 存储卷仅支持单副本。</span>
+            </label>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="template-node">部署节点</label>
+            <SelectMenu id="template-node" v-model="templateForm.node_name" class="form-select" aria-label="部署节点">
+              <option value="">由 Kubernetes 调度</option>
+              <option v-for="node in clusterNodes" :key="node.name" :value="node.name">{{ node.display_name }} · hostname={{ node.name }}</option>
+            </SelectMenu>
+            <p class="form-hint">本地数据卷需要与其绑定节点一致，首次挂载 local-path 卷时会确定数据所在节点。</p>
+          </div>
+        </div>
+        <div class="template-field-group">
+          <div class="template-group-heading">
+            <div>
+              <h4>启动方式</h4>
+              <p class="form-hint">{{ startupSummary }}</p>
+            </div>
+            <button type="button" class="btn btn-sm" @click="showStartupEditor = true">编辑启动方式</button>
+          </div>
+        </div>
+        <BaseModal :open="showStartupEditor" title="启动命令与参数" size="large" @close="showStartupEditor = false">
+          <p class="form-hint startup-hint">逐项传给容器，每项对应一个命令或参数。留空使用镜像中的默认配置。</p>
+          <div class="template-field-grid">
+            <div>
+              <div class="template-group-heading"><h4>启动命令</h4><button type="button" class="btn btn-sm" @click="addCommandItem">添加命令</button></div>
+              <div v-if="templateForm.command_items.length" class="value-list">
+                <div v-for="(item, index) in templateForm.command_items" :key="index" class="value-row">
+                  <input v-model="item.value" class="form-input" :aria-label="'启动命令 ' + (index + 1)" placeholder="/usr/bin/chromium-browser" />
+                  <button type="button" class="icon-button" title="移除启动命令" aria-label="移除启动命令" @click="removeCommandItem(index)"><Trash2 :size="16" /></button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="template-group-heading"><h4>启动参数</h4><button type="button" class="btn btn-sm" @click="addArgumentItem">添加参数</button></div>
+              <div v-if="templateForm.argument_items.length" class="value-list">
+                <div v-for="(item, index) in templateForm.argument_items" :key="index" class="value-row">
+                  <input v-model="item.value" class="form-input" :aria-label="'启动参数 ' + (index + 1)" placeholder="--remote-debugging-port=9222" />
+                  <button type="button" class="icon-button" title="移除启动参数" aria-label="移除启动参数" @click="removeArgumentItem(index)"><Trash2 :size="16" /></button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <template #actions><button type="button" class="btn btn-primary" @click="showStartupEditor = false">完成</button></template>
+        </BaseModal>
+      </section>
+      <section id="template-storage" v-show="activeTemplateSection === 'storage'" class="editor-section">
+        <div class="editor-section-heading"><h3>配置与存储</h3></div>
+        <TemplateConfigurationEditor
+          :form="templateForm"
+          :application-name="application?.name"
+          :configmaps="configResources"
+          :secrets="secretResources"
+          :application-id="applicationID"
+          :template-id="editingTemplate?.id || ''"
+          :revision="editingTemplate?.revision || 0"
+          :database-prefix="editingTemplate?.database_binding?.prefix || ''"
+          :cluster-id="application?.environment?.cluster_id || ''"
+          :namespace="application?.environment?.namespace || ''"
+          @error="mutationError = $event"
+        >
+          <template #file-actions>
+            <button type="button" class="btn btn-sm" @click="showTLSMount = true">挂载 TLS 证书</button>
+          </template>
+          <section class="storage-volume-section">
+            <div class="storage-volume-heading">
+              <h4>数据卷挂载 <small v-if="templateForm.volumes.length">{{ templateForm.volumes.length }} 项</small></h4>
+              <button type="button" class="btn btn-sm" :disabled="!mountableClaims.length" @click="addVolume">添加挂载</button>
+            </div>
+            <div v-if="templateForm.volumes.length" class="volume-list">
+              <div v-for="(volume, index) in templateForm.volumes" :key="index" class="volume-row">
+                <SelectMenu v-model="volume.claim_name" class="form-select" aria-label="数据卷">
+                  <option v-for="claim in mountableClaims" :key="claim.name" :value="claim.name">{{ claim.name }} · {{ claim.phase || 'Pending' }} · {{ claim.storage || '容量未知' }}{{ claim.bound_node ? ` · ${claim.bound_node}` : '' }}{{ claim.managed ? ' · 平台' : ' · 已有' }}</option>
+                </SelectMenu>
+                <input v-model.trim="volume.mount_path" class="form-input" required aria-label="数据卷挂载路径" placeholder="/data" />
+                <label class="check-row"><input v-model="volume.read_only" type="checkbox" /> 只读</label>
+                <button type="button" class="icon-button" title="移除数据卷挂载" aria-label="移除数据卷挂载" @click="removeVolume(index)"><Trash2 :size="16" /></button>
+              </div>
+            </div>
+            <p v-else class="storage-volume-empty">{{ mountableClaims.length ? '尚未挂载数据卷' : '当前命名空间暂无可挂载的数据卷' }}</p>
+          </section>
+        </TemplateConfigurationEditor>
+        <BaseModal :open="showTLSMount" title="挂载 TLS 证书" @close="showTLSMount = false">
+          <div class="form-group">
+            <label class="form-label">TLS 证书</label>
+            <SelectMenu v-model="templateForm.tls_secret_name" class="form-select" aria-label="TLS 证书">
+              <option value="">选择当前环境已就绪证书</option>
+              <option v-for="certificate in readyTLSCertificates" :key="certificate.id" :value="certificate.tls_secret_name">{{ certificate.hostname }} · {{ certificate.tls_secret_name }}</option>
+            </SelectMenu>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="tls-mount-directory">挂载目录</label>
+            <input id="tls-mount-directory" v-model.trim="templateForm.tls_mount_dir" class="form-input" placeholder="/etc/tls" />
+          </div>
+          <p class="form-hint">将 tls.crt 和 tls.key 添加到配置文件列表。</p>
+          <template #actions>
+            <button type="button" class="btn" @click="openCertificateManagement">申请证书</button>
+            <button type="button" class="btn btn-primary" :disabled="!templateForm.tls_secret_name" @click="addTLSCertificateMounts">添加挂载</button>
+          </template>
+        </BaseModal>
+      </section>
+      <section id="template-resources" v-show="activeTemplateSection === 'resources'" class="editor-section">
+        <div class="editor-section-heading"><h3>资源与健康</h3></div>
+        <div class="template-field-group">
+          <h4>资源配额</h4>
+          <div class="template-field-grid">
+            <QuantityInput label="CPU 请求" v-model:value="templateForm.resources.requests_cpu" v-model:unit="templateForm.resources.requests_cpu_unit" :units="['m', '']" />
+            <QuantityInput label="CPU 限制" v-model:value="templateForm.resources.limits_cpu" v-model:unit="templateForm.resources.limits_cpu_unit" :units="['m', '']" />
+            <QuantityInput label="内存请求" v-model:value="templateForm.resources.requests_memory" v-model:unit="templateForm.resources.requests_memory_unit" :units="['Mi', 'Gi']" />
+            <QuantityInput label="内存限制" v-model:value="templateForm.resources.limits_memory" v-model:unit="templateForm.resources.limits_memory_unit" :units="['Mi', 'Gi']" />
+          </div>
+        </div>
+        <div class="template-field-group">
+          <h4>健康检查</h4>
+          <p v-if="!hasTCPServicePort" class="form-hint">仅 UDP Service 不支持 HTTP/TCP 健康检查，请查看 Pod 和 Service Endpoint 状态。</p>
+          <div v-else class="template-field-grid">
+            <div v-for="probe in healthProbes" :key="probe.key" class="template-probe">
+              <label class="check-row"><input v-model="templateForm.health[probe.key + '_enabled']" type="checkbox" /> {{ probe.label }}</label>
+              <div v-if="templateForm.health[probe.key + '_enabled']" class="probe-fields">
+                <SelectMenu v-model="templateForm.health[probe.key + '_type']" class="form-select" :aria-label="probe.label + '协议'">
+                  <option value="http">HTTP</option>
+                  <option value="tcp">TCP</option>
+                </SelectMenu>
+                <input v-if="templateForm.health[probe.key + '_type'] === 'http'" v-model="templateForm.health[probe.key + '_path']" class="form-input" :aria-label="probe.label + '路径'" placeholder="/healthz" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="template-migration" v-show="activeTemplateSection === 'migration'" class="editor-section">
+        <div class="editor-section-heading"><h3>数据库连接与迁移</h3></div>
+        <div class="template-field-group">
+          <div class="template-group-heading">
+            <h4>应用数据库</h4>
+            <button type="button" class="btn btn-sm" :disabled="saving" @click="saveTemplateAndOpenDatabaseBinding">{{ saving ? '保存中...' : editingTemplate?.database_binding ? '修改绑定' : '绑定数据库' }}</button>
+          </div>
+          <div v-if="editingTemplate?.database_binding" class="template-database-facts">
+            <div class="template-database-fact"><span>数据库实例</span><strong :title="editingTemplate.database_instance_name || `实例 ${editingTemplate.database_binding.instance_id}`">{{ editingTemplate.database_instance_name || `实例 ${editingTemplate.database_binding.instance_id}` }}</strong></div>
+            <div class="template-database-fact"><span>数据库名</span><strong :title="editingTemplate.database_binding.database_name || '未记录'">{{ editingTemplate.database_binding.database_name || '未记录' }}</strong></div>
+            <div class="template-database-fact"><span>数据库账号</span><strong :title="editingTemplate.database_binding.username || '未记录'">{{ editingTemplate.database_binding.username || '未记录' }}</strong></div>
+            <div class="template-database-fact">
+              <span>账号密码</span>
+              <div class="template-database-password-value">
+                <code v-if="revealedDatabasePassword !== null">{{ revealedDatabasePassword }}</code>
+                <span v-else>••••••••</span>
+                <div class="template-password-actions">
+                  <button type="button" class="icon-button" :disabled="databasePasswordLoading" :title="databasePasswordLoading ? '正在读取密码' : revealedDatabasePassword === null ? '查看数据库账号密码' : '隐藏数据库账号密码'" :aria-label="revealedDatabasePassword === null ? '查看数据库账号密码' : '隐藏数据库账号密码'" @click="toggleDatabasePassword">
+                    <EyeOff v-if="revealedDatabasePassword !== null" :size="14" /><Eye v-else :size="14" />
+                  </button>
+                  <button v-if="revealedDatabasePassword !== null" type="button" class="icon-button" title="复制数据库账号密码" aria-label="复制数据库账号密码" @click="copyDatabasePassword"><Copy :size="14" /></button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p v-if="editingTemplate?.database_binding" class="form-hint">查看密码会记录审计日志。</p>
+          <p v-else class="form-hint">尚未绑定数据库。绑定已有数据库时，平台仅验证连接和账号。</p>
+        </div>
+        <div class="template-field-group">
+          <MigrationConfigurationEditor :form="templateForm.migration" />
+        </div>
+      </section>
+      <section id="template-network" v-show="activeTemplateSection === 'network'" class="editor-section">
+        <div class="editor-section-heading"><h3>服务网络</h3></div>
+        <div class="template-field-group">
+          <h4>访问方式</h4>
+          <div class="template-field-grid">
+            <div class="form-group">
+              <label class="form-label" for="template-service-type">Service 类型</label>
+              <SelectMenu id="template-service-type" v-model="templateForm.service.type" class="form-select" aria-label="Service 类型">
+                <option value="ClusterIP">ClusterIP</option>
+                <option value="NodePort">NodePort</option>
+                <option value="LoadBalancer">LoadBalancer</option>
+              </SelectMenu>
+              <p class="form-hint">{{ serviceTypeHint }}</p>
+            </div>
+            <div v-if="templateForm.service.type !== 'ClusterIP'" class="form-group">
+              <label class="form-label" for="template-traffic-policy">外部流量策略</label>
+              <SelectMenu id="template-traffic-policy" v-model="templateForm.service.external_traffic_policy" class="form-select" aria-label="外部流量策略">
+                <option value="">使用集群默认值</option>
+                <option value="Cluster">Cluster</option>
+                <option value="Local">Local</option>
+              </SelectMenu>
+            </div>
+          </div>
+        </div>
+        <div class="template-field-group">
+          <div class="template-group-heading"><h4>端口映射</h4><button type="button" class="btn btn-sm" @click="addServicePort">添加端口</button></div>
+          <div class="service-port-list" :class="{ 'with-node-port': templateForm.service.type === 'NodePort' }">
+            <div class="service-port-headings" aria-hidden="true">
+              <span>名称</span><span>协议</span><span>Service 端口</span><span>Target Port</span><span v-if="templateForm.service.type === 'NodePort'">NodePort（可选）</span>
+            </div>
+            <div v-for="(servicePort, index) in templateForm.service.ports" :key="index" class="service-port-row">
+              <input v-model.trim="servicePort.name" class="form-input" required aria-label="Service 端口名称" placeholder="端口名称" />
+              <SelectMenu v-model="servicePort.protocol" class="form-select" aria-label="传输协议">
+                <option value="TCP">TCP</option>
+                <option value="UDP">UDP</option>
+              </SelectMenu>
+              <input v-model.number="servicePort.port" type="number" min="1" class="form-input" required aria-label="Service 端口" placeholder="Service 端口" />
+              <input v-model.number="servicePort.target_port" type="number" min="1" class="form-input" required aria-label="Target Port" placeholder="Target Port" />
+              <input v-if="templateForm.service.type === 'NodePort'" v-model.number="servicePort.node_port" type="number" min="1" class="form-input" aria-label="NodePort" placeholder="自动分配" />
+              <button type="button" class="icon-button" title="移除 Service 端口" aria-label="移除 Service 端口" :disabled="templateForm.service.ports.length === 1" @click="removeServicePort(index)"><Trash2 :size="16" /></button>
+            </div>
+          </div>
+          <p v-if="templateForm.service.type === 'NodePort'" class="form-hint">NodePort 留空由 Kubernetes 自动分配。</p>
+          <p v-if="hasTCPServicePort" class="form-hint">HTTP 服务发布后，可在「对外域名」绑定已就绪域名。Ingress 只转发 HTTP/HTTPS，默认使用第一个 TCP Service 端口。</p>
+          <p v-else class="form-hint">UDP 服务可通过 NodePort 或 LoadBalancer 对外提供访问。</p>
+        </div>
+        <div class="template-field-group">
+          <h4>容器网络</h4>
+          <div class="template-field-grid">
+            <div class="form-group">
+              <label class="form-label" for="template-dns">DNS 解析策略</label>
+              <SelectMenu id="template-dns" v-model="templateForm.dns_ndots" class="form-select" aria-label="DNS 解析策略">
+                <option value="">使用集群默认值</option>
+                <option :value="1">优先查询完整域名（ndots=1，推荐）</option>
+                <option v-if="templateForm.dns_ndots !== '' && templateForm.dns_ndots !== 1" :value="templateForm.dns_ndots">自定义（ndots={{ templateForm.dns_ndots }}）</option>
+              </SelectMenu>
+              <p class="form-hint">ndots=1 减少为完整 Service 域名尝试搜索后缀的请求。</p>
+            </div>
+            <div class="form-group">
+              <span class="form-label">网络模式</span>
+              <label class="check-row template-network-toggle"><input v-model="templateForm.host_network" type="checkbox" aria-label="使用宿主机网络" /> 使用宿主机网络</label>
+            </div>
+          </div>
+        </div>
+      </section>
     </form></div><div class="modal-actions editor-actions"><span class="editor-save-hint">保存后需发布或滚动重启以生效</span><button type="button" class="btn" :disabled="saving" @click="closeTemplateEditor">取消</button><button form="template-editor-form" class="btn btn-primary" :disabled="saving">{{ saving ? '保存中...' : '保存模板' }}</button></div></div></div></Teleport>
     <Teleport to="body"><div v-if="showEndpointEditor" class="overlay" @click.self="closeEndpointEditor"><div class="modal"><h2 class="modal-title">{{ editingEndpoint ? '编辑对外域名' : '绑定对外域名' }}</h2><form @submit.prevent="saveEndpoint">
       <div class="form-group"><label class="form-label">受管域名</label><SelectMenu v-model.number="endpointForm.domain_id" class="form-select" required><option :value="0" disabled>选择当前环境的域名</option><option v-for="domain in endpointDomains" :key="domain.id" :value="domain.id">{{ domain.hostname }}</option></SelectMenu><button type="button" class="btn btn-sm domain-management-link" @click="openCertificateManagement">导入/申请域名</button></div>
@@ -148,7 +408,7 @@ import { migrationForm, migrationPayload } from './migration.js'
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { deploymentReturnPath } from './deployment-navigation.js'
-import { Copy, Pencil, RefreshCw, Settings, Trash2 } from 'lucide-vue-next'
+import { Copy, Eye, EyeOff, Pencil, RefreshCw, Settings, Trash2 } from 'lucide-vue-next'
 import PageBackLink from '../../components/PageBackLink.vue'
 import {
   createDeploymentTemplate,
@@ -165,6 +425,7 @@ import {
   getApplicationSecretResources,
   getDeploymentTemplates,
   getImageRegistries,
+  inspectDeploymentTemplateSecret,
   generateApplicationDeployWebhookSecret,
   restartApplication as restartApplicationRequest,
   saveApplicationCapabilities,
@@ -183,6 +444,7 @@ import { usePolling } from '../../composables/usePolling.js'
 import { getClusterPersistentVolumeInventory } from '../../api/storage.js'
 import { getClusterNodes, getClusterServers } from '../../api/cluster.js'
 import SurfaceCard from '../../components/SurfaceCard.vue'
+import SelectMenu from '../../components/SelectMenu.vue'
 import BaseModal from '../../components/BaseModal.vue'
 import OverflowTooltip from '../../components/OverflowTooltip.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -201,8 +463,12 @@ const QuantityInput = defineComponent({
     return () => h('div', { class: 'form-group' }, [
       h('label', { class: 'form-label' }, props.label),
       h('div', { class: 'unit-input' }, [
-        h('input', { class: 'form-input', type: 'number', min: 1, value: props.value, onInput: event => emit('update:value', Number(event.target.value)) }),
-        h('select', { class: 'form-select', value: props.unit, onChange: event => emit('update:unit', event.target.value) }, props.units.map(unit => h('option', { value: unit }, unit || '核'))),
+        h('input', { class: 'form-input', type: 'number', min: 1, 'aria-label': props.label, value: props.value, onInput: event => emit('update:value', Number(event.target.value)) }),
+        h(SelectMenu, {
+          ariaLabel: props.label + '单位',
+          modelValue: props.unit,
+          'onUpdate:modelValue': value => emit('update:unit', value),
+        }, { default: () => props.units.map(unit => h('option', { value: unit }, unit || '核')) }),
       ]),
     ])
   },
@@ -256,11 +522,16 @@ const generatedWebhookSecret = ref('')
 let deployWebhookStatusRequest = 0
 const deployWebhookURL = computed(() => `${window.location.origin}/api/applications/${encodeURIComponent(props.applicationID)}/deployments`)
 const showTemplateEditor = ref(false)
+const showTLSMount = ref(false)
+const showStartupEditor = ref(false)
 const activeTemplateSection = ref('basic')
 const templateEditorFormElement = ref(null)
 const editingTemplate = ref(null)
 const databaseProvisionTemplate = ref(null)
 const databaseProvisionTaskID = ref(null)
+const revealedDatabasePassword = ref(null)
+const databasePasswordLoading = ref(false)
+let databasePasswordRequest = 0
 const showEndpointEditor = ref(false)
 const editingEndpoint = ref(null)
 const showLocalDebugEditor = ref(false)
@@ -312,17 +583,29 @@ const templateDependencies = computed(() => templates.value.flatMap(template => 
   const resource = fileMountResources(mount.source_type).find(item => item.name === mount.source_name)
   return { id: `${template.id}-${index}`, template: template.name, type: mount.source_type === 'secret' ? 'Secret' : 'ConfigMap', name: mount.source_name, key: mount.key, path: mount.mount_path, ready: !!resource && (resource.keys || []).includes(mount.key) }
 })))
+const healthProbes = [
+  { key: 'readiness', label: '就绪检查' },
+  { key: 'liveness', label: '存活检查' },
+]
 const hasTCPServicePort = computed(() => templateForm.value.service.ports.some(port => port.protocol === 'TCP'))
 const templateEditorSections = computed(() => {
   const form = templateForm.value
+  const databasePrefix = editingTemplate.value?.database_binding?.prefix || ''
+  const databaseKeys = new Set(databasePrefix ? ['HOST', 'PORT', 'NAME', 'USER', 'PASSWORD'].map(suffix => `${databasePrefix}_${suffix}`) : [])
+  const variableCount = [...form.config_items, ...form.secret_items].filter(item => !item.file_only && !databaseKeys.has(item.key)).length
   return [
     { id: 'basic', label: '基础信息', summary: form.name || '模板与镜像' },
     { id: 'deployment', label: '服务部署', summary: `${form.replicas} 副本 · ${form.node_name || '自动调度'}` },
-    { id: 'storage', label: '配置与存储', summary: `${[...form.config_items, ...form.secret_items].filter(item => !item.file_only).length} 个变量 · ${form.file_mounts.length} 个文件 · ${form.volumes.length} 个卷` },
+    { id: 'storage', label: '配置与存储', summary: `${variableCount} 个变量 · ${form.file_mounts.length} 个文件 · ${form.volumes.length} 个卷` },
     { id: 'resources', label: '资源与健康', summary: `${form.resources.limits_cpu}${form.resources.limits_cpu_unit || ' 核'} · ${form.resources.limits_memory}${form.resources.limits_memory_unit}` },
-    { id: 'migration', label: '数据库迁移', summary: form.migration.enabled ? '发布前执行' : '未启用' },
+    { id: 'migration', label: '数据库连接与迁移', summary: form.migration.enabled ? '运行共用账号 · 发布前迁移' : '运行连接 · 未启用迁移' },
     { id: 'network', label: '服务网络', summary: `${form.service.type}${form.dns_ndots === '' ? '' : ` · ndots=${form.dns_ndots}`}` },
   ]
+})
+const startupSummary = computed(() => {
+  const commands = stringValues(templateForm.value.command_items).length
+  const args = stringValues(templateForm.value.argument_items).length
+  return [commands && (commands + ' 项命令'), args && (args + ' 项参数')].filter(Boolean).join(' · ') || '使用镜像默认配置'
 })
 const templateEditorSummary = computed(() => `${templateForm.value.replicas} 副本 · ${templateServiceSummary(templateForm.value.service)}`)
 const serviceTypeHint = computed(() => ({
@@ -338,6 +621,34 @@ function newEndpointForm() { return { domain_id: 0, path: '/', service_port: 0, 
 function releaseBadge(status) { return status === 'succeeded' ? 'badge-online' : status === 'failed' ? 'badge-danger' : 'badge-offline' }
 function templateName(id) { return templates.value.find(template => template.id === id)?.name }
 function templateDatabaseBindingLabel(template) { const binding = template.database_binding; return binding ? `${template.database_instance_name || `实例 ${binding.instance_id}`} · ${binding.database_name || '未记录库名'} · ${binding.username || '未记录账号'}` : '' }
+function clearDatabasePassword() { databasePasswordRequest++; revealedDatabasePassword.value = null; databasePasswordLoading.value = false }
+async function toggleDatabasePassword() {
+  if (revealedDatabasePassword.value !== null) { clearDatabasePassword(); return }
+  const binding = editingTemplate.value?.database_binding
+  if (!binding || !props.applicationID || !editingTemplate.value?.id || databasePasswordLoading.value) return
+  const request = ++databasePasswordRequest
+  databasePasswordLoading.value = true
+  try {
+    const result = await inspectDeploymentTemplateSecret(props.applicationID, editingTemplate.value.id, {
+      key: `${binding.prefix}_PASSWORD`, revision: editingTemplate.value.revision,
+    }, { cache: 'no-store' })
+    if (request !== databasePasswordRequest) return
+    if (result?.revision !== editingTemplate.value.revision || typeof result.value !== 'string') throw new Error('模板已更新，请关闭后重新打开编辑器')
+    revealedDatabasePassword.value = result.value
+  } catch (error) {
+    if (request === databasePasswordRequest) mutationError.value = error.message || '读取数据库账号密码失败'
+  } finally {
+    if (request === databasePasswordRequest) databasePasswordLoading.value = false
+  }
+}
+async function copyDatabasePassword() {
+  if (revealedDatabasePassword.value === null) return
+  try {
+    await navigator.clipboard.writeText(revealedDatabasePassword.value)
+  } catch {
+    mutationError.value = '复制失败，请手动复制已显示的密码'
+  }
+}
 function quantityInput(value, unit) { const match = String(value || '').match(/^(\d+)(m|Mi|Gi)?$/); return { value: match ? Number(match[1]) : 1, unit: match?.[2] ?? unit } }
 function formFromTemplate(template) { const spec = template.spec; const requestCPU = quantityInput(spec.resources?.requests_cpu, 'm'), requestMemory = quantityInput(spec.resources?.requests_memory, 'Mi'), limitCPU = quantityInput(spec.resources?.limits_cpu, 'm'), limitMemory = quantityInput(spec.resources?.limits_memory, 'Mi'); const disabledConfig = new Set(spec.config_disabled || []), disabledSecrets = new Set(spec.secrets_disabled || []), managedConfig = new Set(spec.config_managed_keys || []), managedSecrets = new Set(spec.secret_managed_keys || []); if (!spec.config_managed_keys?.length) (spec.file_mounts || []).filter(mount => mount.managed && mount.source_type === 'application_config').forEach(mount => managedConfig.add(mount.key)); if (!spec.secret_managed_keys?.length) (spec.file_mounts || []).filter(mount => mount.managed && mount.source_type === 'application_secret').forEach(mount => managedSecrets.add(mount.key)); return { ...newTemplateForm(), name: template.name, description: template.description || '', enabled: template.enabled, default_version: template.default_version || '', registry_id: spec.registry_id || 0, image: spec.image, migration: migrationForm(spec.migration), command_items: stringItems(spec.command), argument_items: stringItems(spec.args), container_port: spec.container_port, replicas: spec.replicas, node_name: spec.node_name || '', host_network: !!spec.host_network, dns_ndots: spec.dns_ndots ?? '', volumes: (spec.volumes || []).map(volume => ({ claim_name: volume.claim_name, mount_path: volume.mount_path, read_only: !!volume.read_only })), file_mounts: (spec.file_mounts || []).map(fileMount => ({ source_type: fileMount.source_type, source_name: fileMount.source_name, key: fileMount.key, mount_path: fileMount.mount_path })), config_items: keyValueItems(spec.config).map(item => ({ ...item, enabled: !disabledConfig.has(item.key), externally_managed: managedConfig.has(item.key), file_only: (spec.config_file_keys || []).includes(item.key) })), secret_items: Object.keys(spec.secrets || {}).map(key => ({ key, value: '', enabled: !disabledSecrets.has(key), externally_managed: managedSecrets.has(key), file_only: (spec.secret_file_keys || []).includes(key), original_key: key })), resources: { requests_cpu: requestCPU.value, requests_cpu_unit: requestCPU.unit, requests_memory: requestMemory.value, requests_memory_unit: requestMemory.unit, limits_cpu: limitCPU.value, limits_cpu_unit: limitCPU.unit, limits_memory: limitMemory.value, limits_memory_unit: limitMemory.unit }, health: { ...newTemplateForm().health, ...spec.health }, service: { type: spec.service?.type || 'ClusterIP', external_traffic_policy: spec.service?.external_traffic_policy || '', ports: servicePortsFromSpec(spec.service, spec.container_port) } } }
 function stringItems(values) { return (values || []).map(value => ({ value })) }
@@ -346,9 +657,17 @@ function stringValues(items) { return items.map(item => item.value.trim()).filte
 function keyValueMap(items) { return items.reduce((result, item) => { if (item.key.trim()) result[item.key.trim()] = item.value; return result }, {}) }
 function disabledKeys(items) { return items.filter(item => item.key.trim() && item.enabled === false).map(item => item.key.trim()) }
 function fileMountResources(sourceType) { return sourceType === 'secret' ? secretResources.value : configResources.value }
-function addTLSCertificateMounts() { const directory = templateForm.value.tls_mount_dir.replace(/\/$/, '') || '/etc/tls'; const secretName = templateForm.value.tls_secret_name; const mounts = templateForm.value.file_mounts; for (const key of ['tls.crt', 'tls.key']) { const mountPath = `${directory}/${key}`; const existing = mounts.find(item => item.mount_path === mountPath); if (existing) { existing.source_type = 'secret'; existing.source_name = secretName; existing.key = key } else mounts.push({ source_type: 'secret', source_name: secretName, key, mount_path: mountPath }) } }
+function addTLSCertificateMounts() { showTLSMount.value = false; const directory = templateForm.value.tls_mount_dir.replace(/\/$/, '') || '/etc/tls'; const secretName = templateForm.value.tls_secret_name; const mounts = templateForm.value.file_mounts; for (const key of ['tls.crt', 'tls.key']) { const mountPath = `${directory}/${key}`; const existing = mounts.find(item => item.mount_path === mountPath); if (existing) { existing.source_type = 'secret'; existing.source_name = secretName; existing.key = key } else mounts.push({ source_type: 'secret', source_name: secretName, key, mount_path: mountPath }) } }
 function fileOnlyKeys(items) { return items.filter(item => item.key.trim() && item.file_only).map(item => item.key.trim()) }
 function validateConfiguration(form) {
+  for (const file of form.file_mounts) {
+    const missing = !file.key.trim() || !file.mount_path.trim() ||
+      (['secret', 'configmap'].includes(file.source_type) && !file.source_name?.trim())
+    if (missing) {
+      selectTemplateSection('storage')
+      throw new Error(`请补全配置文件「${file.key || '新配置文件'}」的名称、来源和挂载路径`)
+    }
+  }
   for (const items of [form.config_items, form.secret_items]) {
     const keys = new Set()
     for (const item of items) {
@@ -479,8 +798,36 @@ function closeWebhookSecretModal() { if (!webhookBusy.value) { generatedWebhookS
 async function copyWebhookValue(value) { try { await navigator.clipboard.writeText(value) } catch { mutationError.value = '复制失败，请手动复制' } }
 async function refreshReleaseHistory() { if (!releasesLoading.value) await releaseHistoryResource.refresh() }
 function openDatabaseProvision(template) { databaseProvisionTemplate.value = template }
-function databaseProvisionCreated(taskID) { databaseProvisionTemplate.value = null; databaseProvisionTaskID.value = Number(taskID) || null }
+function databaseProvisionCreated(taskID) { databaseProvisionTemplate.value = null; closeTemplateEditor(); databaseProvisionTaskID.value = Number(taskID) || null }
 async function closeDatabaseProvisionTask() { databaseProvisionTaskID.value = null; await loadApplication() }
+async function saveTemplateAndOpenDatabaseBinding() {
+  if (saving.value) return
+  if (templateEditorFormElement.value && !templateEditorFormElement.value.checkValidity()) {
+    templateEditorFormElement.value.reportValidity()
+    return
+  }
+  saving.value = true
+  mutationError.value = ''
+  try {
+    const payload = templatePayload()
+    const saved = editingTemplate.value
+      ? await updateDeploymentTemplate(props.applicationID, editingTemplate.value.id, payload)
+      : await createDeploymentTemplate(props.applicationID, payload)
+    const templateID = Number(saved?.id || editingTemplate.value?.id)
+    const refreshedTemplates = await getDeploymentTemplates(props.applicationID)
+    templates.value = refreshedTemplates || []
+    const template = templates.value.find(item => Number(item.id) === templateID)
+    if (!template) throw new Error('模板已保存，但未能重新读取。请从模板列表重新打开数据库绑定。')
+    editingTemplate.value = template
+    templateForm.value = formFromTemplate(template)
+    activeTemplateSection.value = 'migration'
+    openDatabaseProvision(template)
+  } catch (error) {
+    mutationError.value = error.message || '保存模板或打开数据库绑定失败'
+  } finally {
+    saving.value = false
+  }
+}
 function syncReleaseHistoryPolling(immediate = false) {
   if (activeTab.value === 'releases' && application.value && !document.hidden) {
     releaseHistoryPolling.start({ immediate })
@@ -509,7 +856,7 @@ async function openRelease(release) {
   if (sourcePath.value) query.set('return_to', sourcePath.value)
   await router.push({ path: `/applications/${props.applicationID}/releases/${release.id}`, query: { return_to: `/applications/${props.applicationID}?${query}` } })
 }
-function openTemplateEditor(template = null) { editingTemplate.value = template; templateForm.value = template ? formFromTemplate(template) : newTemplateForm(); activeTemplateSection.value = 'basic'; showTemplateEditor.value = true; loadStorageResources() }
+function openTemplateEditor(template = null) { clearDatabasePassword(); editingTemplate.value = template; templateForm.value = template ? formFromTemplate(template) : newTemplateForm(); activeTemplateSection.value = 'basic'; showTemplateEditor.value = true; loadStorageResources() }
 function selectTemplateSection(section) {
   activeTemplateSection.value = section
   nextTick(() => { if (templateEditorFormElement.value) templateEditorFormElement.value.scrollTop = 0 })
@@ -540,7 +887,7 @@ function revealInvalidTemplateSection(event) {
     } finally { invalidTemplateField = null; reportingTemplateValidity = false }
   })
 }
-function closeTemplateEditor() { showTemplateEditor.value = false; editingTemplate.value = null; templateForm.value = newTemplateForm() }
+function closeTemplateEditor() { showStartupEditor.value = false; showTLSMount.value = false; clearDatabasePassword(); showTemplateEditor.value = false; editingTemplate.value = null; templateForm.value = newTemplateForm() }
 function addCommandItem() { templateForm.value.command_items.push({ value: '' }) }
 function removeCommandItem(index) { templateForm.value.command_items.splice(index, 1) }
 function addArgumentItem() { templateForm.value.argument_items.push({ value: '' }) }
@@ -600,40 +947,63 @@ watch(() => templateForm.value.volumes.map(volume => volume.claim_name).join(','
 </script>
 
 <style scoped>
-.page-header,.section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-16)}.page-header{min-height:42px;align-items:center;margin-bottom:0}.page-header .page-title{min-width:0;overflow-wrap:anywhere}.page-subtitle,.section-heading p,.cell-primary small,.endpoint-row small,.dependency-row small,.empty-inline{margin:4px 0 0;color:var(--text-secondary);font-size:13px}.page-subtitle{margin-bottom:var(--space-24)}.detail-section{padding:var(--space-20) 0;border-top:1px solid var(--border-muted)}.section-heading{margin-bottom:var(--space-12)}.section-heading h2{margin:0;font-size:16px}.section-heading p{font-size:12px}.cell-primary small,.endpoint-row small,.dependency-row small{display:block;font-size:11px}.endpoint-list,.dependency-list{display:grid;gap:8px}.endpoint-row,.dependency-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-12);padding:12px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}.endpoint-url{color:var(--action-primary);font-weight:700;text-decoration:none}.endpoint-url:hover{color:var(--action-primary-hover)}.workload-kind-row{display:flex;align-items:center;gap:8px}.workload-kind-row .form-select{width:180px}.empty-inline{padding:12px 0}.editor-modal{width:min(900px,calc(100vw - 32px))}.check-row{display:flex;align-items:center;gap:8px;margin:var(--space-12) 0;color:var(--text-secondary);font-size:13px}.unit-input{display:grid;grid-template-columns:minmax(0,1fr) 76px;gap:6px}.volume-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--space-12)}.volume-list,.service-port-list{display:grid;gap:8px}.volume-heading .form-label{margin:0}.volume-row{display:grid;grid-template-columns:minmax(160px,1fr) minmax(120px,1fr) auto 30px;align-items:center;gap:8px;padding:8px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}.service-port-row{display:grid;grid-template-columns:minmax(100px,.8fr) 90px minmax(100px,.8fr) minmax(110px,.8fr) minmax(140px,1fr) 30px;align-items:center;gap:8px;padding:8px;border:1px solid var(--border-muted);border-radius:var(--control);background:var(--surface-subtle)}.volume-row .check-row{margin:0;white-space:nowrap}@media(max-width:640px){.page-header,.section-heading,.endpoint-row,.dependency-row{align-items:stretch;flex-direction:column}.page-header{align-items:flex-start}.page-header>.btn{width:100%}.volume-row,.service-port-row{grid-template-columns:1fr 1fr auto}.workload-kind-row{align-items:stretch;flex-direction:column}.workload-kind-row .form-select{width:100%}}
+.page-header,.section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-16)}.page-header{min-height:42px;align-items:center;margin-bottom:0}.page-header .page-title{min-width:0;overflow-wrap:anywhere}.page-subtitle,.section-heading p,.cell-primary small,.endpoint-row small,.dependency-row small,.empty-inline{margin:4px 0 0;color:var(--text-secondary);font-size:13px}.page-subtitle{margin-bottom:var(--space-24)}.detail-section{padding:var(--space-20) 0;border-top:1px solid var(--border-muted)}.section-heading{margin-bottom:var(--space-12)}.section-heading h2{margin:0;font-size:16px}.section-heading p{font-size:12px}.cell-primary small,.endpoint-row small,.dependency-row small{display:block;font-size:11px}.endpoint-list,.dependency-list{display:grid;gap:8px}.endpoint-row,.dependency-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-12);padding:12px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}.endpoint-url{color:var(--action-primary);font-weight:700;text-decoration:none}.endpoint-url:hover{color:var(--action-primary-hover)}.workload-kind-row{display:flex;align-items:center;gap:8px}.workload-kind-row .form-select{width:180px}.empty-inline{padding:12px 0}.editor-modal{width:min(900px,calc(100vw - 32px))}.check-row{display:flex;align-items:center;gap:8px;margin:var(--space-12) 0;color:var(--text-secondary);font-size:13px}.unit-input{display:grid;grid-template-columns:minmax(0,1fr) 76px;gap:6px}.volume-list,.service-port-list{display:grid;gap:8px}.volume-row{display:grid;grid-template-columns:minmax(160px,1fr) minmax(120px,1fr) auto 30px;align-items:center;gap:8px;padding:8px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}.volume-row .check-row{margin:0;white-space:nowrap}@media(max-width:640px){.page-header,.section-heading,.endpoint-row,.dependency-row{align-items:stretch;flex-direction:column}.page-header{align-items:flex-start}.page-header>.btn{width:100%}.volume-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}.workload-kind-row{align-items:stretch;flex-direction:column}.workload-kind-row .form-select{width:100%}}
 .editor-modal{width:min(1180px,calc(100vw - 32px));padding:0;overflow:hidden}.editor-modal{display:flex;flex-direction:column;max-height:calc(100dvh - 32px)}
 .editor-header{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-16);padding:var(--space-20) var(--space-24);border-bottom:1px solid var(--border-muted)}
 .editor-header .modal-title{margin:0}.editor-header p{margin:5px 0 0;color:var(--text-secondary);font-size:12px}.editor-header .check-row{margin:0;white-space:nowrap}
-.template-editor-layout{display:grid;grid-template-columns:180px minmax(0,1fr);height:min(560px,calc(100dvh - 210px));min-height:0}
+.template-editor-layout{display:grid;grid-template-columns:180px minmax(0,1fr);height:min(500px,calc(100dvh - 210px));min-height:0}
 .editor-nav{display:flex;flex-direction:column;gap:4px;overflow-y:auto;padding:var(--space-12);border-right:1px solid var(--border-muted);background:var(--surface-subtle)}
 .editor-nav button{display:flex;flex-direction:column;gap:5px;min-height:58px;padding:10px;border:1px solid transparent;border-radius:var(--radius-control);background:transparent;color:var(--text-secondary);font-size:12px;font-weight:600;text-align:left;cursor:pointer}
 .editor-nav button small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary);font-size:10px;font-weight:400}
-.editor-nav button:hover{background:var(--surface-hover);color:var(--text-primary)}
+.editor-nav button:not(.active):hover{color:var(--text-primary);text-decoration:underline;text-underline-offset:3px}
 .editor-nav button.active{border-color:var(--border);background:var(--surface-raised);color:var(--action-primary)}
 .editor-nav button:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 .template-editor-form{min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain}
-.editor-section{padding:var(--space-24)}
+.editor-section{max-width:900px;padding:var(--space-24)}
 .editor-section-heading{margin-bottom:var(--space-20)}
-.editor-section-heading h3{margin:0;color:var(--text-primary);font-size:15px}.editor-section-heading p{margin:4px 0 0;color:var(--text-secondary);font-size:12px}
-.editor-section .form-group:last-child{margin-bottom:0}
+.editor-section-heading h3{margin:0;color:var(--text-primary);font-size:16px;line-height:1.5}
+.template-field-group{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-12)}
+.template-field-group + .template-field-group{margin-top:var(--space-20);padding-top:var(--space-16);border-top:1px solid var(--border-muted)}
+.template-group-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-8)}
+.template-field-group h4,.template-group-heading h4{margin:0;color:var(--text-primary);font-size:13px;line-height:1.5}
+.template-field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:var(--space-12) var(--space-16)}
+.template-field-grid.image-fields{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+.template-field-group .form-group{min-width:0;margin:0}
+.template-field-group .form-label{margin-bottom:var(--space-4)}
+.template-field-group .form-hint{display:block;margin:0;color:var(--text-secondary);font-size:12px;line-height:1.5}
+.template-field-group .form-group .form-hint,.template-group-heading .form-hint{margin-top:var(--space-4)}
+.template-field-group .form-select,.template-field-group .form-input{width:100%;min-width:0}
+.optional-label{margin-left:4px;color:var(--text-secondary);font-size:11px;font-weight:400}
+.startup-hint{margin:0 0 var(--space-16);font-size:12px}
+#template-deployment .value-list{margin-top:var(--space-8)}
+.template-probe .check-row{margin:0 0 var(--space-8)}
+.probe-fields{display:grid;grid-template-columns:minmax(72px,1fr) minmax(0,2fr);gap:var(--space-8)}
+.template-network-toggle{min-height:36px;margin:0}
+.service-port-list{--port-columns:minmax(112px,1.35fr) minmax(74px,.7fr) repeat(2,minmax(90px,1fr)) 34px;overflow-x:auto}
+.service-port-list.with-node-port{--port-columns:minmax(112px,1.35fr) minmax(74px,.7fr) repeat(3,minmax(90px,1fr)) 34px}
+#template-network .service-port-headings,#template-network .service-port-row{display:grid;grid-template-columns:var(--port-columns);align-items:center;gap:8px;padding:0 8px;min-width:448px}
+#template-network .with-node-port .service-port-headings,#template-network .with-node-port .service-port-row{min-width:550px}
+#template-network .service-port-headings{color:var(--text-secondary);font-size:11px}
+#template-network .service-port-row{padding-block:8px}
 .editor-actions{flex:none;margin:0;padding:var(--space-16) var(--space-24);border-top:1px solid var(--border-muted);background:var(--surface-raised)}
 .editor-save-hint{margin-right:auto;color:var(--text-secondary);font-size:11px}
-.editor-disclosure{margin-bottom:var(--space-12);border-bottom:1px solid var(--border-muted)}
-.editor-disclosure>summary{padding:var(--space-12) 0;color:var(--text-primary);font-size:12px;font-weight:600;cursor:pointer}
-.editor-disclosure>summary small{margin-left:8px;color:var(--text-secondary);font-size:11px;font-weight:400}
-.editor-disclosure>.form-group,.editor-disclosure>.form-row{padding:0 0 var(--space-16)}
 @media(max-width:760px){
 .editor-modal{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.editor-header{padding:var(--space-16)}
 .template-editor-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:calc(100dvh - 190px)}
 .editor-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;overflow:visible;padding:8px;border-right:0;border-bottom:1px solid var(--border-muted)}
-.editor-nav button{flex:none;min-height:36px;padding:8px 10px;white-space:nowrap;align-items:center;justify-content:center}.editor-nav button small{display:none}
+.editor-nav button{flex:none;min-height:36px;padding:8px 6px;align-items:center;justify-content:center;text-align:center}.editor-nav button small{display:none}
 .editor-section{padding:var(--space-16)}.editor-actions{padding:var(--space-12) var(--space-16)}.editor-save-hint{display:none}
 }
-.volume-heading{margin-bottom:var(--space-12)}.tls-certificate-field{max-width:760px}.tls-helper{display:grid;grid-template-columns:minmax(220px,1fr) minmax(150px,.45fr) auto;gap:8px;align-items:center}.tls-helper .btn{white-space:nowrap}@media(max-width:640px){.tls-helper{grid-template-columns:1fr}.tls-helper .btn{width:100%}}
+@media(max-width:520px){.template-field-grid,.template-field-grid.image-fields{grid-template-columns:minmax(0,1fr)}}
+.storage-volume-section{border-bottom:1px solid var(--border-muted);padding:var(--space-12) 0}
+.storage-volume-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-8);margin-bottom:var(--space-8)}
+.storage-volume-heading h4{margin:0;color:var(--text-primary);font-size:13px}
+.storage-volume-heading small{margin-left:6px;color:var(--text-muted);font-size:11px;font-weight:400}
+.storage-volume-empty{margin:0;color:var(--text-secondary);font-size:12px;line-height:1.6}
 .value-list{display:grid;gap:8px}.value-row{display:grid;align-items:center;gap:8px;padding:8px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}.value-row{grid-template-columns:minmax(0,1fr) 30px}.editor-section :deep(.unit-input){display:grid;grid-template-columns:minmax(0,1fr) 80px;gap:8px}.editor-section :deep(.unit-input .form-input),.editor-section :deep(.unit-input .form-select){min-width:0}@media(max-width:640px){.editor-section :deep(.unit-input){grid-template-columns:minmax(0,1fr) 72px}}
 .capability-list{display:grid;gap:8px;max-width:520px}.capability-row{display:grid;grid-template-columns:minmax(0,1fr) 30px;gap:8px;align-items:center}.section-actions{margin-top:var(--space-12)}
 .config-toggle-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-24);max-width:760px}.config-toggle-columns>div{display:grid;gap:4px}.config-toggle-columns strong{font-size:12px;color:var(--text-secondary)}.config-toggle-columns .check-row{margin:2px 0}@media(max-width:640px){.config-toggle-columns{grid-template-columns:1fr;gap:var(--space-12)}}
-.service-port-row{border-radius:var(--radius-control)}
+.service-port-row{border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}
 .restart-modal{width:min(480px,calc(100vw - 32px))}.restart-modal .form-hint{margin:10px 0 22px;line-height:1.6}
 .delegation-modal{width:min(620px,100%)}.delegation-token{min-height:118px;resize:vertical;font-family:var(--font-mono);font-size:11px;line-height:1.55;word-break:break-all}.copy-notice{margin:8px 0 0;color:var(--success);font-size:12px}.form-error{margin:8px 0 0;color:var(--danger);font-size:12px}
 .detail-heading{grid-column:1;grid-row:1;display:flex;min-width:0;flex-direction:column;justify-content:center;gap:8px}
@@ -662,12 +1032,18 @@ watch(() => templateForm.value.volumes.map(volume => volume.claim_name).join(','
 /* Keep frequent template actions prominent and application settings compact. */
 .template-section .detail-table-wrap{padding:0;overflow-x:auto}
 .template-section .section-heading{align-items:center}
-.template-section .data-table{min-width:780px}
-.template-name-cell{max-width:170px;min-width:120px}
+.template-section .data-table{min-width:760px}
+.template-name-cell{max-width:230px;min-width:170px}
+.template-name-heading{display:flex;min-width:0;align-items:flex-start;gap:8px}
+.template-name-heading .badge{flex:none;margin-top:1px}
 .template-name{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere;line-height:1.5}
 .template-name-cell small.template-description,.template-name-cell small.template-database-binding{display:-webkit-box;max-width:100%;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:1;line-clamp:1;text-overflow:ellipsis;white-space:normal;overflow-wrap:anywhere}
-.template-image-cell{max-width:clamp(180px,24vw,360px)}
+.template-image-cell{max-width:clamp(210px,30vw,420px)}
+.template-version{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary);font-size:11px}
 .template-runtime-cell{min-width:180px;line-height:1.6}
+.template-database-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.template-database-fact{display:grid;min-width:0;align-content:start;gap:5px;padding:9px 10px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-raised)}.template-database-fact>span{color:var(--text-secondary);font-size:10px}.template-database-fact>strong{overflow:hidden;color:var(--text-primary);font-size:12px;text-overflow:ellipsis;white-space:nowrap}.template-database-password-value{display:flex;min-width:0;align-items:center;justify-content:space-between;gap:6px}.template-database-password-value>code,.template-database-password-value>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary);font:12px/1.5 var(--font-mono)}.template-password-actions{display:flex;flex:none;gap:2px}.template-password-actions .icon-button{width:26px;height:26px;background:transparent;border-color:transparent}
+@media(max-width:760px){.template-database-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){.template-database-facts{grid-template-columns:minmax(0,1fr)}}
 .application-setting-group{padding:var(--space-16) 0}
 .application-setting-group:first-child{padding-top:0}
 .application-setting-group + .application-setting-group{border-top:1px solid var(--border-muted)}

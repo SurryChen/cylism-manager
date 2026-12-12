@@ -1,31 +1,49 @@
 <template>
   <div class="template-configuration">
-    <details class="editor-disclosure" :open="environmentItems.length > 0">
-      <summary>环境变量 <small>{{ environmentItems.length ? `${environmentItems.length} 项` : '未配置' }}</small></summary>
-      <div class="configuration-toolbar"><p class="form-hint">普通值和敏感值统一维护，敏感值加密保存。</p><button type="button" class="btn btn-sm" @click="addVariable">添加变量</button></div>
+    <section class="configuration-section">
+      <div class="configuration-heading">
+        <h4>环境变量 <small v-if="environmentItems.length">{{ environmentItems.length }} 项</small></h4>
+        <button type="button" class="btn btn-sm" @click="addVariable">添加变量</button>
+      </div>
+      <p v-if="databasePrefix" class="form-hint configuration-hint">数据库连接变量由数据库绑定提供，请在「数据库连接与迁移」中管理。</p>
       <div v-if="environmentItems.length" class="environment-list">
         <div v-for="{ item, source } in environmentItems" :key="itemID(item)" class="environment-entry">
           <div class="environment-row">
-            <input v-model.trim="item.key" class="form-input" required aria-label="环境变量名称" placeholder="例如 DATABASE_HOST" />
+            <input v-model.trim="item.key" class="form-input" required aria-label="环境变量名称" placeholder="例如 LOG_LEVEL" />
             <SelectMenu :model-value="source" aria-label="变量存储方式" @update:model-value="changeVariableSource(item, source, $event)"><option value="application_config">普通值</option><option value="application_secret">敏感值</option></SelectMenu>
+            <button type="button" class="icon-button" title="变量设置" :aria-label="`变量设置 ${item.key}`" @click="variableSettings = item"><Settings2 :size="15" /></button>
             <button type="button" class="icon-button" title="移除环境变量" aria-label="移除环境变量" @click="removeVariable(item, source)"><Trash2 :size="15" /></button>
           </div>
           <SensitiveValueEditor v-if="source === 'application_secret'" :item="item" :application-id="applicationId" :template-id="templateId" :revision="revision" @error="emit('error', $event)" />
           <textarea v-else v-model="item.value" class="form-input configuration-value" rows="2" aria-label="环境变量值" placeholder="变量值"></textarea>
-          <details class="entry-options"><summary>更多设置</summary><label class="check-row"><input v-model="item.enabled" type="checkbox" /> 启用</label><label class="check-row"><input v-model="item.externally_managed" type="checkbox" /> 允许外部修改</label></details>
         </div>
       </div>
-      <EmptyState v-else class="configuration-empty" message="尚未配置环境变量" />
-    </details>
+      <p v-else class="form-hint">尚未配置环境变量</p>
+    </section>
 
-    <details class="editor-disclosure" :open="form.file_mounts.length > 0">
-      <summary>配置文件 <small>{{ form.file_mounts.length ? `${form.file_mounts.length} 个文件` : '未配置' }}</small></summary>
-      <div class="configuration-toolbar"><p class="form-hint" title="请使用独立配置目录，挂载会覆盖该目录中的原有文件。">选择文件查看和编辑内容</p><button type="button" class="btn btn-sm" @click="addFile">添加文件</button></div>
+    <section class="configuration-section configuration-file-section">
+      <div class="configuration-heading">
+        <h4>配置文件 <small v-if="form.file_mounts.length">{{ form.file_mounts.length }} 个文件</small></h4>
+        <div class="file-actions">
+          <slot name="file-actions" />
+          <button type="button" class="btn btn-sm" @click="addFile">添加文件</button>
+        </div>
+      </div>
       <div v-if="form.file_mounts.length" class="configuration-files">
-        <details v-for="(file, index) in form.file_mounts" :key="file.ui_id || index" class="configuration-file file-mount-row" :open="file.expanded">
-          <summary @click.prevent="toggleFile(file)"><span class="file-summary"><span class="file-title"><strong>{{ file.key || '新配置文件' }}</strong><span class="badge">{{ file.source_type.includes('secret') ? 'Secret' : 'ConfigMap' }}</span></span><small>{{ file.mount_path || '设置挂载路径' }}</small></span><button type="button" class="icon-button file-settings-button" title="文件设置" :aria-label="`文件设置 ${file.key || '新配置文件'}`" @click.stop.prevent="openFileSettings(file)"><Settings2 :size="15" /></button></summary>
-          <div class="file-fields">
-            <BaseModal :open="file.settings_open" title="文件设置" size="medium" @close="file.settings_open = false">
+        <div v-for="file in form.file_mounts" :key="itemID(file)" class="configuration-file file-mount-row">
+          <div class="file-row">
+            <div class="file-summary">
+              <div class="file-title"><strong>{{ file.key || '新配置文件' }}</strong><span class="badge">{{ file.source_type.includes('secret') ? 'Secret' : 'ConfigMap' }}</span></div>
+              <small>{{ file.mount_path || '未填写挂载路径' }}</small>
+            </div>
+            <div class="file-actions">
+              <button v-if="!isApplicationSource(file.source_type) && file.source_name && file.key" type="button" class="btn btn-sm" :aria-label="`查看内容 ${file.key}`" @click="openReferencedFile(file)">查看内容</button>
+              <button v-if="isApplicationSource(file.source_type)" type="button" class="btn btn-sm file-settings-button" :aria-label="`编辑文件 ${file.key || '新配置文件'}`" @click="openFileEditor(file)">编辑</button>
+              <button v-else type="button" class="icon-button file-settings-button" title="挂载设置" :aria-label="`挂载设置 ${file.key || '新配置文件'}`" @click="openFileEditor(file)"><Settings2 :size="15" /></button>
+            </div>
+          </div>
+          <BaseModal :open="file.settings_open" :title="file.key ? `编辑配置文件 · ${file.key}` : '添加配置文件'" size="large" :close-on-escape="!pendingRemoval" @close="file.settings_open = false">
+            <div class="file-fields">
             <div class="file-source-row"><SelectMenu :model-value="file.source_type" aria-label="文件来源类型" @update:model-value="changeFileSource(file, $event)"><option value="application_config">编写普通文件</option><option value="application_secret">编写敏感文件</option><option value="configmap">引用已有 ConfigMap</option><option value="secret">引用已有 Secret</option></SelectMenu><button type="button" class="icon-button" title="移除配置文件" aria-label="移除配置文件" @click="removeFile(file)"><Trash2 :size="15" /></button></div>
             <template v-if="isApplicationSource(file.source_type)">
               <div class="file-location-row">
@@ -40,24 +58,31 @@
               <SelectMenu :model-value="file.key" aria-label="文件来源键" required @update:model-value="changeFileKey(file, $event)"><option value="" disabled>选择 Key</option><option v-for="key in keysFor(file)" :key="key" :value="key">{{ key }}</option></SelectMenu>
             </template>
             <template v-if="!isApplicationSource(file.source_type)"><label class="form-label">容器内文件路径</label><input v-model.trim="file.mount_path" class="form-input" required aria-label="文件挂载路径" placeholder="/etc/app/config.yaml" /></template>
-            <details v-if="entryFor(file)" class="entry-options"><summary>更多设置</summary><label class="check-row"><input :checked="!entryFor(file).file_only" type="checkbox" aria-label="同时注入环境变量" @change="entryFor(file).file_only = !$event.target.checked" /> 同时注入环境变量</label><label class="check-row"><input v-model="entryFor(file).externally_managed" type="checkbox" /> 允许外部修改</label></details>
+            <div v-if="entryFor(file)" class="file-options"><label class="check-row"><input :checked="!entryFor(file).file_only" type="checkbox" aria-label="同时注入环境变量" @change="entryFor(file).file_only = !$event.target.checked" /> 同时注入环境变量</label><label class="check-row"><input v-model="entryFor(file).externally_managed" type="checkbox" /> 允许外部修改</label></div>
             <p class="form-hint file-location-hint">请使用独立配置目录，挂载会覆盖该目录中的原有文件。</p>
-            <template #actions><button type="button" class="btn" @click="file.settings_open = false">完成</button></template>
-            </BaseModal>
             <template v-if="isApplicationSource(file.source_type)">
-              <template v-if="file.source_type === 'application_secret' && entryFor(file)?.original_key && templateId"><SensitiveFileEditor v-if="file.expanded" :key="entryFor(file).original_key" :item="entryFor(file)" :application-id="applicationId" :template-id="templateId" :revision="revision" @error="emit('error', $event)" /></template>
-              <template v-else><label class="form-label file-content-label">文件内容</label><textarea v-if="entryFor(file)" v-model="entryFor(file).value" class="form-input configuration-value file-content" rows="5" aria-label="文件内容" :placeholder="file.source_type === 'application_secret' && entryFor(file).original_key ? '已保存敏感内容；留空保留原值' : '填写文件内容'"></textarea><p v-else class="form-hint">当前文件键不存在，请在文件设置中填写名称。</p></template>
+              <SensitiveFileEditor v-if="file.source_type === 'application_secret' && entryFor(file)?.original_key && templateId" :key="entryFor(file).original_key" :item="entryFor(file)" :application-id="applicationId" :template-id="templateId" :revision="revision" @error="emit('error', $event)" />
+              <template v-else-if="entryFor(file)"><label class="form-label file-content-label">文件内容</label><textarea v-model="entryFor(file).value" class="form-input configuration-value file-content" rows="5" aria-label="文件内容" :placeholder="file.source_type === 'application_secret' && entryFor(file).original_key ? '已保存敏感内容；留空保留原值' : '填写文件内容'"></textarea></template>
             </template>
-            <p v-else class="form-hint">引用 {{ file.source_type === 'secret' ? 'Secret' : 'ConfigMap' }} · {{ file.source_name || '未选择资源' }} / {{ file.key || '未选择 Key' }}<br />资源与挂载路径可在文件设置中修改。</p>
-          </div>
-        </details>
+            </div>
+            <template #actions><button type="button" class="btn" @click="file.settings_open = false">完成</button></template>
+          </BaseModal>
+        </div>
       </div>
-      <EmptyState v-else class="configuration-empty" message="尚未配置文件" />
-    </details>
+      <p v-else class="form-hint">尚未配置文件</p>
+    </section>
+    <slot />
     <div v-if="templateId" class="configuration-toolbar">
       <button type="button" class="btn btn-sm" :disabled="loadingUnused" @click="inspectUnused">清理无引用的敏感配置</button>
       <span v-if="deleteKeys.length" class="form-hint">已标记删除 {{ deleteKeys.length }} 项，保存模板后生效。</span>
     </div>
+    <BaseModal :open="Boolean(variableSettings)" :title="variableSettings?.key ? `变量设置 · ${variableSettings.key}` : '变量设置'" size="small" @close="variableSettings = null">
+      <template v-if="variableSettings">
+        <label class="check-row"><input v-model="variableSettings.enabled" type="checkbox" /> 启用</label>
+        <label class="check-row"><input v-model="variableSettings.externally_managed" type="checkbox" /> 允许外部修改</label>
+      </template>
+      <template #actions><button type="button" class="btn" @click="variableSettings = null">完成</button></template>
+    </BaseModal>
     <BaseModal :open="Boolean(pendingRemoval)" title="移除敏感配置" size="small" @close="pendingRemoval = null">
       <p v-if="pendingRemoval">移除 {{ pendingRemoval.item.key }} 的最后一个引用。保存时是否同时删除加密值？</p>
       <p class="form-hint">{{ historyHint }}</p>
@@ -78,20 +103,31 @@
         <button type="button" class="btn btn-danger" :disabled="!unusedKeys.length" @click="markUnusedForDeletion">确认清理选项</button>
       </template>
     </BaseModal>
+    <BaseModal :open="Boolean(referencedFile)" :title="referencedFile ? `${referencedFile.source_type === 'secret' ? 'Secret' : 'ConfigMap'} · ${referencedFile.source_name}/${referencedFile.key}` : '配置文件内容'" size="large" @close="closeReferencedFile">
+      <p class="form-hint">编辑会直接更新被引用资源。其他引用同一资源的工作负载也会使用新内容，应用进程若只在启动时读取配置，需要重新启动。</p>
+      <p v-if="referencedFile?.source_type === 'secret' && !referencedSecretRevealed" class="form-hint">Secret 内容默认隐藏。点击查看后会记录审计日志。</p>
+      <p v-if="referencedFile?.source_type === 'secret' && referencedSecretRevealed && !referencedSecretEditable" class="form-hint">此类 Secret 在 Manager 中仅支持查看。</p>
+      <EmptyState v-if="referencedFileLoading" variant="loading" message="正在读取文件内容..." />
+      <div v-else-if="referencedFile?.source_type === 'secret' && !referencedSecretRevealed" class="referenced-secret-reveal"><button type="button" class="btn btn-sm" :disabled="referencedFileLoading" @click="revealReferencedSecret">查看 Secret 内容</button></div>
+      <div v-else-if="referencedSecretRevealed || referencedFileData" class="form-group"><label class="form-label" for="referenced-file-content">文件内容</label><textarea id="referenced-file-content" v-model="referencedFileContent" class="form-input configuration-value" rows="12" spellcheck="false" :readonly="!referencedFileEditable" :disabled="referencedFileSaving" /></div>
+      <p v-if="referencedFileError" class="referenced-file-error" role="alert">{{ referencedFileError }}</p>
+      <template #actions><button type="button" class="btn" :disabled="referencedFileSaving" @click="closeReferencedFile">关闭</button><button v-if="referencedFileEditable" type="button" class="btn btn-primary" :disabled="referencedFileSaving || referencedFileLoading" @click="saveReferencedFile">{{ referencedFileSaving ? '保存中...' : '保存文件内容' }}</button></template>
+    </BaseModal>
   </div>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, toRaw } from 'vue'
 import { Settings2, Trash2 } from 'lucide-vue-next'
 import BaseModal from '../../components/BaseModal.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
+import { createClusterKubernetesApi } from '../../api/kubernetes.js'
 import SensitiveFileEditor from './SensitiveFileEditor.vue'
 import SensitiveValueEditor from './SensitiveValueEditor.vue'
 import { getUnusedTemplateSecretKeys } from '../../api/applications.js'
 
-const props = defineProps({ form: { type: Object, required: true }, configmaps: { type: Array, default: () => [] }, secrets: { type: Array, default: () => [] }, applicationId: { type: [String, Number], default: '' }, applicationName: { type: String, default: '' }, templateId: { type: [String, Number], default: '' }, revision: { type: Number, default: 0 } })
+const props = defineProps({ form: { type: Object, required: true }, configmaps: { type: Array, default: () => [] }, secrets: { type: Array, default: () => [] }, applicationId: { type: [String, Number], default: '' }, applicationName: { type: String, default: '' }, templateId: { type: [String, Number], default: '' }, revision: { type: Number, default: 0 }, databasePrefix: { type: String, default: '' }, clusterId: { type: [String, Number], default: '' }, namespace: { type: String, default: '' } })
 const emit = defineEmits(['error'])
 const historyHint = '保存后仅清理当前模板中的值。历史发布仍保留脱敏的键名，依赖该值的旧发布可能无法重试或回滚。'
 const pendingRemoval = ref(null)
@@ -100,19 +136,32 @@ const showUnused = ref(false)
 const unusedKeys = ref([])
 const selectedUnused = ref([])
 const deleteKeys = computed(() => props.form.delete_secret_keys || [])
-let nextFileID = 0
+const variableSettings = ref(null)
+const referencedFile = ref(null)
+const referencedSecretEditable = computed(() => props.secrets.find(item => item.name === referencedFile.value?.source_name)?.type === 'Opaque')
+const referencedFileContent = ref('')
+const referencedFileData = ref(null)
+const referencedFileLoading = ref(false)
+const referencedFileSaving = ref(false)
+const referencedFileError = ref('')
+const referencedSecretRevealed = ref(false)
+const referencedFileEditable = computed(() => referencedFile.value?.source_type === 'secret'
+  ? referencedSecretRevealed.value && referencedSecretEditable.value
+  : Boolean(referencedFileData.value))
 let nextItemID = 0
 const itemIDs = new WeakMap()
 function itemID(item) {
-  if (!itemIDs.has(item)) itemIDs.set(item, ++nextItemID)
-  return itemIDs.get(item)
+  const key = toRaw(item)
+  if (!itemIDs.has(key)) itemIDs.set(key, ++nextItemID)
+  return itemIDs.get(key)
 }
 const isApplicationSource = source => source === 'application_config' || source === 'application_secret'
 const itemsFor = source => source === 'application_secret' ? props.form.secret_items : props.form.config_items
 const entryFor = file => isApplicationSource(file.source_type) ? (itemsFor(file.source_type).find(item => item === file.entry) || itemsFor(file.source_type).find(item => item.key === file.key)) : null
 const resourcesFor = source => source === 'secret' ? props.secrets : props.configmaps
 const keysFor = file => resourcesFor(file.source_type).find(resource => resource.name === file.source_name)?.keys || []
-const environmentItems = computed(() => ['application_config', 'application_secret'].flatMap(source => itemsFor(source).filter(item => (source !== 'application_secret' || !item.file_only) && !props.form.file_mounts.some(file => file.source_type === source && entryFor(file) === item)).map(item => ({ item, source }))))
+const databaseBindingKeys = computed(() => new Set(props.databasePrefix ? ['HOST', 'PORT', 'NAME', 'USER', 'PASSWORD'].map(suffix => `${props.databasePrefix}_${suffix}`) : []))
+const environmentItems = computed(() => ['application_config', 'application_secret'].flatMap(source => itemsFor(source).filter(item => !databaseBindingKeys.value.has(item.key) && (source !== 'application_secret' || !item.file_only) && !props.form.file_mounts.some(file => file.source_type === source && entryFor(file) === item)).map(item => ({ item, source }))))
 
 function referencesSecret(file, key) {
   return file.key === key && (file.source_type === 'application_secret' || (file.source_type === 'secret' && file.source_name === `${props.applicationName}-secret`))
@@ -155,9 +204,78 @@ function markUnusedForDeletion() {
   showUnused.value = false
 }
 
-function toggleFile(file) { const open = !file.expanded; for (const other of props.form.file_mounts) other.expanded = false; file.expanded = open }
-function openFileSettings(file) { for (const other of props.form.file_mounts) { other.expanded = other === file; other.settings_open = other === file } }
+async function openReferencedFile(file) {
+  if (!props.clusterId || !props.namespace) { emit('error', '应用没有可用的集群或命名空间'); return }
+  closeReferencedFile()
+  referencedFile.value = { ...file }
+  const openedFile = referencedFile.value
+  if (file.source_type === 'secret') return
+  referencedFileLoading.value = true
+  try {
+    const resource = await createClusterKubernetesApi(props.clusterId).getConfigMap(props.namespace, file.source_name)
+    if (referencedFile.value !== openedFile) return
+    if (!Object.hasOwn(resource?.data || {}, file.key)) throw new Error('ConfigMap 中不存在此 Key')
+    referencedFileData.value = resource.data
+    referencedFileContent.value = resource.data[file.key]
+  } catch (error) {
+    if (referencedFile.value === openedFile) referencedFileError.value = error.message || '读取 ConfigMap 内容失败'
+  } finally {
+    if (referencedFile.value === openedFile) referencedFileLoading.value = false
+  }
+}
+
+async function revealReferencedSecret() {
+  const file = referencedFile.value
+  if (!file || referencedFileLoading.value) return
+  referencedFileLoading.value = true
+  referencedFileError.value = ''
+  try {
+    const { inspectSecretKey } = createClusterKubernetesApi(props.clusterId)
+    const result = await inspectSecretKey(props.namespace, file.source_name, file.key, { cache: 'no-store' })
+    if (referencedFile.value !== file) return
+    referencedFileContent.value = result.value
+    referencedSecretRevealed.value = true
+  } catch (error) {
+    if (referencedFile.value === file) referencedFileError.value = error.message || '读取 Secret 内容失败'
+  } finally {
+    if (referencedFile.value === file) referencedFileLoading.value = false
+  }
+}
+
+async function saveReferencedFile() {
+  if (!referencedFile.value || referencedFileSaving.value || !referencedFileEditable.value) return
+  referencedFileSaving.value = true
+  referencedFileError.value = ''
+  try {
+    const api = createClusterKubernetesApi(props.clusterId)
+    if (referencedFile.value.source_type === 'secret') {
+      await api.updateSecretKey(props.namespace, referencedFile.value.source_name, referencedFile.value.key, referencedFileContent.value)
+    } else {
+      await api.updateConfigMap(props.namespace, referencedFile.value.source_name, { data: { ...referencedFileData.value, [referencedFile.value.key]: referencedFileContent.value } })
+    }
+    referencedFileSaving.value = false
+    closeReferencedFile()
+  } catch (error) {
+    referencedFileError.value = error.message || '保存配置文件失败'
+  } finally {
+    referencedFileSaving.value = false
+  }
+}
+
+function closeReferencedFile() {
+  if (referencedFileSaving.value) return
+  referencedFile.value = null
+  referencedFileContent.value = ''
+  referencedFileData.value = null
+  referencedFileLoading.value = false
+  referencedFileError.value = ''
+  referencedSecretRevealed.value = false
+}
+
 function newItem(fileOnly = false) { return { key: '', value: '', enabled: true, externally_managed: false, file_only: fileOnly } }
+function openFileEditor(file) {
+  for (const mount of props.form.file_mounts) mount.settings_open = mount === file
+}
 function addVariable() { props.form.config_items.push(newItem()) }
 function removeItem(item, source) { const items = itemsFor(source); const index = items.indexOf(item); if (index !== -1) items.splice(index, 1) }
 function changeVariableSource(item, source, next) {
@@ -172,8 +290,9 @@ function addFile() {
   props.form.config_items.push(entry)
   // Keep the reference to distinguish a new empty file from other empty entries.
   const stored = props.form.config_items.at(-1)
-  props.form.file_mounts.push({ source_type: 'application_config', source_name: '', key: '', mount_path: '', entry: stored, expanded: true, ui_id: `new-${++nextFileID}` })
-  openFileSettings(props.form.file_mounts.at(-1))
+  const file = { source_type: 'application_config', source_name: '', key: '', mount_path: '', entry: stored }
+  props.form.file_mounts.push(file)
+  openFileEditor(props.form.file_mounts.at(-1))
 }
 function removeUnusedFileEntry(item, source) {
   if (source === 'application_secret' && item?.original_key) return
@@ -241,40 +360,39 @@ function changeFileSource(file, next) {
 </script>
 
 <style scoped>
-.editor-disclosure{border-bottom:1px solid var(--border-muted);padding:var(--space-16) 0}
-.editor-disclosure>summary{cursor:pointer;color:var(--text-primary);font-size:13px;font-weight:600}
-.editor-disclosure>summary small{margin-left:8px;color:var(--text-muted);font-size:11px;font-weight:400}
+.configuration-section{border-bottom:1px solid var(--border-muted);padding:var(--space-12) 0}
+.configuration-section:first-child{padding-top:0}
+.configuration-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-8);margin-bottom:var(--space-8)}
+.configuration-heading h4{margin:0;color:var(--text-primary);font-size:13px}
+.configuration-heading small{margin-left:6px;color:var(--text-muted);font-size:11px;font-weight:400}
+.configuration-hint{margin-bottom:var(--space-8)}
 .configuration-toolbar{display:flex;align-items:center;justify-content:space-between;gap:var(--space-12);margin:var(--space-12) 0}
 .configuration-toolbar>.btn{flex:none}
 .form-hint{margin:0;color:var(--text-secondary);font-size:12px;line-height:1.6}
-.environment-list,.configuration-files{display:grid;gap:var(--space-12)}
+.environment-list{display:grid;gap:var(--space-12)}
 .environment-entry{padding-bottom:var(--space-12);border-bottom:1px solid var(--border-muted)}
-.environment-entry:last-child{border-bottom:0}
-.environment-row{display:grid;grid-template-columns:minmax(0,1fr) 110px 34px;gap:8px;margin-bottom:8px;align-items:center}
+.environment-entry:last-child{border-bottom:0;padding-bottom:0}
+.environment-row{display:grid;grid-template-columns:minmax(0,1fr) 110px repeat(2,34px);gap:8px;margin-bottom:8px;align-items:center}
 .configuration-value{font-family:var(--font-mono);font-size:12px;resize:vertical}
-.entry-options{margin-top:var(--space-8);font-size:12px;color:var(--text-secondary)}
-.entry-options>summary{cursor:pointer}
+.file-options{display:flex;flex-wrap:wrap;gap:0 var(--space-16)}
 .check-row{display:flex;align-items:center;gap:8px;margin:12px 0;font-size:12px}
-.configuration-file{border-bottom:1px solid var(--border-muted);padding-bottom:var(--space-12)}
-.configuration-file>summary{padding:4px 0}
+.configuration-file + .configuration-file{border-top:1px solid var(--border-muted)}
+.file-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 0}
+.file-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .file-title{display:flex;align-items:center;gap:8px}
 .file-title strong{font-size:13px;font-weight:600}
 .file-title .badge{font-size:10px;font-weight:400}
-.file-settings-button{background:transparent;border-color:transparent}
-.file-location-hint{margin-top:var(--space-16)}
+.file-settings-button.icon-button{background:transparent;border-color:transparent}
+.file-location-hint{margin:var(--space-8) 0 var(--space-12)}
 .file-content-label{display:block;color:var(--text-secondary);font-size:11px;margin-bottom:8px}
-.configuration-file>summary{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none}
-.configuration-file>summary::before{content:'▸';color:var(--text-muted)}
-.configuration-file[open]>summary::before{content:'▾'}
 .file-summary{display:grid;gap:4px;min-width:0;flex:1;font-size:12px}
 .file-summary strong,.file-summary small{overflow-wrap:anywhere}
 .file-summary small{color:var(--text-secondary);font-weight:400;font-size:11px}
-.file-fields{padding-top:var(--space-12)}
+.referenced-secret-reveal{padding:8px 0}.referenced-file-error{margin:8px 0 0;color:var(--danger);font-size:12px}
 .file-fields>.form-label{display:block;margin:12px 0 6px}
 .file-location-row{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-12);margin-top:var(--space-12)}
 .file-field{display:grid;gap:6px;min-width:0}
 .file-source-row{display:flex;align-items:center;gap:8px}
 .file-source-row>.select-menu{flex:1;min-width:0}
-.configuration-empty{min-height:64px}
-@media(max-width:640px){.file-location-row{grid-template-columns:1fr}.configuration-toolbar{align-items:flex-start}.environment-row{grid-template-columns:minmax(0,1fr) 100px 34px}}
+@media(max-width:640px){.file-location-row{grid-template-columns:1fr}.configuration-toolbar{align-items:flex-start}.environment-row{grid-template-columns:minmax(0,1fr) 90px repeat(2,34px)}}
 </style>

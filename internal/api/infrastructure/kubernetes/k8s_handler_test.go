@@ -103,6 +103,8 @@ func setupK8sTestRouter(clients ...*k8sclient.Client) *gin.Engine {
 		g.GET("/secrets", h.ListSecrets)
 		g.POST("/secrets", h.CreateOpaqueSecret)
 		g.GET("/secrets/:namespace/:name", h.GetSecret)
+		g.GET("/secrets/:namespace/:name/data/:key", h.InspectSecretKey)
+		g.PUT("/secrets/:namespace/:name/data/:key", h.UpdateSecretKey)
 		g.PUT("/secrets/:namespace/:name", h.UpdateOpaqueSecret)
 		g.DELETE("/secrets/:namespace/:name", h.DeleteOpaqueSecret)
 		g.GET("/ingresses", h.ListIngresses)
@@ -112,6 +114,56 @@ func setupK8sTestRouter(clients ...*k8sclient.Client) *gin.Engine {
 		g.GET("/ingress-controller", h.GetIngressController)
 	}
 	return r
+}
+
+type secretAuditFake struct{ logs []model.AuditLog }
+
+func (f *secretAuditFake) CreateAuditLog(log *model.AuditLog) error {
+	f.logs = append(f.logs, *log)
+	return nil
+}
+func (*secretAuditFake) ListAuditLogs(string, string, string, int, int) ([]model.AuditLog, int64, error) {
+	return nil, 0, nil
+}
+func (*secretAuditFake) ListAuditLogsFiltered(model.AuditLogFilter) ([]model.AuditLog, int64, error) {
+	return nil, 0, nil
+}
+
+func TestSecretKeyCanBeViewedAndEditedWithoutChangingOtherKeys(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	client := &k8sclient.Client{Clientset: k8sfake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "runtime-secret", Namespace: "apps"},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{"env": []byte("PUBLIC_URL=https://example.test\n"), "signing.pem": []byte("private-key")},
+	})}
+	audit := &secretAuditFake{}
+	h := NewK8sHandlerWithAdapter(NewK8sResourceAdapter(client), nil, nil, audit)
+	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("user_id", uint(7)); c.Set("username", "admin"); c.Next() })
+	r.GET("/secrets/:namespace/:name/data/:key", h.InspectSecretKey)
+	r.PUT("/secrets/:namespace/:name/data/:key", h.UpdateSecretKey)
+
+	view := serve(r, httptest.NewRequest(http.MethodGet, "/secrets/apps/runtime-secret/data/env", nil))
+	if view.Code != http.StatusOK || !strings.Contains(view.Body.String(), "PUBLIC_URL=https://example.test") {
+		t.Fatalf("secret key was not returned: %d %s", view.Code, view.Body.String())
+	}
+	if len(audit.logs) != 1 || audit.logs[0].Action != "k8s.secret.read-key" || strings.Contains(audit.logs[0].Detail, "PUBLIC_URL=https://example.test") {
+		t.Fatalf("secret read audit missing or leaked content: %+v", audit.logs)
+	}
+
+	updateRequest := httptest.NewRequest(http.MethodPut, "/secrets/apps/runtime-secret/data/env", jsonBody(map[string]string{"value": "PUBLIC_URL=https://updated.test\n"}))
+	updateRequest.Header.Set("Content-Type", "application/json")
+	update := serve(r, updateRequest)
+	if update.Code != http.StatusOK {
+		t.Fatalf("secret key update failed: %d %s", update.Code, update.Body.String())
+	}
+	secret, err := client.GetSecretContext(context.Background(), "apps", "runtime-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secret.Data["env"] != "PUBLIC_URL=https://updated.test\n" || secret.Data["signing.pem"] != "private-key" {
+		t.Fatalf("unexpected secret data after key update: %+v", secret.Data)
+	}
 }
 
 func TestClusterHandlerUsesOnlySelectedAgentClient(t *testing.T) {

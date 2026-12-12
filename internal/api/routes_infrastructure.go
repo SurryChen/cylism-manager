@@ -262,6 +262,8 @@ func registerClusterK8sRoutes(apiGroup *gin.RouterGroup, h *kubernetesapi.K8sHan
 	g.GET("/secrets", bind((*kubernetesapi.K8sHandler).ListSecrets))
 	g.POST("/secrets", bind((*kubernetesapi.K8sHandler).CreateOpaqueSecret))
 	g.GET("/secrets/:namespace/:name", bind((*kubernetesapi.K8sHandler).GetSecret))
+	g.GET("/secrets/:namespace/:name/data/:key", bind((*kubernetesapi.K8sHandler).InspectSecretKey))
+	g.PUT("/secrets/:namespace/:name/data/:key", bind((*kubernetesapi.K8sHandler).UpdateSecretKey))
 	g.PUT("/secrets/:namespace/:name", bind((*kubernetesapi.K8sHandler).UpdateOpaqueSecret))
 	g.DELETE("/secrets/:namespace/:name", bind((*kubernetesapi.K8sHandler).DeleteOpaqueSecret))
 }
@@ -302,6 +304,8 @@ func registerK8sRoutes(apiGroup *gin.RouterGroup, h *kubernetesapi.K8sHandler, p
 	g.GET("/secrets", h.ListSecrets)
 	g.POST("/secrets", h.CreateOpaqueSecret)
 	g.GET("/secrets/:namespace/:name", h.GetSecret)
+	g.GET("/secrets/:namespace/:name/data/:key", h.InspectSecretKey)
+	g.PUT("/secrets/:namespace/:name/data/:key", h.UpdateSecretKey)
 	g.PUT("/secrets/:namespace/:name", h.UpdateOpaqueSecret)
 	g.DELETE("/secrets/:namespace/:name", h.DeleteOpaqueSecret)
 	g.GET("/storage-classes", storage.ListStorageClasses)

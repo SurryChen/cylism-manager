@@ -342,6 +342,10 @@ describe('ApplicationDetails view', () => {
     await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
     await wrapper.find('.detail-config-card .btn-primary').trigger('click')
     await wrapper.get('input[placeholder="1.4.2"]').setValue('2.3.4')
+    await wrapper.findAll('.editor-nav button').find(button => button.text().includes('服务部署')).trigger('click')
+    expect(wrapper.get('#template-deployment').text()).toContain('使用镜像默认配置')
+    expect(wrapper.find('#template-deployment .value-list').exists()).toBe(false)
+    await wrapper.findAll('#template-deployment button').find(button => button.text() === '编辑启动方式').trigger('click')
     await wrapper.findAll('button').find(button => button.text().includes('添加命令')).trigger('click')
     const addArgument = wrapper.findAll('button').find(button => button.text().includes('添加参数'))
     await addArgument.trigger('click')
@@ -350,15 +354,14 @@ describe('ApplicationDetails view', () => {
     await valueLists[0].find('input').setValue('/usr/bin/chromium-browser')
     await valueLists[1].findAll('input')[0].setValue('--no-sandbox')
     await valueLists[1].findAll('input')[1].setValue('--remote-debugging-port=9222')
+    await wrapper.findAll('#template-deployment button').find(button => button.text() === '完成').trigger('click')
+    expect(wrapper.get('#template-deployment').text()).toContain('1 项命令 · 2 项参数')
+    await wrapper.findAll('.editor-nav button').find(button => button.text().includes('配置与存储')).trigger('click')
     const addVariable = wrapper.findAll('button').find(button => button.text() === '添加变量')
-    await addVariable.trigger('click')
     await addVariable.trigger('click')
     const rows = wrapper.findAll('.environment-entry')
     await rows[0].find('[aria-label="环境变量名称"]').setValue('LOG_LEVEL')
     await rows[0].find('textarea').setValue('debug')
-    await rows[1].find('[aria-label="环境变量名称"]').setValue('DATABASE_PASSWORD')
-    await rows[1].find('textarea').setValue('secret-value')
-    await rows[1].find('select').setValue('application_secret')
     await wrapper.find('.modal form').trigger('submit.prevent')
 
     expect(api.post).toHaveBeenCalledWith('/applications/1/deployment-templates', expect.objectContaining({
@@ -367,7 +370,6 @@ describe('ApplicationDetails view', () => {
         command: ['/usr/bin/chromium-browser'],
         args: ['--no-sandbox', '--remote-debugging-port=9222'],
         config: { LOG_LEVEL: 'debug' },
-        secrets: { DATABASE_PASSWORD: 'secret-value' },
       }),
     }))
   })
@@ -380,14 +382,63 @@ describe('ApplicationDetails view', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
 
     await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
+    const templateRow = wrapper.find('.template-section tbody tr')
+    expect(templateRow.text()).not.toContain('绑定数据库')
+    expect(templateRow.text()).not.toContain('修改数据库')
     await wrapper.find('.detail-config-card .btn-primary').trigger('click')
-    expect(wrapper.findAll('.editor-section-heading h3').map(heading => heading.text())).toEqual(['基础信息', '服务部署', '配置与存储', '资源与健康', '数据库迁移', '服务网络'])
+    expect(wrapper.findAll('.editor-section-heading h3').map(heading => heading.text())).toEqual(['基础信息', '服务部署', '配置与存储', '资源与健康', '数据库连接与迁移', '服务网络'])
+    expect(wrapper.find('#template-editor-form details').exists()).toBe(false)
+    await wrapper.findAll('.editor-nav button').find(button => button.text().includes('数据库连接与迁移')).trigger('click')
+    expect(wrapper.text()).toContain('尚未绑定数据库')
+    expect(wrapper.findAll('.editor-section button').some(button => button.text() === '修改数据库绑定')).toBe(false)
+    expect(wrapper.findAll('.editor-section button').some(button => button.text() === '绑定数据库')).toBe(true)
     expect(wrapper.find('.editor-actions .btn-primary').text()).toBe('保存模板')
     expect(wrapper.find('.editor-actions .btn-primary').attributes('form')).toBe('template-editor-form')
     expect(wrapper.text()).toContain('仅集群内访问；HTTP 服务可通过域名入口暴露。')
     const serviceType = wrapper.findAll('.editor-modal select').find(select => select.findAll('option').some(option => option.element.value === 'LoadBalancer'))
     await serviceType.setValue('LoadBalancer')
     expect(wrapper.text()).toContain('由集群负载均衡器分配外部地址，适用于 TCP 或 UDP 直出。')
+  })
+
+  it('shows database binding details and reveals the password through the audited secret endpoint', async () => {
+    const { api } = await import('../../api/index.js')
+    const originalGet = api.get.getMockImplementation()
+    api.get.mockImplementation(async (path, options) => {
+      const result = await originalGet(path, options)
+      if (path === '/applications/1/deployment-templates') {
+        return [{ ...result[0], database_binding: { instance_id: 8, template_id: 4, database_name: 'account_db', username: 'account_app', prefix: 'DATABASE' }, database_instance_name: 'production-mysql' }]
+      }
+      return result
+    })
+    api.post.mockResolvedValueOnce({ key: 'DATABASE_PASSWORD', revision: 2, value: 'account-password' })
+    const wrapper = mount(ApplicationDetails, {
+      props: { applicationID: '1' },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, Teleport: true } },
+    })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.section-tab').find(tab => tab.text() === '部署配置').trigger('click')
+      await wrapper.find('.template-section tbody tr').findAll('button').find(button => button.text() === '编辑').trigger('click')
+      await wrapper.findAll('.editor-nav button').find(button => button.text().includes('数据库连接与迁移')).trigger('click')
+      expect(wrapper.find('.template-database-facts').text()).toContain('production-mysql')
+      expect(wrapper.find('.template-database-facts').text()).toContain('account_db')
+      expect(wrapper.find('.template-database-facts').text()).toContain('account_app')
+      expect(wrapper.find('.template-database-facts').text()).not.toContain('account-password')
+      await wrapper.get('[aria-label="查看数据库账号密码"]').trigger('click')
+      await flushPromises()
+      expect(api.post).toHaveBeenCalledWith('/applications/1/deployment-templates/4/secrets/inspect', { key: 'DATABASE_PASSWORD', revision: 2 }, { cache: 'no-store' })
+      expect(wrapper.find('.template-database-password-value').text()).toContain('account-password')
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+      await wrapper.get('[aria-label="复制数据库账号密码"]').trigger('click')
+      expect(writeText).toHaveBeenCalledWith('account-password')
+      await wrapper.get('[aria-label="隐藏数据库账号密码"]').trigger('click')
+      expect(wrapper.find('.template-database-password-value').text()).not.toContain('account-password')
+    } finally {
+      wrapper.unmount()
+      api.get.mockImplementation(originalGet)
+      api.post.mockReset()
+    }
   })
 
   it('saves selected orphan keys with the template revision', async () => {
@@ -445,8 +496,8 @@ describe('ApplicationDetails view', () => {
       await wrapper.find('[placeholder="标准生产配置"]').setValue('test-template')
       await selectSection('配置与存储')
       expect(visibleSections()).toEqual(['template-storage'])
-      expect(wrapper.findAll('#template-storage .editor-disclosure')).toHaveLength(4)
-      expect(wrapper.findAll('#template-storage .editor-disclosure').every(item => item.attributes('open') === undefined)).toBe(true)
+      expect(wrapper.findAll('#template-storage h4').map(heading => heading.text())).toEqual(['环境变量', '配置文件', '数据卷挂载'])
+      expect(wrapper.find('#template-storage details').exists()).toBe(false)
       await wrapper.findAll('#template-storage button').find(button => button.text() === '添加变量').trigger('click')
       await wrapper.find('#template-storage [aria-label="环境变量名称"]').setValue('LOG_LEVEL')
       await wrapper.find('#template-storage textarea').setValue('debug')
@@ -460,7 +511,7 @@ describe('ApplicationDetails view', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('reveals the section and disclosure containing an invalid required field', async () => {
+  it('reveals the storage section containing an invalid file mount field', async () => {
     const wrapper = mount(ApplicationDetails, {
       props: { applicationID: '1' }, attachTo: document.body,
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, Teleport: true } },
@@ -470,18 +521,16 @@ describe('ApplicationDetails view', () => {
       await wrapper.find('.detail-config-card .btn-primary').trigger('click')
       const storage = wrapper.findAll('.editor-nav button').find(button => button.text().includes('配置与存储'))
       await storage.trigger('click')
-      const mounts = wrapper.findAll('#template-storage .editor-disclosure').find(item => item.find('summary').text().includes('配置文件'))
-      await mounts.find('.btn').trigger('click')
+      const addFile = wrapper.findAll('#template-storage button').find(button => button.text() === '添加文件')
+      await addFile.trigger('click')
       const field = wrapper.find('[placeholder="/etc/app/config.yaml"]')
-      const currentMounts = wrapper.findAll('#template-storage .editor-disclosure').find(item => item.find('summary').text().includes('配置文件'))
-      currentMounts.element.open = false
       await wrapper.findAll('.editor-nav button').find(button => button.text().includes('基础信息')).trigger('click')
       expect(wrapper.find('#template-storage').isVisible()).toBe(false)
       await field.trigger('invalid')
       await nextTick()
       expect(wrapper.find('#template-storage').isVisible()).toBe(true)
-      expect(wrapper.find('[placeholder="/etc/app/config.yaml"]').element.closest('details').open).toBe(true)
-      expect(wrapper.find('#template-storage').isVisible()).toBe(true)
+      expect(field.isVisible()).toBe(true)
+      expect(wrapper.find('#template-storage details').exists()).toBe(false)
     } finally { wrapper.unmount() }
   })
 
@@ -499,7 +548,7 @@ describe('ApplicationDetails view', () => {
 
     expect(wrapper.find('[aria-label="NodePort"]').element.value).toBe('')
     expect(wrapper.text()).toContain('留空由 Kubernetes 自动分配')
-    expect(wrapper.text()).toContain('保存模板并发布后，在页面顶部“对外域名”绑定已就绪域名')
+    expect(wrapper.text()).toContain('HTTP 服务发布后，可在「对外域名」绑定已就绪域名')
     expect(wrapper.text()).toContain('Ingress 只转发 HTTP/HTTPS')
   })
 
@@ -755,7 +804,7 @@ describe('ApplicationDetails view', () => {
     try {
       await flushPromises()
       await edit()
-      await wrapper.find('.file-mount-row > summary').trigger('click')
+      await wrapper.get('[aria-label="编辑文件 env"]').trigger('click')
       await flushPromises()
       await wrapper.find('[aria-label="配置项 MYSQL_HOST 的值"]').setValue('new.svc')
       await wrapper.find('#template-editor-form').trigger('submit.prevent')
@@ -767,7 +816,7 @@ describe('ApplicationDetails view', () => {
       }))
       await edit()
       const privateFile = wrapper.findAll('.file-mount-row')[1]
-      await privateFile.find('summary').trigger('click')
+      await privateFile.get('[aria-label="编辑文件 signing.pem"]').trigger('click')
       await flushPromises()
       await privateFile.findAll('button').find(button => button.text() === '查看并编辑全文').trigger('click')
       await wrapper.findAll('button').find(button => button.text() === '查看并编辑').trigger('click')

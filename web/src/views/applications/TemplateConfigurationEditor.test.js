@@ -4,8 +4,18 @@ import { reactive } from 'vue'
 import { getUnusedTemplateSecretKeys } from '../../api/applications.js'
 import TemplateConfigurationEditor from './TemplateConfigurationEditor.vue'
 
+const kubernetesAPI = vi.hoisted(() => ({
+  getConfigMap: vi.fn(),
+  inspectSecretKey: vi.fn(),
+  updateConfigMap: vi.fn(),
+  updateSecretKey: vi.fn(),
+}))
+
 vi.mock('../../api/applications.js', () => ({
   getUnusedTemplateSecretKeys: vi.fn(),
+}))
+vi.mock('../../api/kubernetes.js', () => ({
+  createClusterKubernetesApi: vi.fn(() => kubernetesAPI),
 }))
 
 function editor(overrides = {}, props = {}) {
@@ -24,22 +34,86 @@ async function removeFirstMount(wrapper) {
 }
 
 describe('TemplateConfigurationEditor', () => {
-  it('keeps file settings out of the default view and opens only one file at a time', async () => {
-    const { wrapper } = editor({ config_items: [{ key: 'a.yaml', value: 'port: 80', file_only: true }, { key: 'b.yaml', value: 'port: 81', file_only: true }], file_mounts: ['a.yaml', 'b.yaml'].map(key => ({ source_type: 'application_config', key, mount_path: `/etc/app/${key}` })) })
+  it('shows files in a flat list and edits only the selected file', async () => {
+    const { wrapper, form } = editor({ config_items: [{ key: 'a.yaml', value: 'port: 80', file_only: true }, { key: 'b.yaml', value: 'port: 81', file_only: true }], file_mounts: ['a.yaml', 'b.yaml'].map(key => ({ source_type: 'application_config', key, mount_path: `/etc/app/${key}` })) })
     const files = wrapper.findAll('.configuration-file')
-    expect(files.every(file => !file.element.open)).toBe(true)
+    expect(wrapper.find('details').exists()).toBe(false)
     expect(wrapper.find('[aria-label="文件名称"]').exists()).toBe(false)
-    await files[0].find('summary').trigger('click')
-    expect(files[0].element.open).toBe(true)
+    await files[0].get('[aria-label="编辑文件 a.yaml"]').trigger('click')
     await files[0].find('[aria-label="文件内容"]').setValue('port: 90')
-    await files[1].find('summary').trigger('click')
-    expect(files[0].element.open).toBe(false)
-    expect(files[1].element.open).toBe(true)
-    await files[0].find('.file-settings-button').trigger('click')
-    expect(files[0].element.open).toBe(true)
-    expect(files[1].element.open).toBe(false)
+    await clickButton(wrapper, '完成')
+    expect(wrapper.find('[aria-label="文件内容"]').exists()).toBe(false)
+    await files[1].get('[aria-label="编辑文件 b.yaml"]').trigger('click')
+    expect(files[1].find('[aria-label="文件内容"]').element.value).toBe('port: 81')
+    await clickButton(wrapper, '完成')
+    await files[0].get('[aria-label="编辑文件 a.yaml"]').trigger('click')
     expect(files[0].find('[aria-label="文件名称"]').element.value).toBe('a.yaml')
     expect(files[0].find('[aria-label="文件内容"]').element.value).toBe('port: 90')
+    expect(form.config_items[0].value).toBe('port: 90')
+    wrapper.unmount()
+  })
+
+  it('hides database-binding variables from ordinary configuration while preserving them in the form', () => {
+    const { form, wrapper } = editor({
+      config_items: [
+        { key: 'DATABASE_HOST', value: 'mysql.internal', enabled: true },
+        { key: 'DATABASE_NAME', value: 'account_db', enabled: true },
+        { key: 'APP_MODE', value: 'production', enabled: true },
+      ],
+      secret_items: [{ key: 'DATABASE_PASSWORD', original_key: 'DATABASE_PASSWORD', value: '', enabled: true }],
+    }, { databasePrefix: 'DATABASE' })
+
+    expect(wrapper.findAll('.environment-entry')).toHaveLength(1)
+    expect(wrapper.find('.environment-entry input[aria-label="环境变量名称"]').element.value).toBe('APP_MODE')
+    expect(wrapper.text()).toContain('数据库连接变量由数据库绑定提供')
+    expect(form.config_items.map(item => item.key)).toEqual(['DATABASE_HOST', 'DATABASE_NAME', 'APP_MODE'])
+    expect(form.secret_items.map(item => item.key)).toEqual(['DATABASE_PASSWORD'])
+    wrapper.unmount()
+  })
+
+  it('moves an environment variable into encrypted storage when its source changes', async () => {
+    const { form, wrapper } = editor({ config_items: [{ key: 'TOKEN', value: 'secret-value', enabled: true }] })
+    await wrapper.find('.environment-entry select').setValue('application_secret')
+    expect(form.config_items).toEqual([])
+    expect(form.secret_items).toMatchObject([{ key: 'TOKEN', value: 'secret-value' }])
+    wrapper.unmount()
+  })
+
+  it('reveals and edits a referenced Secret file through its source key', async () => {
+    kubernetesAPI.inspectSecretKey.mockResolvedValue({ value: 'PUBLIC_URL=https://old.test\n' })
+    kubernetesAPI.updateSecretKey.mockResolvedValue({})
+    const { wrapper } = editor({
+      file_mounts: [{ source_type: 'secret', source_name: 'runtime-secret', key: 'env', mount_path: '/app/secrets/env' }],
+    }, { clusterId: 8, namespace: 'apps', secrets: [{ name: 'runtime-secret', type: 'Opaque', keys: ['env'] }] })
+
+    kubernetesAPI.inspectSecretKey.mockClear()
+    await wrapper.get('[aria-label="查看内容 env"]').trigger('click')
+    expect(kubernetesAPI.inspectSecretKey).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(button => button.text() === '查看 Secret 内容').trigger('click')
+    await flushPromises()
+    expect(kubernetesAPI.inspectSecretKey).toHaveBeenCalledWith('apps', 'runtime-secret', 'env', { cache: 'no-store' })
+    await wrapper.get('#referenced-file-content').setValue('PUBLIC_URL=https://new.test\n')
+    await wrapper.findAll('button').find(button => button.text() === '保存文件内容').trigger('click')
+    await flushPromises()
+    expect(kubernetesAPI.updateSecretKey).toHaveBeenCalledWith('apps', 'runtime-secret', 'env', 'PUBLIC_URL=https://new.test\n')
+    expect(wrapper.find('#referenced-file-content').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('edits a referenced ConfigMap key while preserving the other data keys', async () => {
+    kubernetesAPI.getConfigMap.mockResolvedValue({ data: { 'app.env': 'MODE=old\n', 'other.conf': 'keep' } })
+    kubernetesAPI.updateConfigMap.mockResolvedValue({})
+    const { wrapper } = editor({
+      file_mounts: [{ source_type: 'configmap', source_name: 'app-config', key: 'app.env', mount_path: '/app/app.env' }],
+    }, { clusterId: 8, namespace: 'apps', configmaps: [{ name: 'app-config', keys: ['app.env', 'other.conf'] }] })
+
+    await wrapper.get('[aria-label="查看内容 app.env"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#referenced-file-content').element.value).toBe('MODE=old\n')
+    await wrapper.get('#referenced-file-content').setValue('MODE=new\n')
+    await wrapper.findAll('button').find(button => button.text() === '保存文件内容').trigger('click')
+    await flushPromises()
+    expect(kubernetesAPI.updateConfigMap).toHaveBeenCalledWith('apps', 'app-config', { data: { 'app.env': 'MODE=new\n', 'other.conf': 'keep' } })
     wrapper.unmount()
   })
 
@@ -78,8 +152,8 @@ describe('TemplateConfigurationEditor', () => {
 
   it('preserves saved sensitive contents and legacy environment injection', async () => {
     const { form, wrapper } = editor({ secret_items: [{ key: 'env', value: '', original_key: 'env', enabled: true, file_only: false }], file_mounts: [{ source_type: 'application_secret', key: 'env', source_name: '', mount_path: '/app/secrets/env' }] })
-    expect(wrapper.find('[aria-label="文件内容"]').attributes('placeholder')).toContain('留空保留原值')
     await wrapper.find('.file-settings-button').trigger('click')
+    expect(wrapper.find('[aria-label="文件内容"]').attributes('placeholder')).toContain('留空保留原值')
     expect(wrapper.find('[aria-label="同时注入环境变量"]').element.checked).toBe(true)
     await wrapper.find('[aria-label="文件来源类型"].select-menu-native').setValue('application_config')
     expect(wrapper.emitted('error')[0][0]).toContain('重新填写内容')
