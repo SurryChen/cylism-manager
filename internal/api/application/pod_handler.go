@@ -8,6 +8,7 @@ import (
 
 	apiShared "github.com/cylism/cylism-manager/internal/api/shared"
 	"github.com/cylism/cylism-manager/internal/model"
+	"github.com/cylism/cylism-manager/internal/runtime"
 	applicationservice "github.com/cylism/cylism-manager/internal/service/application"
 	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
@@ -17,6 +18,7 @@ type applicationPodInfo struct {
 	Name        string    `json:"name"`
 	Namespace   string    `json:"namespace"`
 	Phase       string    `json:"phase"`
+	Version     string    `json:"version,omitempty"`
 	Reason      string    `json:"reason,omitempty"`
 	Ready       bool      `json:"ready"`
 	Node        string    `json:"node"`
@@ -91,6 +93,9 @@ func summarizeApplicationPod(pod corev1.Pod, namespace string) applicationPodInf
 	}
 	for _, container := range pod.Spec.Containers {
 		item.Containers = append(item.Containers, container.Name)
+		if container.Name == pod.Labels[applicationservice.ApplicationNameLabel] || len(pod.Spec.Containers) == 1 {
+			item.Version = runtime.ImageVersion(container.Image)
+		}
 	}
 	for _, status := range pod.Status.ContainerStatuses {
 		item.Restarts += status.RestartCount

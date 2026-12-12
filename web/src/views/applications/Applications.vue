@@ -221,6 +221,7 @@
           :disabled="!releaseTemplates.length"
           :aria-label="releaseProductVersions.length ? '手动镜像版本号' : '镜像版本号'"
         />
+        <p v-if="selectedReleaseVersionNotes" class="form-hint release-version-notes">{{ selectedReleaseVersionNotes }}</p>
         <p v-if="releaseForm.product_version_id" class="form-hint">镜像 Tag 将使用 {{ releaseForm.version }}，发布成功后会自动关联到该正式版本。</p>
         <p v-else-if="!releaseProductVersions.length && selectedReleaseTemplate?.default_version && !releaseForm.version" class="form-hint">留空则使用模板默认版本 {{ selectedReleaseTemplate.default_version }}。</p>
       </div>
@@ -395,11 +396,12 @@ const catalogConflicts = computed(() => {
   return names.filter((name, index) => existing.has(name) || names.indexOf(name) !== index)
 })
 const selectedReleaseTemplate = computed(() => releaseTemplates.value.find(template => template.id === releaseForm.value.template_id) || null)
+const selectedReleaseVersionNotes = computed(() => releaseProductVersions.value.find(version => version.id === releaseForm.value.product_version_id)?.notes?.trim())
 const releaseVersionOptions = computed(() => [
   ...releaseProductVersions.value.map(version => ({
     value: version.id,
     label: `${version.name} · ${version.product_name}${version.release_unit ? ` / ${version.release_unit}` : ''}`,
-    description: `发行日期 ${version.released_on}`,
+    description: [`发行日期 ${version.released_on}`, version.notes?.trim().replace(/\s+/g, ' ')].filter(Boolean).join(' · '),
   })),
   { value: 'manual', label: '手动输入镜像 Tag', description: '用于临时构建或未登记的版本' },
 ])
@@ -777,6 +779,7 @@ watch(() => [releaseForm.value.template_id, releaseForm.value.product_version_id
 .page-subtitle { margin:var(--space-4) 0 0; color:var(--text-secondary); font-size:13px; }
 .release-modal { width:min(680px, calc(100vw - 32px)); }.template-summary{display:grid;gap:4px;margin-bottom:var(--space-16);padding:12px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-subtle)}.template-summary span,.template-summary small,.template-intro{color:var(--text-secondary);font-size:12px}.template-summary strong{overflow-wrap:anywhere;font-size:13px}.template-intro{margin:0 0 var(--space-16)}
 .release-modal .form-hint { color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
+.release-version-notes { max-height: 8em; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .release-pull-option { margin: 0 0 var(--space-16); }.release-pull-option .form-hint { margin: 4px 0 0 24px; }
 .release-preflight{display:grid;gap:6px;max-height:210px;overflow:auto;margin-bottom:var(--space-16)}.release-preflight-row{display:grid;grid-template-columns:auto 90px minmax(0,1fr);align-items:start;gap:8px;font-size:12px}.release-preflight-row span:last-child{overflow-wrap:anywhere;color:var(--text-secondary)}
 .compact-input { margin-top:6px; }.unit-input { display:grid; grid-template-columns:minmax(0, 1fr) 86px; gap:6px; }

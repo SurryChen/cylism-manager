@@ -540,6 +540,38 @@ describe('Applications view', () => {
     wrapper.unmount()
   })
 
+  it('shows release notes in the version menu and for the selected formal version', async () => {
+    const { api } = await import('../../api/index.js')
+    const application = { id: 3, project_id: 1, environment_id: 2, name: 'order-api' }
+    const notes = '支持数据库绑定\n优化发布预检'
+    api.get.mockImplementation(async path => {
+      if (path === '/projects') return [{ id: 1, name: 'commerce', environments: [{ id: 2, name: 'production', namespace: 'commerce-prod' }] }]
+      if (path.startsWith('/workspace/overview')) return workspacePage(path, { applications: [application] })
+      if (path === '/applications/3/product-versions') return [
+        { id: 9, name: '0.0.2', product_name: '用户中心', released_on: '2026-12-12', notes },
+        { id: 8, name: '0.0.1', product_name: '用户中心', released_on: '2026-12-10' },
+      ]
+      return []
+    })
+    const wrapper = mount(Applications, { global: { stubs: { RouterLink: true, Teleport: true } } })
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '发布版本').trigger('click')
+      await flushPromises()
+      const versionPicker = wrapper.get('.release-modal button[aria-label="正式版本"]')
+      await versionPicker.trigger('click')
+      const options = wrapper.findAll('.release-modal [role="option"]')
+      expect(options[0].get('small').text()).toBe('发行日期 2026-12-12 · 支持数据库绑定 优化发布预检')
+      expect(options[1].get('small').text()).toBe('发行日期 2026-12-10')
+      await options[0].trigger('click')
+      expect(wrapper.get('.release-version-notes').element.textContent).toBe(notes)
+      await wrapper.get('.release-modal select[aria-label="正式版本"]').setValue('8')
+      expect(wrapper.find('.release-version-notes').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('resolves the migration target from the selected image at release time', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation((path) => {

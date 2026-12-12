@@ -14,11 +14,12 @@
       <EmptyState v-if="!loaded && !error" variant="loading" message="正在读取运行状态" />
       <EmptyState v-else-if="loaded && !pods.length" :message="runtime?.status === 'not_released' ? '尚未发布，当前没有 Pod' : '当前没有关联的 Pod'" />
       <div v-else-if="loaded" class="table-wrap runtime-table-wrap">
-        <DataTable class="runtime-pods-table">
-          <thead><tr><th>Pod</th><th>状态</th><th>节点</th><th>重启</th><th>CPU</th><th>内存</th><TableActionCell header /></tr></thead>
+        <DataTable class="runtime-pods-table data-table--nowrap">
+          <thead><tr><th>Pod</th><th>状态</th><th>版本</th><th>节点</th><th>重启</th><th>CPU</th><th>内存</th><TableActionCell header /></tr></thead>
           <tbody><tr v-for="pod in pods" :key="pod.name">
             <td class="cell-primary">{{ pod.name }}</td>
             <td><span :class="['badge', pod.ready ? 'badge-online' : 'badge-danger']">{{ pod.ready ? '运行中' : pod.reason || pod.phase || '未知' }}</span></td>
+            <td class="pod-version"><OverflowTooltip v-if="pod.version" :text="pod.version" /><span v-else>—</span></td>
             <td>{{ pod.node || '-' }}</td>
             <td>{{ pod.restarts }}</td>
             <td>{{ formatCPU(pod.cpu_millicores) }}</td>
@@ -54,6 +55,7 @@ import { RefreshCw, ScrollText, SquareTerminal, X } from 'lucide-vue-next'
 import { getApplicationPodLogs, getApplicationPods, getApplicationRuntime } from '../../api/applications.js'
 import EmptyState from '../../components/EmptyState.vue'
 import FeedbackBanner from '../../components/FeedbackBanner.vue'
+import OverflowTooltip from '../../components/OverflowTooltip.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 import SurfaceCard from '../../components/SurfaceCard.vue'
 import PodTerminal from '../resources/PodTerminal.vue'
@@ -139,6 +141,7 @@ onBeforeUnmount(() => { clearInterval(runtimeTimer); clearInterval(logTimer); lo
 .runtime-actions{flex:none;gap:8px}
 .runtime-metrics-note{color:var(--text-muted)}
 .runtime-table-wrap{padding:0 20px 12px}.runtime-pods-table{min-width:760px}
+.pod-version{max-width:150px}
 .pod-actions{justify-content:flex-end;gap:4px}
 .pod-log-modal{width:min(980px,calc(100vw - 32px));max-height:calc(100vh - 48px);display:flex;flex-direction:column}
 .log-header{justify-content:space-between}.log-header p{margin:3px 0 0;color:var(--text-secondary);font-size:12px}

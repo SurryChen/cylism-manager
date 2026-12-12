@@ -395,12 +395,12 @@ func TestApplicationReleaseCanSelectAndAssociateFormalProductVersion(t *testing.
 	if err := s.SaveProduct(&product, nil, []uint{app.ID}); err != nil {
 		t.Fatal(err)
 	}
-	version := model.ProductVersion{ProductID: product.ID, Name: "v1.0.0", ReleasedOn: "2026-12-10", Status: "completed"}
+	version := model.ProductVersion{ProductID: product.ID, Name: "v1.0.0", ReleasedOn: "2026-12-10", Status: "completed", Notes: "支持应用数据库绑定"}
 	if err := s.SaveProductVersion(1, &version); err != nil {
 		t.Fatal(err)
 	}
 	options, err := s.ListApplicationProductVersions(1, app.ID)
-	if err != nil || len(options) != 1 || options[0].ID != version.ID || options[0].ProductName != product.Name {
+	if err != nil || len(options) != 1 || options[0].ID != version.ID || options[0].ProductName != product.Name || options[0].Notes != version.Notes {
 		t.Fatalf("formal version options: %#v err=%v", options, err)
 	}
 

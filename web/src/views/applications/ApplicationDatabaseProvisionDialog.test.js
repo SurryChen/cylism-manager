@@ -44,11 +44,18 @@ describe('application database provisioning', () => {
 
     expect(api.getLegacyEnvironmentDatabaseDefault).toHaveBeenCalledWith(7)
     expect(api.getDatabaseExecutionNodes).toHaveBeenCalledWith(5)
-    expect(wrapper.text()).toContain('生产 MySQL')
+    const instanceButton = wrapper.get('button[aria-label="目标数据库实例"]')
+    expect(instanceButton.text()).toBe('生产 MySQL')
+    expect(wrapper.text()).not.toContain('mysql.database.svc:3306')
     expect(wrapper.text()).toContain('cylism_ai')
     expect(wrapper.text()).toContain('svc_cylism_ai')
+    await instanceButton.trigger('click')
+    expect(wrapper.get('[role="listbox"]').text()).toContain('mysql.database.svc:3306')
+    await instanceButton.trigger('click')
 
-    await wrapper.findAll('button').find(button => button.text() === '创建数据库并绑定').trigger('click')
+    const submit = wrapper.get('.base-modal-actions .btn-primary')
+    expect(submit.text()).toBe('创建并绑定')
+    await submit.trigger('click')
     await flushPromises()
 
     expect(api.createDatabaseOperation).toHaveBeenCalledWith({
@@ -65,12 +72,14 @@ describe('application database provisioning', () => {
     const instanceSelect = wrapper.findComponent(SelectMenu)
     expect(instanceSelect.props('options')).toHaveLength(2)
     await instanceSelect.vm.$emit('update:modelValue', 2)
-    await wrapper.findAll('input[type="checkbox"]')[0].setValue(true)
-    await wrapper.get('[aria-label="现有数据库名"]').setValue('account_service')
-    await wrapper.findAll('input[type="checkbox"]')[1].setValue(true)
-    await wrapper.get('[aria-label="已有数据库账号"]').setValue('account_app')
-    await wrapper.get('[aria-label="已有数据库账号密码"]').setValue('account-password')
-    await wrapper.findAll('button').find(button => button.text() === '绑定已有数据库和账号').trigger('click')
+    await wrapper.get('input[name$="-database"][value="true"]').setValue()
+    await wrapper.get('input[maxlength="64"]').setValue('account_service')
+    await wrapper.get('input[name$="-account"][value="true"]').setValue()
+    await wrapper.get('input[maxlength="32"]').setValue('account_app')
+    await wrapper.get('input[type="password"]').setValue('account-password')
+    const submit = wrapper.get('.base-modal-actions .btn-primary')
+    expect(submit.text()).toBe('确认绑定')
+    await submit.trigger('click')
     await flushPromises()
 
     expect(api.createDatabaseOperation).toHaveBeenCalledWith(expect.objectContaining({

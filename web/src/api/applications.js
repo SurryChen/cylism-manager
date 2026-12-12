@@ -137,6 +137,7 @@ export async function getApplicationProductVersions(applicationID, application, 
 				release_unit: releaseUnits.get(version.release_unit_id) || '',
 				name: version.name,
 				released_on: version.released_on,
+				notes: version.notes,
 			}))
 	}
 }

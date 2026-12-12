@@ -79,6 +79,7 @@ type ApplicationProductVersion struct {
 	ReleaseUnit   string `json:"release_unit"`
 	Name          string `json:"name"`
 	ReleasedOn    string `json:"released_on"`
+	Notes         string `json:"notes,omitempty"`
 }
 
 type ProductVersionTask struct {

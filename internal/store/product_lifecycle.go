@@ -731,7 +731,7 @@ func (s *Store) ListApplicationProductVersions(ownerID, applicationID uint) ([]m
 	rows := []model.ApplicationProductVersion{}
 	err := s.db.Raw(`
 		SELECT pv.id, pv.product_id, p.name AS product_name, pv.release_unit_id,
-		       COALESCE(ru.name, '') AS release_unit, pv.name, pv.released_on
+		       COALESCE(ru.name, '') AS release_unit, pv.name, pv.released_on, COALESCE(pv.notes, '') AS notes
 		FROM product_versions pv
 	JOIN products p ON p.id = pv.product_id
 	LEFT JOIN product_release_units ru ON ru.id = pv.release_unit_id
