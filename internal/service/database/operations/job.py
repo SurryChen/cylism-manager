@@ -275,7 +275,8 @@ try:
             selected = req['schemas'] if kind == 'migrate' else source_schemas
             require(bool(selected) and all(name in source_schemas for name in selected), 'schema_missing')
             require(not any(name in target_schemas for name in selected), 'target_schema_exists')
-            require(not target.run_sql('SHOW REPLICA STATUS').fetch_one(), 'target_has_replication')
+            if kind == 'replicate':
+                require(not target.run_sql('SHOW REPLICA STATUS').fetch_one(), 'target_has_replication')
             require(bool(scalar(target, 'SELECT @@global.local_infile')), 'local_infile_required')
             require(not scalar(target, 'SELECT @@global.read_only'), 'target_read_only')
             if kind == 'replicate':

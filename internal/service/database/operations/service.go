@@ -257,7 +257,7 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					return fmt.Errorf("目标已登记其他源库的复制关系，请先核对")
 				}
 			}
-			if req.Kind == "replicate" || req.Kind == "migrate" {
+			if req.Kind == "replicate" {
 				if e = AssertNoReplication(tx, req.Target); e != nil {
 					return e
 				}
@@ -281,9 +281,6 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 				// the source to remain reachable or retain its administration password.
 			}
 			if req.Kind == "switch" {
-				if e = AssertNoReplication(tx, req.Target); e != nil {
-					return e
-				}
 				input.Connections = make([]SwitchConnection, len(req.Connections))
 				seen := map[uint]bool{}
 				for i, conn := range req.Connections {
@@ -325,15 +322,6 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 				if req.Kind == "provision" {
 					if target.Status != "ready" && target.Status != "registered" {
 						return fmt.Errorf("数据库实例尚未就绪")
-					}
-					if !req.UseExistingAccount {
-						hasRelation, err := hasReplication(tx, req.Target)
-						if err != nil {
-							return err
-						}
-						if hasRelation {
-							return fmt.Errorf("实例存在复制关系，请选择使用已有库和已有账号，或选择其他实例创建库和账号")
-						}
 					}
 				}
 				var ep *endpoint

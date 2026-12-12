@@ -66,7 +66,7 @@ let generation = 0, nodeGeneration = 0
 const resourceOptions = [{ value: '1/1Gi', label: '1 核 / 1 GiB' }, { value: '2/2Gi', label: '2 核 / 2 GiB' }, { value: '2/4Gi', label: '2 核 / 4 GiB' }]
 const sourceOptions = computed(() => [{ value: '', label: '选择源数据库' }, ...props.mysqlClusters.map(item => ({ value: `cluster:${item.id}`, label: `${item.name}（Operator 集群）` })), ...props.instances.map(item => ({ value: `instance:${item.id}`, label: item.name }))])
 const replicationRestrictedTargets = computed(() => new Set(
-  ['migrate', 'replicate', 'switch'].includes(props.kind) ? props.relations.flatMap(({ source, target }) => [source, target]) : [],
+  props.kind === 'replicate' ? props.relations.flatMap(({ source, target }) => [source, target]) : [],
 ))
 const targetBlockedByReplication = computed(() => replicationRestrictedTargets.value.has(form.target))
 const targetOptions = computed(() => [{ value: '', label: '选择目标数据库' }, ...props.instances.filter(item => {

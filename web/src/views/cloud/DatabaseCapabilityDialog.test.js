@@ -106,17 +106,26 @@ describe('independent database capabilities', () => {
     expect(menu(wrapper, '目标数据库').props('options')).toHaveLength(2)
   })
 
-  it.each(['migrate', 'replicate', 'switch'])('prevents %s from submitting a replication member as the target', async kind => {
+  it.each(['migrate', 'switch'])('allows %s targets regardless of replication bookkeeping', async kind => {
     const wrapper = render(kind, {
       target: 'instance:2', relations: [{ source: 'instance:3', target: 'instance:2' }],
     })
     await chooseNode(wrapper)
     expect(menu(wrapper, '目标数据库').props('options')).toContainEqual({
+      value: 'instance:2', label: '独立 MySQL',
+    })
+    expect(wrapper.text()).not.toContain('该目标存在复制关系')
+    expect(button(wrapper, '创建后台任务').element.disabled).toBe(false)
+  })
+
+  it('still prevents creating another replication on a related target', () => {
+    const wrapper = render('replicate', {
+      source: 'instance:1', target: 'instance:2',
+      relations: [{ source: 'instance:3', target: 'instance:2' }],
+    })
+    expect(menu(wrapper, '目标数据库').props('options')).toContainEqual({
       value: 'instance:2', label: '独立 MySQL', description: '存在复制关系', disabled: true,
     })
-    expect(wrapper.text()).toContain('该目标存在复制关系')
-    expect(button(wrapper, '创建后台任务').element.disabled).toBe(true)
-    expect(api.createDatabaseOperation).not.toHaveBeenCalled()
   })
 
   it('discovers existing replication without initialization settings or new credentials', async () => {

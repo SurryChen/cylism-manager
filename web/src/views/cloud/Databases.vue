@@ -214,7 +214,7 @@ const formatObservationTime = value => value ? new Date(value).toLocaleString('z
 function podResourceLink(item) { const query = new URLSearchParams({ tab: 'workloads', namespace: item.namespace || 'cylism-databases', pod: `${item.resource_name || `cylism-mysql-${item.id}`}-0` }); return `#/cluster/${item.cluster_id}/resources?${query}` }
 watch(detailTab, async tab => { if (tab === 'replication' && detailItem.value) { await loadRelations(); if (!detailRelations.value.length) await refreshRelations() } })
 function openCapabilities() { capabilitiesOpen.value = true; void loadResourceCatalog(); loadRelations() }
-function openCapability(kind, source = '', target = '') { void loadResourceCatalog(); if (['migrate', 'replicate', 'switch', 'detach', 'replication_check'].includes(kind) && !relationsLoading.value) loadRelations(); detailItem.value = null; capabilitySource.value = source; capabilityTarget.value = target; capabilityKind.value = kind }
+function openCapability(kind, source = '', target = '') { void loadResourceCatalog(); if (['replicate', 'detach', 'replication_check'].includes(kind) && !relationsLoading.value) loadRelations(); detailItem.value = null; capabilitySource.value = source; capabilityTarget.value = target; capabilityKind.value = kind }
 function openTasks(resource = '', taskID = null) { detailItem.value = null; tasksResource.value = resource; selectedTaskID.value = taskID; tasksOpen.value = true }
 async function capabilityCreated(id) { capabilityKind.value = ''; await refreshInstances(); openTasks('', id) }
 function openAdmin(item) { adminItem.value = item; detailItem.value = null; adminForm.username = item.admin_username || ''; adminForm.password = '' }

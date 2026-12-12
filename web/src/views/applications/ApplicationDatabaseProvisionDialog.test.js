@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import SelectMenu from '../../components/SelectMenu.vue'
 import ApplicationDatabaseProvisionDialog from './ApplicationDatabaseProvisionDialog.vue'
 
-const api = vi.hoisted(() => ({ createDatabaseOperation: vi.fn(), getDatabaseExecutionNodes: vi.fn(), getDatabaseReplications: vi.fn(), getLegacyEnvironmentDatabaseDefault: vi.fn(), getDatabases: vi.fn() }))
+const api = vi.hoisted(() => ({ createDatabaseOperation: vi.fn(), getDatabaseExecutionNodes: vi.fn(), getLegacyEnvironmentDatabaseDefault: vi.fn(), getDatabases: vi.fn() }))
 vi.mock('../../api/databases.js', () => api)
 
 const wrappers = []
@@ -22,7 +22,6 @@ function render() {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  api.getDatabaseReplications.mockResolvedValue([])
   api.getLegacyEnvironmentDatabaseDefault.mockResolvedValue({ instance: { id: 1, name: '生产 MySQL', host: 'mysql.database.svc', port: 3306 } })
   api.getDatabases.mockResolvedValue([
     { id: 1, name: '生产 MySQL', mode: 'managed', cluster_id: 5, status: 'ready', host: 'mysql.database.svc', port: 3306 },
@@ -89,25 +88,23 @@ describe('application database provisioning', () => {
     }))
   })
 
-  it.each(['source', 'target'])('opens the existing-account form for a replication %s', async role => {
-    api.getDatabaseReplications.mockResolvedValueOnce([{
-      source: 'instance:3', target: 'instance:4', [role]: 'instance:1',
-    }])
+  it('keeps database rebinding independent from replication bookkeeping', async () => {
     const wrapper = render()
     await flushPromises()
-    expect(wrapper.text()).toContain('该实例有复制关系')
-    expect(wrapper.text()).not.toContain('创建新库')
+    expect(wrapper.text()).not.toContain('复制关系')
+    expect(wrapper.text()).toContain('创建新库')
     const submit = wrapper.get('.base-modal-actions .btn-primary')
-    expect(submit.text()).toBe('确认绑定')
-    expect(submit.element.disabled).toBe(true)
+    expect(submit.text()).toBe('创建并绑定')
+    await wrapper.findComponent(SelectMenu).vm.$emit('update:modelValue', 2)
+    await wrapper.get('input[name$="-database"][value="true"]').setValue()
     await wrapper.get('input[maxlength="64"]').setValue('cylism_ai')
+    await wrapper.get('input[name$="-account"][value="true"]').setValue()
     await wrapper.get('input[maxlength="32"]').setValue('ai_app')
     await wrapper.get('input[type="password"]').setValue('existing-password')
-    expect(wrapper.get('.base-modal-actions .btn-primary').element.disabled).toBe(false)
     await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
     await flushPromises()
     expect(api.createDatabaseOperation).toHaveBeenCalledWith(expect.objectContaining({
-      database_instance_id: 1, use_existing_database: true, use_existing_account: true,
+      database_instance_id: 2, use_existing_database: true, use_existing_account: true,
       database_name: 'cylism_ai', database_user: 'ai_app', database_password: 'existing-password',
     }))
   })
@@ -121,6 +118,8 @@ describe('application database provisioning', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('尚未配置管理账号')
     expect(wrapper.text()).toContain('最近检查显示该实例为只读')
+    await wrapper.get('input[name$="-database"][value="true"]').setValue()
+    await wrapper.get('input[name$="-account"][value="true"]').setValue()
     await wrapper.get('input[type="password"]').setValue('existing-password')
     await wrapper.findComponent(SelectMenu).vm.$emit('update:modelValue', 2)
     expect(wrapper.text()).toContain('创建新库')

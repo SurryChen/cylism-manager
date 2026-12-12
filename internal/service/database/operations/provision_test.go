@@ -259,7 +259,7 @@ func TestQueueProvisionEncryptsGeneratedCredentialsAndBindsTemplate(t *testing.T
 	}
 }
 
-func TestQueueProvisionCanBindAnExistingAccountOnAReplicationSource(t *testing.T) {
+func TestQueueProvisionCanCreateAnAccountOnAReplicationSource(t *testing.T) {
 	service, _ := testService(t)
 	cluster := model.Cluster{Name: "apps", Status: "ready", Distribution: "k3s"}
 	mustCreate(t, service, &cluster)
@@ -274,7 +274,7 @@ func TestQueueProvisionCanBindAnExistingAccountOnAReplicationSource(t *testing.T
 	oldPassword, _ := security.Encrypt(service.key, "old-admin-password")
 	oldInstance := model.DatabaseInstance{Name: "old", Mode: "external", Host: "old.mysql.internal", Port: 3306, AdminUsername: "admin", EncryptedAdmin: oldPassword, Status: "registered"}
 	mustCreate(t, service, &oldInstance)
-	newInstance := model.DatabaseInstance{Name: "new", Mode: "external", Host: "new.mysql.internal", Port: 3306, Status: "registered"}
+	newInstance := model.DatabaseInstance{Name: "new", Mode: "external", Host: "new.mysql.internal", Port: 3306, Status: "registered", AdminUsername: "admin", EncryptedAdmin: oldPassword}
 	mustCreate(t, service, &newInstance)
 	mustCreate(t, service, &model.DatabaseReplication{Source: Reference(newInstance.ID), Target: Reference(oldInstance.ID), Channel: "existing", Status: "running"})
 	mustCreate(t, service, &model.DatabaseBinding{InstanceID: oldInstance.ID, ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE", DatabaseName: "old_ai", Username: "svc_cylism_ai"})
@@ -283,11 +283,6 @@ func TestQueueProvisionCanBindAnExistingAccountOnAReplicationSource(t *testing.T
 		NodeName: "worker", ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE",
 		UseExistingDatabase: true, DatabaseName: "legacy_ai",
 	}
-	if _, err := service.Queue(context.Background(), request); err == nil || !strings.Contains(err.Error(), "请选择使用已有库和已有账号") {
-		t.Fatalf("account creation on a replication source must remain guarded: %v", err)
-	}
-	request.UseExistingAccount = true
-	request.DatabaseUser, request.DatabasePassword = "legacy_user", "legacy-account-password"
 	task, err := service.Queue(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
@@ -303,14 +298,8 @@ func TestQueueProvisionCanBindAnExistingAccountOnAReplicationSource(t *testing.T
 	if err = json.Unmarshal([]byte(plain), &input); err != nil {
 		t.Fatal(err)
 	}
-	if input.Provision == nil || input.Provision.DatabaseName != "legacy_ai" || !input.Provision.RequireExistingDatabase || !input.Provision.UseExistingAccount || input.Provision.Username != "legacy_user" || input.Provision.Password != "legacy-account-password" || input.Target.Host != newInstance.Host || input.Target.User != "" || input.Target.Password != "" {
-		t.Fatalf("existing-database binding was not prepared against the selected instance: %+v", input)
-	}
-	if !input.Provision.CheckMigrationPrivileges {
-		t.Fatal("binding did not include checks for the migration account shared by the template")
-	}
-	if strings.Contains(task.Spec, "legacy-account-password") {
-		t.Fatal("existing business-account password leaked into the task specification")
+	if input.Provision == nil || input.Provision.DatabaseName != "legacy_ai" || !input.Provision.RequireExistingDatabase || input.Provision.UseExistingAccount || input.Provision.Username != "svc_cylism_ai" || input.Provision.Password == "" || input.Target.Host != newInstance.Host || input.Target.User != "admin" || input.Target.Password != "old-admin-password" {
+		t.Fatalf("database provisioning was blocked or misconfigured for a replication source: %+v", input)
 	}
 	if err = service.store.DB().Transaction(func(tx *gorm.DB) error { return service.finalizeProvision(tx, task, input) }); err != nil {
 		t.Fatal(err)
@@ -319,7 +308,7 @@ func TestQueueProvisionCanBindAnExistingAccountOnAReplicationSource(t *testing.T
 	if err = service.store.DB().Where("template_id = ?", template.ID).First(&binding).Error; err != nil {
 		t.Fatal(err)
 	}
-	if binding.InstanceID != newInstance.ID || binding.DatabaseName != "legacy_ai" || binding.Username != "legacy_user" {
+	if binding.InstanceID != newInstance.ID || binding.DatabaseName != "legacy_ai" || binding.Username != "svc_cylism_ai" {
 		t.Fatalf("existing template binding was not switched to the selected database: %+v", binding)
 	}
 }
