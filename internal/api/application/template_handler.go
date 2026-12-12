@@ -438,11 +438,15 @@ func (h *ApplicationHandler) decryptTemplateSecrets(template *model.ApplicationD
 
 func (h *ApplicationHandler) updateTemplateSecrets(appName string, current *model.ApplicationDeploymentTemplate, spec *applicationservice.ReleaseSpec, req *deploymentTemplateRequest) (string, error) {
 	values := map[string]string{}
+	var previous applicationservice.ReleaseSpec
 	if current != nil {
 		var err error
 		values, err = h.decryptTemplateSecrets(current)
 		if err != nil {
 			return "", fmt.Errorf("读取旧模板敏感配置失败")
+		}
+		if err := json.Unmarshal([]byte(current.Spec), &previous); err != nil {
+			return "", fmt.Errorf("读取旧模板定义失败")
 		}
 	}
 	explicit := make(map[string]bool)
@@ -450,7 +454,9 @@ func (h *ApplicationHandler) updateTemplateSecrets(appName string, current *mode
 		if explicit[key] || applicationservice.TemplateSecretReferenced(*spec, appName, key) {
 			return "", fmt.Errorf("敏感配置 %s 仍有引用或重复选择", key)
 		}
-		if _, exists := values[key]; !exists {
+		_, saved := values[key]
+		_, declared := previous.Secrets[key]
+		if !saved && !declared {
 			return "", fmt.Errorf("敏感配置 %s 已不存在，请重新打开模板", key)
 		}
 		explicit[key] = true
@@ -466,26 +472,26 @@ func (h *ApplicationHandler) updateTemplateSecrets(appName string, current *mode
 		if strings.TrimSpace(value) != "" {
 			values[key] = value
 		} else if strings.TrimSpace(values[key]) == "" {
-			return "", fmt.Errorf("请填写敏感配置 %s 的内容", key)
+			// Copied drafts may declare a secret before its value is configured.
+			// Release preparation still requires a value for active references.
+			if _, declared := previous.Secrets[key]; !declared {
+				return "", fmt.Errorf("请填写敏感配置 %s 的内容", key)
+			}
 		}
 	}
-	if current != nil {
-		var previous applicationservice.ReleaseSpec
-		if err := json.Unmarshal([]byte(current.Spec), &previous); err != nil {
-			return "", fmt.Errorf("读取旧模板定义失败")
-		}
-		for key := range previous.Secrets {
-			if _, kept := spec.Secrets[key]; !kept && !applicationservice.TemplateSecretReferenced(*spec, appName, key) {
-				explicit[key] = true
-			}
+	for key := range previous.Secrets {
+		if _, kept := spec.Secrets[key]; !kept && !applicationservice.TemplateSecretReferenced(*spec, appName, key) {
+			explicit[key] = true
 		}
 	}
 	if len(explicit) > 0 && req.Revision == 0 {
 		return "", fmt.Errorf("删除敏感配置需要当前模板版本，请重新打开模板")
 	}
 	for key := range explicit {
-		delete(values, key)
-		req.deletedSecretKeys = append(req.deletedSecretKeys, key)
+		if _, saved := values[key]; saved {
+			delete(values, key)
+			req.deletedSecretKeys = append(req.deletedSecretKeys, key)
+		}
 	}
 	slices.Sort(req.deletedSecretKeys)
 	spec.SecretFileKeys = slices.DeleteFunc(spec.SecretFileKeys, func(key string) bool { return explicit[key] })

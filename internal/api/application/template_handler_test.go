@@ -209,6 +209,61 @@ func TestTemplateSensitiveDeletionPreservesReferencesAndRollsBack(t *testing.T) 
 	}
 }
 
+func TestDeploymentTemplateCanReplaceMissingMigrationSecret(t *testing.T) {
+	r, s := setupApplicationRouter(&k8sclient.Client{Clientset: k8sfake.NewSimpleClientset()})
+	app := createApplicationForReleaseRuntimeTest(t, s)
+	h := newTestApplicationHandler(s, []byte("01234567890123456789012345678901"), nil)
+	r.PUT("/template-edits/:id/:templateID", func(c *gin.Context) {
+		c.Set("user_id", uint(7))
+		h.UpdateDeploymentTemplate(c)
+	})
+	const legacyPassword = "AI_MIGRATION_DB_PASSWORD"
+	const missingSecret = "ACCOUNT_SECRET"
+	spec := application.ReleaseSpec{
+		Image: "cylism-ai", ContainerPort: 8080, Replicas: 1,
+		Service:   application.ServiceSpec{Type: "ClusterIP", Port: 80, TargetPort: 8080},
+		Resources: application.ResourceSpec{RequestsCPU: "100m", RequestsMemory: "128Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"},
+		Migration: &application.MigrationSpec{
+			Enabled: true, DatabasePrefix: "AI_MIGRATION_DB", Command: []string{"/app/ai-migrate"}, Directory: "/app/migrations", TimeoutSeconds: 600,
+		},
+		Secrets: map[string]string{legacyPassword: "", missingSecret: ""},
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := model.ApplicationDeploymentTemplate{ApplicationID: app.ID, Name: "copied", Enabled: true, DefaultVersion: "v1", Spec: string(raw)}
+	if err := s.CreateApplicationDeploymentTemplate(&template, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.releaseWorkflow().PrepareTemplateSpec(app, &template, "v1"); err == nil || !strings.Contains(err.Error(), "缺少保存的值") {
+		t.Fatalf("release should reject unresolved sensitive configuration: %v", err)
+	}
+	spec.Migration.DatabasePrefix = "DATABASE"
+	delete(spec.Secrets, legacyPassword)
+	path := fmt.Sprintf("/template-edits/%d/%d", app.ID, template.ID)
+	req := gin.H{"name": template.Name, "enabled": true, "default_version": "v1", "revision": template.Revision, "spec": spec, "delete_secret_keys": []string{legacyPassword}}
+	if response := serve(r, newJSONRequest(http.MethodPut, path, req)); response.Code != http.StatusOK {
+		t.Fatalf("saving copied template: %d %s", response.Code, response.Body.String())
+	}
+	saved, err := s.GetDefaultApplicationDeploymentTemplate(app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(saved.Spec, legacyPassword) || !strings.Contains(saved.Spec, missingSecret) || !strings.Contains(saved.Spec, `"database_prefix":"DATABASE"`) {
+		t.Fatal("expected only the old migration password to be removed and the prefix to be updated")
+	}
+	if _, err := h.releaseWorkflow().PrepareTemplateSpec(app, saved, "v1"); err == nil || !strings.Contains(err.Error(), missingSecret) {
+		t.Fatalf("release should still reject the remaining unresolved secret: %v", err)
+	}
+	spec.Secrets["NEW_SECRET"] = ""
+	req["revision"] = saved.Revision
+	delete(req, "delete_secret_keys")
+	if response := serve(r, newJSONRequest(http.MethodPut, path, req)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "请填写敏感配置 NEW_SECRET 的内容") {
+		t.Fatalf("new empty secret: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestApplicationHandlerReleasesFromSelectedDeploymentTemplateByVersion(t *testing.T) {
 	clientset := k8sfake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "commerce-prod"}, Status: corev1.NamespaceStatus{Phase: corev1.NamespaceActive}})
 	r, s := setupApplicationRouter(&k8sclient.Client{Clientset: clientset})
