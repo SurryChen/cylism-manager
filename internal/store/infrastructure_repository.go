@@ -287,8 +287,8 @@ func (s *Store) ListManagedDomainEndpoints(domainID uint) ([]model.ApplicationEn
 	return endpoints, err
 }
 
-// CommitManagedDomainTransfer keeps the DNS records and certificate names on
-// the existing domain, and moves all of its bindings in the same transaction.
+// CommitManagedDomainTransfer preserves DNS and commits the prepared
+// destination certificate and bindings against the source domain revision.
 func (s *Store) CommitManagedDomainTransfer(domain model.ManagedDomain, target model.Application, previous, next []model.ApplicationEndpoint) error {
 	if len(next) == 0 || (len(previous) != 0 && len(previous) != len(next)) {
 		return fmt.Errorf("域名迁移入口数量无效")
@@ -296,7 +296,12 @@ func (s *Store) CommitManagedDomainTransfer(domain model.ManagedDomain, target m
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.ManagedDomain{}).
 			Where("id = ? AND environment_id = ? AND updated_at = ?", domain.ID, domain.EnvironmentID, domain.UpdatedAt).
-			Updates(map[string]interface{}{"environment_id": target.EnvironmentID, "namespace": target.Environment.Namespace})
+			Updates(map[string]interface{}{
+				"environment_id":   target.EnvironmentID,
+				"namespace":        target.Environment.Namespace,
+				"certificate_name": domain.CertificateName,
+				"tls_secret_name":  domain.TLSSecretName,
+			})
 		if result.Error != nil {
 			return result.Error
 		}

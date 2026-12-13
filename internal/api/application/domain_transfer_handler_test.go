@@ -24,13 +24,18 @@ import (
 
 func TestTransferManagedDomainWaitsForCertificateAndRestoresOnFailure(t *testing.T) {
 	for _, scenario := range []struct {
-		name  string
-		fail  bool
-		bound bool
+		name             string
+		fail             bool
+		bound            bool
+		secretConflict   bool
+		reservedFallback bool
 	}{
 		{name: "moves an existing route and keeps its DNS", bound: true},
 		{name: "restores source when target Ingress fails", fail: true, bound: true},
 		{name: "binds an already detached domain"},
+		{name: "binds a detached domain with an orphaned target secret", secretConflict: true},
+		{name: "skips a fallback secret reserved by another Certificate", bound: true, secretConflict: true, reservedFallback: true},
+		{name: "keeps original certificate names after a failed switch", bound: true, fail: true, secretConflict: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			const hostname = "ai.example.com"
@@ -48,6 +53,7 @@ func TestTransferManagedDomainWaitsForCertificateAndRestoresOnFailure(t *testing
 				"status":   map[string]interface{}{"conditions": []interface{}{map[string]interface{}{"type": "Ready", "status": "True"}}},
 			}}
 			dynamic := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+				certificateGVR: "CertificateList",
 				{Group: "cert-manager.io", Version: "v1", Resource: "clusterissuers"}: "ClusterIssuerList",
 				{Group: "cert-manager.io", Version: "v1", Resource: "issuers"}:        "IssuerList",
 			}, issuer)
@@ -77,6 +83,27 @@ func TestTransferManagedDomainWaitsForCertificateAndRestoresOnFailure(t *testing
 			if err := store.CreateManagedDomain(&domain); err != nil {
 				t.Fatal(err)
 			}
+			targetCertName, targetSecretName := domain.CertificateName, domain.TLSSecretName
+			if scenario.secretConflict {
+				if _, err := clientset.CoreV1().Secrets(targetEnv.Namespace).Create(t.Context(), &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: domain.TLSSecretName},
+					Type:       corev1.SecretTypeTLS,
+					Data:       map[string][]byte{corev1.TLSCertKey: []byte("existing cert"), corev1.TLSPrivateKeyKey: []byte("existing key")},
+				}, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				targetCertName = fmt.Sprintf("cylism-domain-%d-transfer", domain.ID)
+				if scenario.reservedFallback {
+					if _, err := client.CreateCertificateContext(t.Context(), k8s.CreateCertificateRequest{
+						Namespace: targetEnv.Namespace, Name: "another-cert", SecretName: targetCertName + "-tls",
+						Domains: []string{"other.example.com"}, IssuerRef: "dns",
+					}); err != nil {
+						t.Fatal(err)
+					}
+					targetCertName += "-2"
+				}
+				targetSecretName = targetCertName + "-tls"
+			}
 			if scenario.bound {
 				endpoint := model.ApplicationEndpoint{ApplicationID: source.ID, DomainID: domain.ID, Domain: hostname,
 					Exposure: applicationservice.ExposurePublic, Path: "/api", ServicePort: 80, Protocol: "TCP",
@@ -97,6 +124,14 @@ func TestTransferManagedDomainWaitsForCertificateAndRestoresOnFailure(t *testing
 			if code, body := request(); code != http.StatusOK || !strings.Contains(body, "waiting_certificate") {
 				t.Fatalf("prepare: %d %s", code, body)
 			}
+			if code, body := request(); code != http.StatusOK || !strings.Contains(body, "waiting_certificate") {
+				t.Fatalf("prepare again: %d %s", code, body)
+			}
+			pendingDomain, err := store.GetManagedDomain(domain.ID)
+			if err != nil || pendingDomain.EnvironmentID != domain.EnvironmentID ||
+				pendingDomain.CertificateName != domain.CertificateName || pendingDomain.TLSSecretName != domain.TLSSecretName {
+				t.Fatalf("preparation changed domain ownership or certificate: %#v %v", pendingDomain, err)
+			}
 			assertIngress := func(namespace string, exists bool) {
 				t.Helper()
 				_, err := clientset.NetworkingV1().Ingresses(namespace).Get(t.Context(), "ai", metav1.GetOptions{})
@@ -107,7 +142,15 @@ func TestTransferManagedDomainWaitsForCertificateAndRestoresOnFailure(t *testing
 			assertIngress(sourceEnv.Namespace, scenario.bound)
 			assertIngress(targetEnv.Namespace, false)
 			certificates := dynamic.Resource(certificateGVR).Namespace(targetEnv.Namespace)
-			cert, err := certificates.Get(t.Context(), domain.CertificateName, metav1.GetOptions{})
+			certificateCount := 1
+			if scenario.reservedFallback {
+				certificateCount++
+			}
+			issued, err := certificates.List(t.Context(), metav1.ListOptions{})
+			if err != nil || len(issued.Items) != certificateCount {
+				t.Fatalf("preparation should reuse the same Certificate: %#v %v", issued, err)
+			}
+			cert, err := certificates.Get(t.Context(), targetCertName, metav1.GetOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +159,7 @@ func TestTransferManagedDomainWaitsForCertificateAndRestoresOnFailure(t *testing
 				t.Fatal(err)
 			}
 			if _, err := clientset.CoreV1().Secrets(targetEnv.Namespace).Create(t.Context(), &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: domain.TLSSecretName}, Type: corev1.SecretTypeTLS,
+				ObjectMeta: metav1.ObjectMeta{Name: targetSecretName}, Type: corev1.SecretTypeTLS,
 				Data: map[string][]byte{corev1.TLSCertKey: []byte("cert"), corev1.TLSPrivateKeyKey: []byte("key")},
 			}, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
@@ -139,6 +182,7 @@ func TestTransferManagedDomainWaitsForCertificateAndRestoresOnFailure(t *testing
 					t.Fatalf("cutover failure: %d %s", code, body)
 				}
 				ownerID, appID = sourceEnv.ID, source.ID
+				targetCertName, targetSecretName = domain.CertificateName, domain.TLSSecretName
 			} else {
 				if code != http.StatusOK || !strings.Contains(body, "completed") {
 					t.Fatalf("cutover: %d %s", code, body)
@@ -150,15 +194,33 @@ func TestTransferManagedDomainWaitsForCertificateAndRestoresOnFailure(t *testing
 			assertIngress(sourceEnv.Namespace, scenario.fail)
 			assertIngress(targetEnv.Namespace, !scenario.fail)
 			domainAfter, err := store.GetManagedDomain(domain.ID)
-			if err != nil || domainAfter.EnvironmentID != ownerID || domainAfter.DNSRecords != dnsRecords {
+			if err != nil || domainAfter.EnvironmentID != ownerID || domainAfter.DNSRecords != dnsRecords ||
+				domainAfter.CertificateName != targetCertName || domainAfter.TLSSecretName != targetSecretName {
 				t.Fatalf("domain ownership or DNS: %#v %v", domainAfter, err)
 			}
 			endpoints, err := store.ListManagedDomainEndpoints(domain.ID)
-			if err != nil || len(endpoints) != 1 || endpoints[0].ApplicationID != appID || endpoints[0].Path != path || !endpoints[0].TLSEnabled {
+			if err != nil || len(endpoints) != 1 || endpoints[0].ApplicationID != appID || endpoints[0].Path != path ||
+				!endpoints[0].TLSEnabled || endpoints[0].TLSSecretName != targetSecretName {
 				t.Fatalf("unexpected binding: %#v %v", endpoints, err)
 			}
 			if scenario.bound && endpoints[0].AccessMode != model.ApplicationEndpointAccessProtectedConsole {
 				t.Fatalf("access mode was changed: %#v", endpoints[0])
+			}
+			if !scenario.fail {
+				ingress, err := clientset.NetworkingV1().Ingresses(targetEnv.Namespace).Get(t.Context(), target.Name, metav1.GetOptions{})
+				if err != nil || len(ingress.Spec.TLS) != 1 || ingress.Spec.TLS[0].SecretName != targetSecretName {
+					t.Fatalf("target Ingress uses the wrong certificate: %#v %v", ingress, err)
+				}
+			}
+			if scenario.secretConflict {
+				secret, err := clientset.CoreV1().Secrets(targetEnv.Namespace).Get(t.Context(), domain.TLSSecretName, metav1.GetOptions{})
+				if err != nil || string(secret.Data[corev1.TLSCertKey]) != "existing cert" ||
+					string(secret.Data[corev1.TLSPrivateKeyKey]) != "existing key" {
+					t.Fatal("existing TLS Secret was modified or removed")
+				}
+				if _, err := certificates.Get(t.Context(), domain.CertificateName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+					t.Fatalf("unexpected Certificate for the conflicting Secret: %v", err)
+				}
 			}
 		})
 	}

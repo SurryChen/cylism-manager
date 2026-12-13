@@ -4,63 +4,121 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+const domainTransferCertificateOwner = "cylism.io/managed-domain-id"
 
 // PrepareDomainTransferCertificate issues the certificate in the destination
 // namespace while cert-manager can still serve the old ingress independently.
-func (c *Client) PrepareDomainTransferCertificate(ctx context.Context, request CreateCertificateRequest) (bool, error) {
-	cert, err := c.GetCertificateContext(ctx, request.Namespace, request.Name)
-	if apierrors.IsNotFound(err) {
-		if _, err := c.Clientset.CoreV1().Secrets(request.Namespace).Get(ctx, request.SecretName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-			if err != nil {
-				return false, err
-			}
-			return false, fmt.Errorf("目标命名空间已存在同名 TLS Secret，请先核对其归属")
-		}
-		issuers, err := c.ListIssuersContext(ctx)
-		if err != nil {
-			return false, err
-		}
-		if !slices.ContainsFunc(issuers, func(issuer IssuerInfo) bool {
-			return issuer.Name == request.IssuerRef && issuer.Kind == "ClusterIssuer" && issuer.Ready && issuer.Mode == "acme_dns01"
-		}) {
-			return false, fmt.Errorf("迁移需要已就绪的 DNS-01 ClusterIssuer，以便提前签发证书")
-		}
-		cert, err = c.CreateCertificateContext(ctx, request)
-		if apierrors.IsAlreadyExists(err) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-	} else if err != nil {
-		return false, err
+// A nil result means the certificate or its TLS Secret is still pending.
+func (c *Client) PrepareDomainTransferCertificate(ctx context.Context, domainID uint, request CreateCertificateRequest) (*CertInfo, error) {
+	client, err := c.dynamicClient()
+	if err != nil {
+		return nil, err
+	}
+	certificates := client.Resource(certGVR).Namespace(request.Namespace)
+	existing, err := certificates.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("读取目标命名空间的证书: %w", err)
+	}
+	byName := make(map[string]*unstructured.Unstructured, len(existing.Items))
+	secretReferences := make(map[string]int, len(existing.Items))
+	for i := range existing.Items {
+		item := &existing.Items[i]
+		byName[item.GetName()] = item
+		secret, _, _ := unstructured.NestedString(item.Object, "spec", "secretName")
+		secretReferences[secret]++
 	}
 
-	if len(cert.Domains) != 1 || cert.Domains[0] != request.Domains[0] || cert.Issuer != request.IssuerRef ||
-		cert.IssuerKind != request.IssuerKind || cert.SecretName != request.SecretName {
-		return false, fmt.Errorf("目标命名空间存在同名但配置不同的证书")
+	type certificateNames struct{ certificate, secret string }
+	owner := strconv.FormatUint(uint64(domainID), 10)
+	defaultName := "cylism-domain-" + owner
+	alternateName := defaultName + "-transfer"
+	candidates := []certificateNames{{request.Name, request.SecretName}}
+	if strings.HasPrefix(request.Name, alternateName) {
+		// A reverse transfer can reuse the original certificate in the source namespace.
+		candidates = append([]certificateNames{{defaultName, defaultName + "-tls"}}, candidates...)
 	}
-	if cert.Status == "Failed" {
-		return false, fmt.Errorf("目标证书签发失败: %s", cert.Reason)
+	for i := 1; i <= 8; i++ {
+		name := alternateName
+		if i > 1 {
+			name += "-" + strconv.Itoa(i)
+		}
+		names := certificateNames{name, name + "-tls"}
+		if !slices.Contains(candidates, names) {
+			candidates = append(candidates, names)
+		}
 	}
-	if cert.Status != "Ready" {
-		return false, nil
+
+	secrets := c.Clientset.CoreV1().Secrets(request.Namespace)
+	var available certificateNames
+	for _, names := range candidates {
+		if item := byName[names.certificate]; item != nil {
+			cert := certToInfo(item)
+			registeredOwner := item.GetAnnotations()[domainTransferCertificateOwner]
+			if !slices.Equal(cert.Domains, request.Domains) || cert.Issuer != request.IssuerRef ||
+				cert.IssuerKind != request.IssuerKind || cert.SecretName != names.secret || secretReferences[names.secret] != 1 ||
+				item.GetDeletionTimestamp() != nil || (registeredOwner != "" && registeredOwner != owner) ||
+				(strings.HasPrefix(names.certificate, alternateName) && registeredOwner != owner) {
+				continue
+			}
+			if cert.Status == "Failed" {
+				return nil, fmt.Errorf("目标证书 %s 签发失败: %s", cert.Name, cert.Reason)
+			}
+			if cert.Status != "Ready" {
+				return nil, nil
+			}
+			secret, err := secrets.Get(ctx, names.secret, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if secret.DeletionTimestamp == nil && namespaceMoveTLSSecretReady(secret) {
+				return &cert, nil
+			}
+			return nil, nil
+		}
+		if available.certificate != "" || secretReferences[names.secret] != 0 {
+			continue
+		}
+		_, err := secrets.Get(ctx, names.secret, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			available = names
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	secret, err := c.Clientset.CoreV1().Secrets(request.Namespace).Get(ctx, request.SecretName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return false, nil
+	if available.certificate == "" {
+		return nil, fmt.Errorf("目标命名空间没有可用的证书和 TLS Secret 名称")
 	}
+	issuers, err := c.ListIssuersContext(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return namespaceMoveTLSSecretReady(secret), nil
+	if !slices.ContainsFunc(issuers, func(issuer IssuerInfo) bool {
+		return issuer.Name == request.IssuerRef && issuer.Kind == "ClusterIssuer" && issuer.Ready && issuer.Mode == "acme_dns01"
+	}) {
+		return nil, fmt.Errorf("迁移需要已就绪的 DNS-01 ClusterIssuer，以便提前签发证书")
+	}
+	request.Name, request.SecretName = available.certificate, available.secret
+	object := certificateObject(request)
+	object.SetAnnotations(map[string]string{domainTransferCertificateOwner: owner})
+	if _, err := certificates.Create(ctx, object, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return nil, err
+	}
+	return nil, nil
 }
 
 func (c *Client) CheckDomainTransferService(ctx context.Context, namespace, name string, ports []int32) error {

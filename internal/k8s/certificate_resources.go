@@ -420,6 +420,9 @@ func (c *Client) EnsureCertificateContext(ctx context.Context, request CreateCer
 		return nil, err
 	}
 	object.SetResourceVersion(existing.GetResourceVersion())
+	if owner := existing.GetAnnotations()[domainTransferCertificateOwner]; owner != "" {
+		object.SetAnnotations(map[string]string{domainTransferCertificateOwner: owner})
+	}
 	updated, err := resource.Update(ctx, object, metav1.UpdateOptions{})
 	if err != nil {
 		return nil, err

@@ -17,7 +17,7 @@ import (
 )
 
 type domainTransferKubernetes interface {
-	PrepareDomainTransferCertificate(context.Context, k8s.CreateCertificateRequest) (bool, error)
+	PrepareDomainTransferCertificate(context.Context, uint, k8s.CreateCertificateRequest) (*k8s.CertInfo, error)
 	CheckDomainTransferService(context.Context, string, string, []int32) error
 	CheckDomainTransferIngresses(context.Context, string, string, string, string, string) error
 }
@@ -133,7 +133,7 @@ func (h *ApplicationHandler) TransferManagedDomain(c *gin.Context) {
 		apiShared.ValidationError(c, err.Error())
 		return
 	}
-	ready, err := kube.PrepareDomainTransferCertificate(ctx, k8s.CreateCertificateRequest{
+	certificate, err := kube.PrepareDomainTransferCertificate(ctx, domain.ID, k8s.CreateCertificateRequest{
 		Name: domain.CertificateName, Namespace: target.Environment.Namespace, Domains: []string{domain.Hostname},
 		SecretName: domain.TLSSecretName, IssuerRef: domain.IssuerRef, IssuerKind: "ClusterIssuer",
 	})
@@ -141,9 +141,16 @@ func (h *ApplicationHandler) TransferManagedDomain(c *gin.Context) {
 		apiShared.ValidationError(c, fmt.Sprintf("准备目标证书: %v", err))
 		return
 	}
-	if !ready {
+	if certificate == nil {
 		apiShared.Success(c, gin.H{"status": "waiting_certificate"})
 		return
+	}
+	transferred := *domain
+	transferred.CertificateName, transferred.TLSSecretName = certificate.Name, certificate.SecretName
+	for i := range next {
+		if next[i].TLSEnabled {
+			next[i].TLSSecretName = certificate.SecretName
+		}
 	}
 
 	unlockIngress := applicationservice.LockEndpointReconciliation()
@@ -161,7 +168,7 @@ func (h *ApplicationHandler) TransferManagedDomain(c *gin.Context) {
 		apiShared.Conflict(c, "域名绑定已变更，请刷新后重试")
 		return
 	}
-	if err := h.cutoverManagedDomain(ctx, *domain, source, target, previous, next, fallbackPort); err != nil {
+	if err := h.cutoverManagedDomain(ctx, transferred, source, target, previous, next, fallbackPort); err != nil {
 		apiShared.ValidationError(c, err.Error())
 		return
 	}
@@ -188,9 +195,6 @@ func domainTransferEndpoints(domain model.ManagedDomain, targetID uint, previous
 			return nil, 0, fmt.Errorf("目标应用无法使用原入口 %s 的端口: %w", entry.Path, err)
 		}
 		entry.ApplicationID, entry.ServicePort, entry.Protocol = targetID, port.Port, port.Protocol
-		if entry.TLSEnabled {
-			entry.TLSSecretName = domain.TLSSecretName
-		}
 	}
 	return next, primary.Port, nil
 }
