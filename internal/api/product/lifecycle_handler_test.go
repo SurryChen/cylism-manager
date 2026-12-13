@@ -38,6 +38,7 @@ func TestProductLifecycleAPIContracts(t *testing.T) {
 	r.POST("/products/:id/lifecycle/:kind", h.SaveLifecycle)
 	r.PUT("/products/:id/lifecycle/:kind/:recordID", h.SaveLifecycle)
 	r.DELETE("/products/:id/lifecycle/tasks/:recordID", h.DeleteTask)
+	r.DELETE("/products/:id/lifecycle/versions/:recordID", h.DeleteVersion)
 	r.DELETE("/products/:id/lifecycle/task-groups/:recordID", h.DeleteTaskGroup)
 	r.GET("/products/:id/distributions/:recordID/events", h.DistributionEvents)
 	request := func(method, path, body, user string) *httptest.ResponseRecorder {
@@ -49,6 +50,21 @@ func TestProductLifecycleAPIContracts(t *testing.T) {
 		r.ServeHTTP(res, req)
 		return res
 	}
+	t.Run("delete an individual version", func(t *testing.T) {
+		version := model.ProductVersion{ProductID: p.ID, Name: "0.4.0", Status: "completed"}
+		if err := s.DB().Create(&version).Error; err != nil {
+			t.Fatal(err)
+		}
+		path := fmt.Sprintf("/products/%d/lifecycle/versions/%d", p.ID, version.ID)
+		for _, check := range []struct {
+			user string
+			code int
+		}{{"", 401}, {"other", 404}, {"owner", 200}, {"owner", 404}} {
+			if response := request("DELETE", path, "", check.user); response.Code != check.code {
+				t.Fatalf("delete as %q: %d %s", check.user, response.Code, response.Body)
+			}
+		}
+	})
 	t.Run("distribution environment and deployment contracts", func(t *testing.T) {
 		project := model.Project{OwnerID: 1, Name: "release project", Slug: "release-project"}
 		if err := s.DB().Create(&project).Error; err != nil {

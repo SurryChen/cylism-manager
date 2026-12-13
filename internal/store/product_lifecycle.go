@@ -429,6 +429,41 @@ func (s *Store) SaveProductVersion(ownerID uint, version *model.ProductVersion) 
 	})
 }
 
+// DeleteProductVersion removes the Manager record and detaches its references
+// while preserving the underlying tasks, deployments and distribution history.
+func (s *Store) DeleteProductVersion(ownerID, productID, versionID uint) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := ownedProduct(tx, ownerID, productID); err != nil {
+			return err
+		}
+		var version model.ProductVersion
+		if err := tx.Where("id = ? AND product_id = ?", versionID, productID).First(&version).Error; err != nil {
+			return err
+		}
+		var taskIDs []uint
+		linkedTasks := tx.Model(&model.ProductVersionTask{}).Select("task_id").Where("version_id = ?", versionID)
+		if err := tx.Model(&model.ProductTask{}).Where("product_id = ? AND (version_id = ? OR id IN (?))", productID, versionID, linkedTasks).Pluck("id", &taskIDs).Error; err != nil {
+			return err
+		}
+		for _, link := range []any{&model.ProductVersionTask{}, &model.ProductVersionDeployment{}, &model.ProductVersionPlatformRelease{}} {
+			if err := tx.Where("version_id = ?", versionID).Delete(link).Error; err != nil {
+				return err
+			}
+		}
+		if err := refreshProductTaskPrimaryVersions(tx, productID, taskIDs); err != nil {
+			return err
+		}
+		if err := tx.Model(&model.ProductDistribution{}).Where("product_id = ? AND version_id = ?", productID, versionID).Updates(map[string]any{
+			"version_id":       0,
+			"platform_version": gorm.Expr("COALESCE(NULLIF(platform_version, ''), ?)", version.Name),
+			"revision":         gorm.Expr("revision + 1"),
+		}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&version).Error
+	})
+}
+
 func saveProductVersionTasks(tx *gorm.DB, version *model.ProductVersion) error {
 	ids := version.TaskIDs
 	slices.Sort(ids)
@@ -466,11 +501,15 @@ func saveProductVersionTasks(tx *gorm.DB, version *model.ProductVersion) error {
 		}
 		changed = append(changed, id)
 	}
-	if len(changed) == 0 {
+	return refreshProductTaskPrimaryVersions(tx, version.ProductID, changed)
+}
+
+func refreshProductTaskPrimaryVersions(tx *gorm.DB, productID uint, taskIDs []uint) error {
+	if len(taskIDs) == 0 {
 		return nil
 	}
 	primary := gorm.Expr("(SELECT MIN(version_id) FROM product_version_tasks WHERE task_id = product_tasks.id)")
-	return tx.Model(&model.ProductTask{}).Where("product_id = ? AND id IN ?", version.ProductID, changed).
+	return tx.Model(&model.ProductTask{}).Where("product_id = ? AND id IN ?", productID, taskIDs).
 		Updates(map[string]any{"version_id": primary, "revision": gorm.Expr("revision + 1")}).Error
 }
 

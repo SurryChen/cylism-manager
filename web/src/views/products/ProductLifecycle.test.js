@@ -6,8 +6,8 @@ import LifecycleEditor from './LifecycleEditor.vue'
 import ProductTaskBoard from './ProductTaskBoard.vue'
 import { deploymentCount, deploymentPath } from './lifecycle-utils.js'
 import { localDate } from '../../utils/formatters.js'
-const mocks = vi.hoisted(() => ({ page: vi.fn(), options: vi.fn(), save: vi.fn(), remove: vi.fn(), removeGroup: vi.fn(), events: vi.fn(), import: vi.fn(), bindings: vi.fn(), revisions: vi.fn(), releaseDate: vi.fn(), connection: vi.fn(), bind: vi.fn() }))
-vi.mock('../../api/product-lifecycle.js', () => ({ getLifecyclePage: mocks.page, getLifecycleOptions: mocks.options, saveLifecycleRecord: mocks.save, deleteProductTask: mocks.remove, deleteProductTaskGroup: mocks.removeGroup, getDistributionEvents: mocks.events, importProductNextAction: mocks.import }))
+const mocks = vi.hoisted(() => ({ page: vi.fn(), options: vi.fn(), save: vi.fn(), remove: vi.fn(), removeVersion: vi.fn(), removeGroup: vi.fn(), events: vi.fn(), import: vi.fn(), bindings: vi.fn(), revisions: vi.fn(), releaseDate: vi.fn(), connection: vi.fn(), bind: vi.fn() }))
+vi.mock('../../api/product-lifecycle.js', () => ({ getLifecyclePage: mocks.page, getLifecycleOptions: mocks.options, saveLifecycleRecord: mocks.save, deleteProductTask: mocks.remove, deleteProductVersion: mocks.removeVersion, deleteProductTaskGroup: mocks.removeGroup, getDistributionEvents: mocks.events, importProductNextAction: mocks.import }))
 vi.mock('../../api/github.js', () => ({ getGitHubBindings: mocks.bindings, getGitHubRevisions: mocks.revisions, getGitHubReleaseDate: mocks.releaseDate, getGitHubConnection: mocks.connection, bindGitHubRepository: mocks.bind }))
 const product = { id: 7, name: 'App', channels: [{ id: 9, platform: 'app_store' }] }
 const mountPage = kind => mount(ProductLifecycle, { props: { product, kind }, global: { stubs: { Teleport: true, RouterLink: { template: '<a><slot /></a>' } } } })
@@ -28,6 +28,29 @@ beforeEach(() => {
  mocks.releaseDate.mockResolvedValue({ published_at: null })
 })
 describe('product lifecycle workflows', () => {
+ it('deletes a version after confirmation and refreshes the version list', async () => {
+   mocks.page.mockResolvedValue({ items: [{ id: 3, name: '0.4.0' }], total: 1 })
+   const page = mountPage('versions')
+   try {
+     await flushPromises()
+     await page.get('[aria-label="编辑版本"]').trigger('click')
+     await flushPromises()
+     await page.findAll('button').find(button => button.text() === '删除版本').trigger('click')
+     const confirm = page.get('[data-testid="confirm-dialog-confirm"]')
+     expect(page.text()).toContain('确认删除 Manager 中的版本“0.4.0”')
+     expect(mocks.removeVersion).not.toHaveBeenCalled()
+
+     mocks.page.mockResolvedValue({ items: [], total: 0 })
+     await confirm.trigger('click')
+     await flushPromises()
+     expect(mocks.removeVersion).toHaveBeenCalledWith(7, 3)
+     expect(page.text()).not.toContain('0.4.0')
+     expect(page.emitted('changed')).toHaveLength(1)
+   } finally {
+     page.unmount()
+   }
+ })
+
  it('binds an external public GitHub repository without a connected app', async () => {
    mocks.bindings.mockResolvedValue([])
    mocks.connection.mockResolvedValue(null)

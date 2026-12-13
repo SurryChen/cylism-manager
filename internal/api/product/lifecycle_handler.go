@@ -1,6 +1,7 @@
 package productapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	shared "github.com/cylism/cylism-manager/internal/api/shared"
 	"github.com/cylism/cylism-manager/internal/model"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type LifecycleRepository interface {
@@ -27,6 +29,7 @@ type LifecycleRepository interface {
 	SaveProductTaskGroup(uint, *model.ProductTaskGroup) error
 	DeleteProductTaskGroup(uint, uint, uint) error
 	SaveProductVersion(uint, *model.ProductVersion) error
+	DeleteProductVersion(uint, uint, uint) error
 	SaveProductDistribution(uint, *model.ProductDistribution) error
 	SaveProductReleaseUnit(uint, *model.ProductReleaseUnit) error
 	DeleteProductReleaseUnit(uint, uint, uint) error
@@ -457,6 +460,27 @@ func (h *Handler) DeleteReleaseUnit(c *gin.Context) {
 	}
 	if err := h.repository.DeleteProductReleaseUnit(shared.UserID(c), id, unitID); err != nil {
 		respondError(c, err)
+		return
+	}
+	shared.Success(c, nil)
+}
+
+func (h *Handler) DeleteVersion(c *gin.Context) {
+	id, ok := lifecycleID(c)
+	if !ok {
+		return
+	}
+	versionID, err := shared.ParsePositiveID(c.Param("recordID"))
+	if err != nil {
+		shared.BadRequest(c, "版本 ID 无效")
+		return
+	}
+	if err := h.repository.DeleteProductVersion(shared.UserID(c), id, versionID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			shared.NotFound(c, "版本不存在或无权访问")
+		} else {
+			respondError(c, err)
+		}
 		return
 	}
 	shared.Success(c, nil)

@@ -95,7 +95,7 @@
       </fieldset>
     </form>
     <template #actions>
-      <button v-if="kind === 'tasks' && form.id" type="button" class="btn btn-danger task-editor-remove" :disabled="busy" @click="emit('remove', record)">删除事项</button>
+      <button v-if="form.id && (kind === 'tasks' || kind === 'versions')" type="button" class="btn btn-danger lifecycle-editor-remove" :disabled="busy" @click="emit('remove', record)">删除{{ noun }}</button>
       <button class="btn" :disabled="busy" @click="$emit('close')">取消</button>
       <button class="btn btn-primary" :disabled="busy || releaseDate.loading.value" type="submit" :form="formID">{{ busy ? '保存中...' : releaseDate.loading.value ? '读取发版日期…' : `保存${noun}` }}</button>
     </template>
@@ -278,5 +278,5 @@ function submit() {
 .version-association-body :deep(.empty-state) { min-height: 72px; }
 .version-deployment-tools { display: flex; align-items: center; gap: var(--space-8); }
 .version-deployment-tools > input { min-width: 0; }
-.task-editor-remove { margin-right: auto; }
+.lifecycle-editor-remove { margin-right: auto; }
 </style>

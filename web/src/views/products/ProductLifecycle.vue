@@ -103,10 +103,11 @@
       <div v-if="recordCountOnly && resource.total.value" class="product-list-count lifecycle-list-count cell-secondary" :class="{ 'version-list-count': kind === 'versions' }" aria-live="polite">共 {{ resource.total.value }} 条</div>
       <ResourcePagination :resource="resource" :label="`${noun}分页`" :hide-single-page="kind === 'tasks' || recordCountOnly" />
     </SurfaceCard>
-    <LifecycleEditor :open="editorOpen" :busy="busy" :kind="kind" :record="editing" :product-id="product.id" :versions="versions" :channels="product.channels || []" :release-units="releaseUnits" :environments="environments" :groups="taskGroups || []" @close="editorOpen = false" @save="save" @remove="confirmTaskRemoval" @error="error = $event" />
+    <LifecycleEditor :open="editorOpen" :busy="busy" :kind="kind" :record="editing" :product-id="product.id" :versions="versions" :channels="product.channels || []" :release-units="releaseUnits" :environments="environments" :groups="taskGroups || []" @close="editorOpen = false" @save="save" @remove="confirmEditorRemoval" @error="error = $event" />
     <ReleaseUnitManager v-if="kind === 'versions'" :open="unitsOpen" :product="product" @close="unitsOpen = false" @updated="updateUnits" @error="error = $event" />
     <ProductGitHubRepositories v-if="kind === 'versions' && repositoriesOpen" :open="repositoriesOpen" :product-id="product.id" :units="releaseUnits" @close="repositoriesOpen = false" />
     <ConfirmDialog teleport :open="Boolean(taskToDelete)" title="删除事项" :message="`确认删除事项“${taskToDelete?.title || ''}”？`" :busy="busy" confirm-text="删除" @cancel="taskToDelete = null" @confirm="removeTask" />
+    <ConfirmDialog teleport :open="Boolean(versionToDelete)" title="删除版本" :message="`确认删除 Manager 中的版本“${versionToDelete?.name || ''}”？事项、部署和发行记录将解除关联并保留，GitHub Tag 和镜像仍可使用。`" :busy="busy" confirm-text="删除" @cancel="versionToDelete = null" @confirm="removeVersion" />
     <BaseModal teleport :open="Boolean(detailVersion)" :title="`版本详情 · ${detailVersion?.name || ''}`" size="large" @close="detailVersion = null">
       <dl v-if="detailVersion" class="product-detail-list">
         <div v-if="releaseUnits.length"><dt>发布端</dt><dd>{{ releaseUnitName(releaseUnits, detailVersion.release_unit_id) }}</dd></div>
@@ -174,7 +175,7 @@ import ReleaseUnitManager from './ReleaseUnitManager.vue'
 import ProductGitHubRepositories from './ProductGitHubRepositories.vue'
 import WeChatChannelSettings from './WeChatChannelSettings.vue'
 import { weChatChannels } from '../../api/wechat.js'
-import { getLifecyclePage, getLifecycleOptions, getDistributionEvents, saveLifecycleRecord, deleteProductTask, importProductNextAction } from '../../api/product-lifecycle.js'
+import { getLifecyclePage, getLifecycleOptions, getDistributionEvents, saveLifecycleRecord, deleteProductTask, deleteProductVersion, importProductNextAction } from '../../api/product-lifecycle.js'
 import { usePaginatedResource } from '../../composables/usePaginatedResource.js'
 import { PAGE_SIZE_OPTIONS } from '../../composables/usePagination.js'
 import { labelFor, platforms, dateOnly } from './product-utils.js'
@@ -196,6 +197,7 @@ const environments = computed(() => (props.product.projects || []).flatMap(proje
 const keyword = ref(''), status = ref(''), versionID = ref(props.initialVersionId), versions = ref([]), optionsLoading = ref(false), optionsError = ref(''), busy = ref(false), error = ref(''), editorOpen = ref(false), editing = ref(null), historyRecord = ref(null), deploymentVersion = ref(null)
 const detailVersion = ref(null)
 const taskToDelete = ref(null)
+const versionToDelete = ref(null)
 const taskGroups = ref(undefined)
 const taskView = ref(props.initialVersionId ? 'list' : 'board')
 const boardRevision = ref(0)
@@ -259,6 +261,14 @@ function confirmTaskRemoval(task) {
   editorOpen.value = false
   taskToDelete.value = task
 }
+function confirmEditorRemoval(record) {
+  if (props.kind === 'versions') {
+    editorOpen.value = false
+    versionToDelete.value = record
+  } else {
+    confirmTaskRemoval(record)
+  }
+}
 async function updateTaskGroups() {
   await loadOptions()
   await refreshTasks()
@@ -307,6 +317,20 @@ async function removeTask() {
     busy.value = false
   }
 }
+async function removeVersion() {
+  if (busy.value || !versionToDelete.value) return
+  busy.value = true
+  try {
+    await deleteProductVersion(props.product.id, versionToDelete.value.id)
+    versionToDelete.value = null
+    await Promise.all([resource.refresh(), loadOptions()])
+    emit('changed')
+  } catch (cause) {
+    error.value = cause.message
+  } finally {
+    busy.value = false
+  }
+}
 async function importAction() { busy.value = true; try { await importProductNextAction(props.product.id); await refreshTasks(); emit('changed') } catch (cause) { error.value = cause.message } finally { busy.value = false } }
 function showHistory(row) { history.reset(); historyRecord.value = row; void history.load() }
 function showDeployments(row) {
@@ -323,7 +347,7 @@ watch(unitID, () => { if (versionID.value && !filteredVersionOptions.value.some(
 watch([keyword, status, versionID, audience, unitID], () => { if (!boardView.value) void load() })
 watch(taskView, value => { if (props.kind === 'tasks' && value === 'list') void load() })
 watch(() => props.initialVersionId, value => { versionID.value = value; if (value) { taskView.value = 'list'; distributionFiltersOpen.value = true } })
-watch([() => props.product.id, () => props.kind], () => { detailVersion.value = null; taskToDelete.value = null; repositoriesOpen.value = false; resource.reset(); if (!boardView.value) void load(); void loadOptions() }, { immediate: true })
+watch([() => props.product.id, () => props.kind], () => { detailVersion.value = null; taskToDelete.value = null; versionToDelete.value = null; repositoriesOpen.value = false; resource.reset(); if (!boardView.value) void load(); void loadOptions() }, { immediate: true })
 let missingChannelRefresh = ''
 watch(() => {
   if (props.kind !== 'distributions') return ''

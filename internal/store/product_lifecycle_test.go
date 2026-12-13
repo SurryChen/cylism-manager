@@ -18,6 +18,77 @@ func lifecycleProduct(t *testing.T, s *Store, owner uint, name string) model.Pro
 	return p
 }
 
+func TestDeleteProductVersionPreservesRelatedRecords(t *testing.T) {
+	s := setupTestDB(t)
+	product := lifecycleProduct(t, s, 1, "version removal")
+	other := lifecycleProduct(t, s, 1, "other product")
+	create := func(record any) {
+		t.Helper()
+		if err := s.DB().Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	version := model.ProductVersion{ProductID: product.ID, Name: "0.4.0", Status: "completed"}
+	survivingVersion := model.ProductVersion{ProductID: product.ID, Name: "0.5.0", Status: "completed"}
+	create(&version)
+	create(&survivingVersion)
+	task := model.ProductTask{ProductID: product.ID, Title: "Shared task", VersionID: &version.ID}
+	legacyTask := model.ProductTask{ProductID: product.ID, Title: "Legacy primary link", VersionID: &version.ID}
+	create(&task)
+	create(&legacyTask)
+	create(&model.ProductVersionTask{TaskID: task.ID, VersionID: version.ID})
+	create(&model.ProductVersionTask{TaskID: task.ID, VersionID: survivingVersion.ID})
+	release := model.Release{ApplicationID: 1, Sequence: 1, Version: version.Name}
+	platformRelease := model.PlatformRelease{}
+	create(&release)
+	create(&platformRelease)
+	create(&model.ProductVersionDeployment{VersionID: version.ID, ReleaseID: release.ID})
+	create(&model.ProductVersionPlatformRelease{VersionID: version.ID, ReleaseID: platformRelease.ID})
+	distribution := model.ProductDistribution{ProductID: product.ID, VersionID: version.ID, ChannelID: product.Channels[0].ID, PlatformVersion: "4.0", Status: "published"}
+	create(&distribution)
+	event := model.ProductDistributionEvent{DistributionID: distribution.ID, Status: "published", PlatformVersion: distribution.PlatformVersion}
+	create(&event)
+
+	if err := s.DeleteProductVersion(1, other.ID, version.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("wrong product: %v", err)
+	}
+	if err := s.DeleteProductVersion(1, product.ID, version.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB().First(&model.ProductVersion{}, version.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("version still exists: %v", err)
+	}
+	for _, link := range []any{&model.ProductVersionTask{}, &model.ProductVersionDeployment{}, &model.ProductVersionPlatformRelease{}} {
+		var count int64
+		if err := s.DB().Model(link).Where("version_id = ?", version.ID).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("stale association %T: count=%d err=%v", link, count, err)
+		}
+	}
+	for _, check := range []struct {
+		id     uint
+		record any
+	}{
+		{survivingVersion.ID, &model.ProductVersion{}},
+		{release.ID, &model.Release{}},
+		{platformRelease.ID, &model.PlatformRelease{}},
+		{event.ID, &model.ProductDistributionEvent{}},
+	} {
+		if err := s.DB().First(check.record, check.id).Error; err != nil {
+			t.Fatalf("lost related %T: %v", check.record, err)
+		}
+	}
+	if err := s.DB().First(&task, task.ID).Error; err != nil || task.VersionID == nil || *task.VersionID != survivingVersion.ID || task.Revision != 2 {
+		t.Fatalf("shared task: %+v %v", task, err)
+	}
+	if err := s.DB().First(&legacyTask, legacyTask.ID).Error; err != nil || legacyTask.VersionID != nil || legacyTask.Revision != 2 {
+		t.Fatalf("legacy task: %+v %v", legacyTask, err)
+	}
+	if err := s.DB().First(&distribution, distribution.ID).Error; err != nil || distribution.VersionID != 0 ||
+		distribution.PlatformVersion != "4.0" || distribution.Status != "published" || distribution.Revision != 2 {
+		t.Fatalf("distribution: %+v %v", distribution, err)
+	}
+}
+
 func TestProductReleaseUnitChannelAndVersionHistory(t *testing.T) {
 	s := setupTestDB(t)
 	product := lifecycleProduct(t, s, 1, "multi-platform")
