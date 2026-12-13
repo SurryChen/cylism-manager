@@ -100,6 +100,8 @@ type ApplicationManagementRepository interface {
 	UpdateApplicationEndpoint(*model.ApplicationEndpoint) error
 	DeleteApplicationEndpoint(uint, uint) error
 	CountApplicationEndpointRoute(uint, string, uint) (int64, error)
+	ListManagedDomainEndpoints(uint) ([]model.ApplicationEndpoint, error)
+	CommitManagedDomainTransfer(model.ManagedDomain, model.Application, []model.ApplicationEndpoint, []model.ApplicationEndpoint) error
 }
 
 // ReleaseRepository contains the durable state transitions used by the

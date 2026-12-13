@@ -410,6 +410,11 @@ func (h *DomainHandler) ImportCertificate(c *gin.Context) {
 }
 
 func (h *DomainHandler) Update(c *gin.Context) {
+	unlock, ok := lockManagedDomainMutation(c)
+	if !ok {
+		return
+	}
+	defer unlock()
 	id, err := apiShared.ParsePositiveID(strings.TrimSpace(c.Param("id")))
 	if err != nil {
 		apiShared.BadRequest(c, "域名 ID 无效")
@@ -491,6 +496,11 @@ func (h *DomainHandler) Update(c *gin.Context) {
 }
 
 func (h *DomainHandler) RetryCertificate(c *gin.Context) {
+	unlock, ok := lockManagedDomainMutation(c)
+	if !ok {
+		return
+	}
+	defer unlock()
 	domain, ok := h.managedDomain(c)
 	if !ok {
 		return
@@ -540,6 +550,11 @@ func (h *DomainHandler) ListOperations(c *gin.Context) {
 }
 
 func (h *DomainHandler) Delete(c *gin.Context) {
+	unlock, ok := lockManagedDomainMutation(c)
+	if !ok {
+		return
+	}
+	defer unlock()
 	domain, ok := h.managedDomain(c)
 	if !ok {
 		return
@@ -603,6 +618,19 @@ func (h *DomainHandler) Delete(c *gin.Context) {
 		return
 	}
 	apiShared.Success(c, gin.H{"id": domain.ID})
+}
+
+func lockManagedDomainMutation(c *gin.Context) (func(), bool) {
+	id, err := apiShared.ParsePositiveID(strings.TrimSpace(c.Param("id")))
+	if err != nil {
+		apiShared.BadRequest(c, "域名 ID 无效")
+		return nil, false
+	}
+	unlock, ok := networkservice.TryLockManagedDomain(id)
+	if !ok {
+		apiShared.Conflict(c, "域名已有操作正在执行")
+	}
+	return unlock, ok
 }
 
 func (h *DomainHandler) managedDomain(c *gin.Context) (*model.ManagedDomain, bool) {

@@ -432,6 +432,11 @@ func (h *DomainHandler) failDNS(domain *model.ManagedDomain, err error) error {
 }
 
 func (h *DomainHandler) RetryDNS(c *gin.Context) {
+	unlock, ok := lockManagedDomainMutation(c)
+	if !ok {
+		return
+	}
+	defer unlock()
 	domain, ok := h.managedDomain(c)
 	if !ok {
 		return

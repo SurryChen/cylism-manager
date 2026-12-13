@@ -67,6 +67,7 @@ func (h *ApplicationHandler) CreateApplicationEndpoint(c *gin.Context) {
 		return
 	}
 	defer unlock()
+	defer applicationservice.LockEndpointReconciliation()()
 	app, err := h.queries.GetApplication(applicationID)
 	if err != nil {
 		apiShared.NotFound(c, "应用不存在")
@@ -132,6 +133,7 @@ func (h *ApplicationHandler) UpdateApplicationEndpoint(c *gin.Context) {
 		return
 	}
 	defer unlock()
+	defer applicationservice.LockEndpointReconciliation()()
 	app, err := h.queries.GetApplication(applicationID)
 	if err != nil {
 		apiShared.NotFound(c, "应用不存在")
@@ -212,6 +214,7 @@ func (h *ApplicationHandler) DeleteApplicationEndpoint(c *gin.Context) {
 		return
 	}
 	defer unlock()
+	defer applicationservice.LockEndpointReconciliation()()
 	app, err := h.queries.GetApplication(applicationID)
 	if err != nil {
 		apiShared.NotFound(c, "应用不存在")

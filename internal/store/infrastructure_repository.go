@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/cylism/cylism-manager/internal/model"
@@ -278,6 +279,52 @@ func (s *Store) UpdateManagedDomain(domain *model.ManagedDomain) error {
 
 func (s *Store) DeleteManagedDomain(id uint) error {
 	return s.db.Delete(&model.ManagedDomain{}, id).Error
+}
+
+func (s *Store) ListManagedDomainEndpoints(domainID uint) ([]model.ApplicationEndpoint, error) {
+	var endpoints []model.ApplicationEndpoint
+	err := s.db.Where("domain_id = ?", domainID).Order("id").Find(&endpoints).Error
+	return endpoints, err
+}
+
+// CommitManagedDomainTransfer keeps the DNS records and certificate names on
+// the existing domain, and moves all of its bindings in the same transaction.
+func (s *Store) CommitManagedDomainTransfer(domain model.ManagedDomain, target model.Application, previous, next []model.ApplicationEndpoint) error {
+	if len(next) == 0 || (len(previous) != 0 && len(previous) != len(next)) {
+		return fmt.Errorf("域名迁移入口数量无效")
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.ManagedDomain{}).
+			Where("id = ? AND environment_id = ? AND updated_at = ?", domain.ID, domain.EnvironmentID, domain.UpdatedAt).
+			Updates(map[string]interface{}{"environment_id": target.EnvironmentID, "namespace": target.Environment.Namespace})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return fmt.Errorf("域名配置已变更，请刷新后重试")
+		}
+		var current []model.ApplicationEndpoint
+		if err := tx.Where("domain_id = ?", domain.ID).Order("id").Find(&current).Error; err != nil {
+			return err
+		}
+		if len(current) != len(previous) {
+			return fmt.Errorf("域名绑定已变更，请刷新后重试")
+		}
+		for i, entry := range current {
+			if entry.ID != previous[i].ID || !entry.UpdatedAt.Equal(previous[i].UpdatedAt) {
+				return fmt.Errorf("域名绑定已变更，请刷新后重试")
+			}
+		}
+		if len(previous) == 0 {
+			return tx.Create(&next[0]).Error
+		}
+		for _, entry := range next {
+			if err := tx.Model(&entry).Select("ApplicationID", "ServicePort", "Protocol", "TLSSecretName", "UpdatedAt").Updates(&entry).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) CreatePersistentVolumeMigration(migration *model.PersistentVolumeMigration) error {

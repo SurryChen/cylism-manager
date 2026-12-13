@@ -61,6 +61,7 @@ func registerApplicationRoutes(r *gin.Engine, apiGroup *gin.RouterGroup, h *appl
 	applications.DELETE("/:id/deployment-templates/:templateID", h.DeleteDeploymentTemplate)
 	applications.POST("/:id/deployment-templates/:templateID/default", h.SetDefaultDeploymentTemplate)
 	applications.GET("/:id/endpoints", h.ListApplicationEndpoints)
+	applications.POST("/:id/domain-transfer", h.HandleApplication((*applicationapi.ApplicationHandler).TransferManagedDomain))
 	applications.POST("/:id/endpoints", h.HandleApplication((*applicationapi.ApplicationHandler).CreateApplicationEndpoint))
 	applications.PUT("/:id/endpoints/:endpointID", h.HandleApplication((*applicationapi.ApplicationHandler).UpdateApplicationEndpoint))
 	applications.DELETE("/:id/endpoints/:endpointID", h.HandleApplication((*applicationapi.ApplicationHandler).DeleteApplicationEndpoint))

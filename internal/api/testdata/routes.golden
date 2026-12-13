@@ -397,6 +397,7 @@ POST /api/applications/:id/deployment-templates/:templateID/default
 POST /api/applications/:id/deployment-templates/:templateID/files/inspect
 POST /api/applications/:id/deployment-templates/:templateID/secrets/inspect
 POST /api/applications/:id/deployments
+POST /api/applications/:id/domain-transfer
 POST /api/applications/:id/endpoints
 POST /api/applications/:id/integration-handoffs
 POST /api/applications/:id/releases

@@ -28,6 +28,12 @@ export function adoptCloudDomain(body, options) { return post('/domains/adopt', 
 export function cutoverManagedDomain(id, options) { return post(`/domains/${segment(id)}/cutover`, undefined, options) }
 export function restoreManagedDomain(id, options) { return post(`/domains/${segment(id)}/restore`, undefined, options) }
 export function retryManagedDomainDNS(id, options) { return post(`/domains/${segment(id)}/dns`, undefined, options) }
+export function transferManagedDomain(applicationID, domainID, sourceEnvironmentID, options) {
+  return post(`/applications/${segment(applicationID)}/domain-transfer`, {
+    domain_id: domainID,
+    source_environment_id: sourceEnvironmentID,
+  }, options)
+}
 export function createManagedDomain(body, options) { return post('/domains', body, options) }
 export function updateManagedDomain(id, body, options) { return put(`/domains/${segment(id)}`, body, options) }
 export function importManagedDomainCertificate(body, options) { return post('/domains/import', body, options) }

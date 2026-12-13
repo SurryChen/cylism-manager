@@ -144,6 +144,11 @@ func (h *DomainHandler) AdoptCloudDomain(c *gin.Context) {
 }
 
 func (h *DomainHandler) CutoverAdoptedDomain(c *gin.Context) {
+	unlock, ok := lockManagedDomainMutation(c)
+	if !ok {
+		return
+	}
+	defer unlock()
 	domain, ok := h.managedDomain(c)
 	if !ok {
 		return
@@ -180,6 +185,11 @@ func (h *DomainHandler) CutoverAdoptedDomain(c *gin.Context) {
 }
 
 func (h *DomainHandler) RestoreAdoptedDomain(c *gin.Context) {
+	unlock, ok := lockManagedDomainMutation(c)
+	if !ok {
+		return
+	}
+	defer unlock()
 	domain, ok := h.managedDomain(c)
 	if !ok {
 		return

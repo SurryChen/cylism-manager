@@ -162,3 +162,7 @@ func NewKubernetesAdapter(client *k8sclient.Client) KubernetesAdapter {
 func (d *kubernetesDependencies) namespaceMaintenance() namespaceMaintenanceMover {
 	return d.namespaceMover
 }
+
+func (d *kubernetesDependencies) domainTransfer() domainTransferKubernetes {
+	return d.namespaceMover
+}

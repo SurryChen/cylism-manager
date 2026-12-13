@@ -66,6 +66,7 @@ func setupApplicationRouter(clients ...*k8sclient.Client) (*gin.Engine, *store.S
 		applications.DELETE("/:id/deployment-templates/:templateID", h.DeleteDeploymentTemplate)
 		applications.POST("/:id/deployment-templates/:templateID/default", h.SetDefaultDeploymentTemplate)
 		applications.GET("/:id/endpoints", h.ListApplicationEndpoints)
+		applications.POST("/:id/domain-transfer", h.TransferManagedDomain)
 		applications.POST("/:id/endpoints", h.CreateApplicationEndpoint)
 		applications.PUT("/:id/endpoints/:endpointID", h.UpdateApplicationEndpoint)
 		applications.DELETE("/:id/endpoints/:endpointID", h.DeleteApplicationEndpoint)

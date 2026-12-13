@@ -95,6 +95,44 @@ describe('Domains view', () => {
     wrapper.unmount()
   })
 
+  it('waits for the destination certificate and opens the transferred endpoint after one confirmation', async () => {
+    vi.useFakeTimers()
+    const source = { id: 2, name: 'testing', project_id: 1, cluster_id: 7 }
+    const target = { id: 3, name: 'production', project_id: 1, cluster_id: 7 }
+    api.get.mockImplementation(async path => {
+      if (path === '/domains?environment_id=2') return [{
+        id: 1, hostname: 'ai.example.com', environment_id: 2, certificate_name: 'ai-cert',
+        namespace: 'ai-testing', enabled: true, certificate: { status: 'Ready' },
+      }]
+      if (path === '/projects') return [{ id: 1, environments: [source, target] }]
+      if (path === '/applications?project_id=1') return [{ id: 42, environment_id: 3, environment: target, name: 'ai' }]
+      return []
+    })
+    api.post.mockResolvedValueOnce({ status: 'waiting_certificate' }).mockResolvedValueOnce({ status: 'completed' })
+    const wrapper = mount(Domains, { global: { stubs: { teleport: true } } })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      await wrapper.findAll('.table-action-column button').find(button => button.text() === '迁移域名').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      await wrapper.findAll('button').find(button => button.text() === '确认迁移').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wrapper.get('[role=status]').text()).toContain('正在等待目标证书签发')
+      expect(api.post).toHaveBeenCalledTimes(1)
+      expect(push).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(api.post).toHaveBeenCalledTimes(2)
+      expect(api.post).toHaveBeenLastCalledWith('/applications/42/domain-transfer',
+        { domain_id: 1, source_environment_id: 2 }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+      expect(push).toHaveBeenCalledWith({ path: '/applications', query: {
+        project_id: 1, environment_id: 3, application_id: 42, tab: 'access',
+      } })
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('shows transient certificate states as issuing and refreshes them', async () => {
     vi.useFakeTimers()
     api.get.mockImplementation(path => {

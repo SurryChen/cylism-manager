@@ -102,6 +102,8 @@ type applicationManagementRepository interface {
 	UpdateApplicationEndpoint(*model.ApplicationEndpoint) error
 	DeleteApplicationEndpoint(uint, uint) error
 	CountApplicationEndpointRoute(uint, string, uint) (int64, error)
+	ListManagedDomainEndpoints(uint) ([]model.ApplicationEndpoint, error)
+	CommitManagedDomainTransfer(model.ManagedDomain, model.Application, []model.ApplicationEndpoint, []model.ApplicationEndpoint) error
 }
 
 type applicationResourceRepository interface {

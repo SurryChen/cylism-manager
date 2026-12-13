@@ -19,6 +19,12 @@
 3. 变更域名配置后，确认实际启用的 Ingress 已同步。
 4. 对无归属的历史域名，先补齐环境归属，再用于发布。
 
+### 跨环境迁移域名
+
+在来源环境的「访问入口 → 导入/申请域名」中，对已有受管域名点击「迁移域名」，选择同项目、同集群的目标应用并确认。目标应用需先上线并有可用的 Service。目标命名空间会使用 DNS-01 签发证书，现有入口在等待期间继续服务。请保留页面，证书就绪后 Manager 会自动解绑来源路由并绑定目标路由，沿用现有 DNS 记录。已解绑的域名可以从同一个入口迁移，默认绑定目标 Service 的首个 TCP 端口和 HTTPS 根路径。
+
+Ingress 生效期间可能短暂中断。切换失败时，Manager 会尝试恢复原入口。若证书仍在签发或页面提前关闭，可以回到原域名再次确认，继续使用已申请的证书。来源环境的证书会保留，以便需要时迁回。
+
 <figure class="documentation-screenshot">
   <img src="../assets/screenshots/application-delivery/domains-and-access.png" alt="域名与应用访问：受管域名、证书状态和入口" />
   <figcaption>域名与应用访问：受管域名、证书状态和入口。</figcaption>

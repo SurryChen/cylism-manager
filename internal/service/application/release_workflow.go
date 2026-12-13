@@ -481,6 +481,8 @@ func registryImageReference(endpoint, image string) (string, error) {
 }
 
 func (w *ReleaseWorkflow) syncApplicationEndpoints(ctx context.Context, app *model.Application, service ServiceSpec) error {
+	unlock := LockEndpointReconciliation()
+	defer unlock()
 	synchronizer, ok := w.applier.(endpointSynchronizer)
 	if !ok {
 		return fmt.Errorf("Kubernetes 入口同步器未初始化")

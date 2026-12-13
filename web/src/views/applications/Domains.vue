@@ -11,7 +11,7 @@
           <td>{{ domain.namespace || '未绑定' }}</td><td>{{ (domain.adoption_status === 'staged' || domain.adoption_status === 'restored' ? domain.original_dns_addresses : domain.dns_addresses)?.join('、') || '-' }}</td><td><span v-if="domain.cloud_connection_id" class="badge" :class="domain.dns_status === 'ready' ? 'badge-online' : 'badge-offline'">{{ adoptionLabel(domain) }}</span><span v-else>-</span><small v-if="domain.dns_error" class="cell-secondary">{{ domain.dns_error }}</small></td><td>{{ domain.issuer_ref || '-' }}</td>
           <td><span class="badge" :class="certificateClass(domain)">{{ certificateLabel(domain) }}</span><small v-if="certificateReason(domain)" class="cell-secondary">{{ certificateReason(domain) }}</small></td>
           <td>{{ domain.tls_secret_name || '-' }}</td><td>{{ formatDate(domain.certificate?.renewal_time) }}</td><td>{{ domain.application_count || 0 }}</td>
-          <TableActionCell><div class="btn-group"><button v-if="domain.adoption_status === 'staged' || domain.adoption_status === 'restored'" class="btn btn-sm btn-primary" :title="domain.certificate?.status !== 'Ready' ? '等待目标证书就绪' : !domain.application_count ? '请先绑定应用入口' : '切换到目标节点'" :disabled="domain.certificate?.status !== 'Ready' || !domain.application_count" @click="confirmCutover = domain">切换解析</button><button v-if="domain.adoption_status === 'active' || domain.adoption_status === 'cutover_failed'" class="btn btn-sm" @click="confirmRestore = domain">恢复原解析</button><button v-if="domain.cloud_connection_id && domain.dns_status !== 'ready' && !domain.adoption_status" class="btn btn-sm" @click="retryDNS(domain)">重试解析</button><button v-if="domain.namespace && domain.certificate_ownership !== 'imported'" class="btn btn-sm" @click="retry(domain)">重试签发</button><button v-if="domain.certificate_name" class="btn btn-sm" @click="openOperations(domain)">查看签发过程</button><button class="btn btn-sm" @click="openEdit(domain)">编辑</button><button class="btn btn-sm btn-danger" :disabled="domain.application_count > 0 || domain.adoption_status === 'active' || domain.adoption_status === 'cutover_failed'" @click="remove(domain)">删除</button></div></TableActionCell>
+          <TableActionCell><div class="btn-group"><button v-if="domain.adoption_status === 'staged' || domain.adoption_status === 'restored'" class="btn btn-sm btn-primary" :title="domain.certificate?.status !== 'Ready' ? '等待目标证书就绪' : !domain.application_count ? '请先绑定应用入口' : '切换到目标节点'" :disabled="domain.certificate?.status !== 'Ready' || !domain.application_count" @click="confirmCutover = domain">切换解析</button><button v-if="domain.adoption_status === 'active' || domain.adoption_status === 'cutover_failed'" class="btn btn-sm" @click="confirmRestore = domain">恢复原解析</button><button v-if="domain.cloud_connection_id && domain.dns_status !== 'ready' && !domain.adoption_status" class="btn btn-sm" @click="retryDNS(domain)">重试解析</button><button v-if="canTransfer(domain)" class="btn btn-sm" @click="transferDomain = domain">迁移域名</button><button v-if="domain.namespace && domain.certificate_ownership !== 'imported'" class="btn btn-sm" @click="retry(domain)">重试签发</button><button v-if="domain.certificate_name" class="btn btn-sm" @click="openOperations(domain)">查看签发过程</button><button class="btn btn-sm" @click="openEdit(domain)">编辑</button><button class="btn btn-sm btn-danger" :disabled="domain.application_count > 0 || domain.adoption_status === 'active' || domain.adoption_status === 'cutover_failed'" @click="remove(domain)">删除</button></div></TableActionCell>
         </tr>
       </tbody></DataTable></div>
       <EmptyState v-else :variant="loaded ? 'empty' : 'loading'" :message="loaded ? '暂无受管域名' : '加载中...'" />
@@ -53,6 +53,7 @@
 
     <ConfirmDialog :open="!!confirmCutover" title="切换域名解析" :message="confirmCutover ? `确认将 ${confirmCutover.hostname} 从 ${confirmCutover.original_dns_addresses?.join('、')} 切换到所选节点？请先确认目标应用已就绪。` : ''" confirm-text="切换解析" :busy="saving" @cancel="confirmCutover = null" @confirm="performCutover" />
     <ConfirmDialog :open="!!confirmRestore" title="恢复原解析" :message="confirmRestore ? `将 ${confirmRestore.hostname} 恢复到接管前地址 ${confirmRestore.original_dns_addresses?.join('、')}。` : ''" confirm-text="恢复解析" :busy="saving" @cancel="confirmRestore = null" @confirm="performRestore" />
+    <DomainTransferDialog v-if="transferDomain" :domain="transferDomain" :environments="transferProject?.environments || []" :project-id="transferProject?.id || 0" @close="transferDomain = null" @completed="openTransferredEndpoint" />
 
     <ErrorNoticeModal :open="Boolean(actionError)" :message="actionError" teleport @close="actionError = ''" />
   </div>
@@ -78,6 +79,7 @@ import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import { formatDateTime as formatDate } from '../../utils/formatters.js'
+import DomainTransferDialog from './DomainTransferDialog.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -87,6 +89,22 @@ const projectID = computed(() => Number(route.query.project_id) || 0)
 const environmentID = computed(() => Number(route.query.environment_id) || 0)
 const currentProject = computed(() => projects.value.find(project => project.id === projectID.value) || null)
 const currentEnvironment = computed(() => currentProject.value?.environments?.find(environment => environment.id === environmentID.value) || null)
+const transferDomain = ref(null)
+const transferProject = computed(() => projects.value.find(project => project.environments?.some(environment => environment.id === transferDomain.value?.environment_id)))
+function canTransfer(domain) {
+  return domain.enabled && domain.environment_id && domain.certificate_name && domain.certificate_ownership !== 'imported' &&
+    (!domain.adoption_status || domain.adoption_status === 'active')
+}
+function openTransferredEndpoint(application) {
+  const targetProjectID = transferProject.value?.id || application.management_project_id || application.project_id
+  transferDomain.value = null
+  router.push({ path: '/applications', query: {
+    project_id: targetProjectID,
+    environment_id: application.environment_id,
+    application_id: application.id,
+    tab: 'access',
+  } })
+}
 function environmentByID(id){ return projects.value.flatMap(project => project.environments || []).find(environment => environment.id === id) || null }
 const dnsConnections = ref([]), dnsNodes = ref([])
 const form = ref(blank())
