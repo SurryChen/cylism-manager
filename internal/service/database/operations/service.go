@@ -803,6 +803,9 @@ func (s *Service) reconcile(ctx context.Context, task *model.DatabaseOperation) 
 			}
 			latest.Status = "succeeded"
 			latest.PhaseName = "已完成"
+			if latest.Kind == "provision" {
+				latest.Result = "数据库和账号已就绪，上线模板已更新；发布此模板后，应用才会使用新连接。"
+			}
 			latest.EncryptedInput = ""
 			latest.CleanupPending = true
 			if e := tx.Where("task_id = ?", latest.ID).Delete(&model.DatabaseOperationLock{}).Error; e != nil {

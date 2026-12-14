@@ -206,6 +206,55 @@ func TestSuccessfulTaskRetriesCredentialCleanup(t *testing.T) {
 	}
 }
 
+func TestProvisionCompletionDoesNotKeepIntermediateProgressAsResult(t *testing.T) {
+	s, _ := testService(t)
+	project := model.Project{Name: "Personal", Slug: "personal", OwnerID: 1}
+	mustCreate(t, s, &project)
+	environment := model.Environment{ProjectID: project.ID, Name: "testing", Namespace: "personal-testing"}
+	mustCreate(t, s, &environment)
+	app := model.Application{Name: "cylism-ai", ProjectID: project.ID, EnvironmentID: environment.ID}
+	mustCreate(t, s, &app)
+	template := model.ApplicationDeploymentTemplate{
+		ApplicationID: app.ID, Name: "testing", Enabled: true, Spec: `{"image":"registry/app:1.0"}`,
+	}
+	mustCreate(t, s, &template)
+
+	input, err := json.Marshal(jobInput{Provision: &provisionInput{
+		ApplicationID: app.ID, TemplateID: template.ID, Prefix: "DATABASE",
+		DatabaseName: "cylism_ai", Username: "svc_cylism_ai", Password: "db-password",
+		AppHost: "mysql.internal", AppPort: 3306,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encryptedInput, err := security.Encrypt(s.key, string(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := model.DatabaseOperation{
+		Kind: "provision", Target: "instance:42", ClusterID: 1, NodeName: "worker",
+		Spec: `{"kind":"provision"}`, EncryptedInput: encryptedInput, Status: "queued",
+		Phase: 1, PhaseName: Phases("provision")[1],
+	}
+	mustCreate(t, s, &task)
+	s.execute = func(context.Context, *model.DatabaseOperation, Request) (bool, string, error) {
+		return true, "业务数据库和账号已就绪，正在写入上线模板", nil
+	}
+
+	s.Reconcile(context.Background())
+
+	completed := readTask(t, s, task.ID)
+	if completed.Status != "succeeded" || completed.PhaseName != "已完成" {
+		t.Fatalf("provision did not complete: %+v", completed)
+	}
+	if strings.Contains(completed.Result, "正在") || !strings.Contains(completed.Result, "上线模板已更新") {
+		t.Fatalf("completed task retained intermediate result %q", completed.Result)
+	}
+	if completed.Progress != "" {
+		t.Fatalf("completed task retained progress %q", completed.Progress)
+	}
+}
+
 func TestQueueEncryptsCredentialsAndLocksConflictingOperations(t *testing.T) {
 	s, _ := testService(t)
 	admin, _ := security.Encrypt(s.key, "admin-password")

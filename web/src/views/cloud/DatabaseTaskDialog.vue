@@ -10,15 +10,16 @@
   </BaseModal>
   <BaseModal :open="open && Boolean(selected)" :title="`任务 #${selected || ''} · ${detail ? kindLabel(detail.task.kind) : '详情'}`" size="large" teleport @close="$emit('close')">
     <div class="tasks-layout">
-      <div class="task-buttons detail-navigation"><button class="btn btn-sm" @click="back"><ArrowLeft :size="15" />返回任务列表</button><button class="icon-button" title="刷新任务详情" aria-label="刷新任务详情" @click="select(selected)"><RefreshCw :size="15" /></button></div>
+      <div class="task-buttons detail-navigation"><button class="btn btn-sm" @click="backFromDetails"><ArrowLeft :size="15" />{{ returnToProvision ? '返回数据库绑定' : '返回任务列表' }}</button><button class="icon-button" title="刷新任务详情" aria-label="刷新任务详情" @click="select(selected)"><RefreshCw :size="15" /></button></div>
       <EmptyState v-if="!detail" variant="loading" message="正在读取任务详情..." />
       <template v-else-if="detail">
         <div class="detail-heading"><strong>#{{ detail.task.id }} · {{ kindLabel(detail.task.kind) }}</strong><div class="task-buttons"><button v-if="['queued', 'running'].includes(detail.task.status)" class="btn btn-sm" :disabled="acting || detail.task.pause_requested" @click="control('pause')">{{ detail.task.pause_requested ? '等待检查点暂停' : '暂停' }}</button><button v-if="detail.task.status === 'paused'" class="btn btn-sm" :disabled="acting" @click="control('resume')">继续</button><button v-if="detail.task.kind === 'provision' && detail.task.status === 'failed'" class="btn btn-sm" :disabled="acting" @click="control('resume')">安全重试</button><button v-if="!['succeeded', 'cancelled', 'cancelling'].includes(detail.task.status) && !(detail.task.kind === 'provision' && detail.task.status === 'running')" class="btn btn-sm" :disabled="acting" @click="confirmCancel = true">终止</button></div></div>
         <ol class="phase-list"><li v-for="(phase, index) in detail.phases" :key="phase" :class="{ completed: index < detail.task.phase, current: index === detail.task.phase }"><span>{{ index < detail.task.phase ? '✓' : index + 1 }}</span>{{ phase }}</li></ol>
-        <p v-if="detail.task.progress" class="form-hint">{{ detail.task.progress }}</p>
+        <p v-if="detail.task.status !== 'succeeded' && detail.task.progress" class="form-hint">{{ detail.task.progress }}</p>
         <p v-if="detail.task.last_error" class="task-error">{{ detail.task.last_error }}</p>
         <p v-if="detail.snapshot_pvc" class="form-hint">快照 PVC：<code>{{ detail.snapshot_pvc }}</code>（{{ clusterName(detail.task.cluster_id) }} / cylism-databases）。任务结束后保留，可在存储页确认不再需要后清理。</p>
-        <div v-if="result" class="task-result"><strong>执行结果</strong><template v-if="result.schemas"><p>业务数据库：{{ schemaNames || '无' }}</p></template><p v-if="result.database_name">数据库：{{ result.database_name }} · 账号：{{ result.username }}</p><p v-if="result.version">版本：{{ result.version }} · {{ result.read_only ? '只读' : '可写' }}</p><p v-if="typeof result.io_running === 'boolean'">复制接收线程：{{ result.io_running ? '运行中' : '未运行' }}；执行线程：{{ result.sql_running ? '运行中' : '未运行' }}；延迟：{{ result.lag_seconds == null ? '未知' : `${result.lag_seconds} 秒` }}。这是本次检查结果。</p><p v-if="result.application_switch_required">快照已导入，仍需配置账号、切换应用并验证。</p></div>
+        <p v-if="detail.task.kind === 'provision' && detail.task.status === 'succeeded'" class="form-hint">数据库和账号已就绪，上线模板已更新。发布此模板后生效。</p>
+        <div v-else-if="result" class="task-result"><strong>执行结果</strong><template v-if="result.schemas"><p>业务数据库：{{ schemaNames || '无' }}</p></template><p v-if="result.database_name">数据库：{{ result.database_name }} · 账号：{{ result.username }}</p><p v-if="result.version">版本：{{ result.version }} · {{ result.read_only ? '只读' : '可写' }}</p><p v-if="typeof result.io_running === 'boolean'">复制接收线程：{{ result.io_running ? '运行中' : '未运行' }}；执行线程：{{ result.sql_running ? '运行中' : '未运行' }}；延迟：{{ result.lag_seconds == null ? '未知' : `${result.lag_seconds} 秒` }}。这是本次检查结果。</p><p v-if="result.application_switch_required">快照已导入，仍需配置账号、切换应用并验证。</p></div>
         <p v-else-if="detail.task.result && !detail.task.result.startsWith('{')" class="form-hint">{{ detail.task.result }}</p>
         <pre class="task-logs">{{ detail.logs.map(log => `${new Date(log.created_at).toLocaleString('zh-CN', { hour12: false })} ${log.message}`).join('\n') || '暂无阶段日志' }}</pre>
       </template>
@@ -43,7 +44,7 @@ import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import { usePolling } from '../../composables/usePolling.js'
 
-const props = defineProps({ open: Boolean, resource: { type: String, default: '' }, taskID: { type: Number, default: null }, resources: { type: Array, default: () => [] }, clusters: { type: Array, default: () => [] } })
+const props = defineProps({ open: Boolean, resource: { type: String, default: '' }, taskID: { type: Number, default: null }, returnToProvision: Boolean, resources: { type: Array, default: () => [] }, clusters: { type: Array, default: () => [] } })
 const emit = defineEmits(['close', 'updated'])
 const tasks = ref([]), total = ref(0), offset = ref(0), limit = ref(10), status = ref(''), detail = ref(null), selected = ref(null), loading = ref(false), acting = ref(false), error = ref(''), confirmCancel = ref(false)
 let generation = 0, selectionGeneration = 0
@@ -83,6 +84,7 @@ async function control(action) {
   finally { acting.value = false }
 }
 function back() { ++selectionGeneration; selected.value = null; detail.value = null; confirmCancel.value = false; load() }
+function backFromDetails() { if (props.returnToProvision) emit('close'); else back() }
 function changePage(value) { return load(value) }
 function changePageSize(value) { return load(1, value) }
 const polling = usePolling(load, { interval: 5000 })

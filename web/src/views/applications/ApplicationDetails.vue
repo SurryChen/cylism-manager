@@ -450,8 +450,8 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
       </section>
     </form></div><div class="modal-actions editor-actions"><span class="editor-save-hint">保存后需发布或滚动重启以生效</span><button type="button" class="btn" :disabled="saving" @click="closeTemplateEditor">取消</button><button form="template-editor-form" class="btn btn-primary" :disabled="saving">{{ saving ? '保存中...' : '保存模板' }}</button></div></div></div></Teleport>
     <!-- These overlays share the template editor's z-index and must follow it in the teleport target. -->
-    <ApplicationDatabaseProvisionDialog :open="Boolean(databaseProvisionTemplate)" :application="application" :template="databaseProvisionTemplate" @close="databaseProvisionTemplate = null" @created="databaseProvisionCreated" />
-    <DatabaseTaskDialog :open="Boolean(databaseProvisionTaskID)" :taskID="databaseProvisionTaskID" :resources="[]" :clusters="[]" @close="closeDatabaseProvisionTask" />
+    <ApplicationDatabaseProvisionDialog :open="Boolean(databaseProvisionTemplate)" :application="application" :template="databaseProvisionTemplate" :pendingTaskID="databaseProvisionTemplate && Number(databaseProvisionTemplate.id) === databaseProvisionPendingTemplateID ? databaseProvisionPendingTaskID : null" @close="databaseProvisionTemplate = null" @created="databaseProvisionCreated" @view-task="openDatabaseProvisionTask" />
+    <DatabaseTaskDialog :open="Boolean(databaseProvisionTaskID)" :taskID="databaseProvisionTaskID" :return-to-provision="Boolean(databaseProvisionPendingTaskID)" :resources="[]" :clusters="[]" @close="closeDatabaseProvisionTask" />
     <Teleport to="body"><div v-if="showEndpointEditor" class="overlay" @click.self="closeEndpointEditor"><div class="modal"><h2 class="modal-title">{{ editingEndpoint ? '编辑对外域名' : '绑定对外域名' }}</h2><form @submit.prevent="saveEndpoint">
       <div class="form-group"><label class="form-label">受管域名</label><SelectMenu v-model.number="endpointForm.domain_id" class="form-select" required><option :value="0" disabled>选择当前环境的域名</option><option v-for="domain in endpointDomains" :key="domain.id" :value="domain.id">{{ domain.hostname }}</option></SelectMenu><button type="button" class="btn btn-sm domain-management-link" @click="openCertificateManagement">导入/申请域名</button></div>
       <div class="form-row"><div class="form-group"><label class="form-label">Service 端口</label><SelectMenu v-model.number="endpointForm.service_port" class="form-select" required @change="syncEndpointProtocol"><option :value="0" disabled>选择端口</option><option v-for="port in endpointServicePorts" :key="`${port.port}-${port.protocol}`" :value="port.port">{{ port.port }} · {{ port.protocol }}{{ port.name ? ` · ${port.name}` : '' }}</option></SelectMenu></div><div class="form-group"><label class="form-label">协议</label><SelectMenu v-model="endpointForm.protocol" class="form-select" required><option value="TCP">TCP</option><option value="UDP">UDP</option></SelectMenu><p class="form-hint">必须与模板 Service 端口协议一致。</p></div></div>
@@ -503,6 +503,7 @@ import {
   updateWorkloadKind as updateWorkloadKindRequest,
 } from '../../api/applications.js'
 import { getManagedDomains } from '../../api/domains.js'
+import { getDatabaseOperation } from '../../api/databases.js'
 import PaginationControls from '../../components/PaginationControls.vue'
 import { usePaginatedResource } from '../../composables/usePaginatedResource.js'
 import { getApplicationReleasePage } from '../../api/list-pages.js'
@@ -617,6 +618,8 @@ const templateEditorFormElement = ref(null)
 const editingTemplate = ref(null)
 const databaseProvisionTemplate = ref(null)
 const databaseProvisionTaskID = ref(null)
+const databaseProvisionPendingTemplateID = ref(null)
+const databaseProvisionPendingTaskID = ref(null)
 const revealedDatabasePassword = ref(null)
 const databasePasswordLoading = ref(false)
 let databasePasswordRequest = 0
@@ -836,6 +839,8 @@ async function loadApplication() {
   const applicationID = props.applicationID
   databaseProvisionTemplate.value = null
   databaseProvisionTaskID.value = null
+  databaseProvisionPendingTemplateID.value = null
+  databaseProvisionPendingTaskID.value = null
   closeProjectTransfer()
   if (releaseHistoryResource.filters.value.applicationID !== applicationID) releaseHistoryResource.reset()
   closeTemplateEditor()
@@ -850,10 +855,10 @@ async function loadApplication() {
   persistentVolumeClaims.value = []
   clusterNodes.value = []
   const loaded = await applicationResource.refresh()
-  if (request !== applicationLoadRequest) return
+  if (request !== applicationLoadRequest) return false
   if (!loaded) {
     if (applicationResource.error.value) readError.value = applicationResource.error.value.message || '加载应用详情失败'
-    return
+    return false
   }
   const { result, loadedTemplates, loadedEndpoints, loadedDomains, loadedRegistries, configmaps, secrets, loadedRuntimeDomains } = loaded
   application.value = result.application
@@ -870,6 +875,7 @@ async function loadApplication() {
   configResources.value = configmaps || []
   secretResources.value = secrets || []
   syncReleaseHistoryPolling()
+  return true
 }
 function openWebhookSettings() {
   webhookDialog.value = 'settings'
@@ -928,8 +934,34 @@ async function disableWebhook() {
 async function copyWebhookValue(value) { try { await navigator.clipboard.writeText(value) } catch { mutationError.value = '复制失败，请手动复制' } }
 async function refreshReleaseHistory() { if (!releasesLoading.value) await releaseHistoryResource.refresh() }
 function openDatabaseProvision(template) { databaseProvisionTemplate.value = template }
-function databaseProvisionCreated(taskID) { databaseProvisionTemplate.value = null; closeTemplateEditor(); databaseProvisionTaskID.value = Number(taskID) || null }
-async function closeDatabaseProvisionTask() { databaseProvisionTaskID.value = null; await loadApplication() }
+function databaseProvisionCreated(taskID) {
+  databaseProvisionPendingTemplateID.value = Number(databaseProvisionTemplate.value?.id) || null
+  databaseProvisionPendingTaskID.value = Number(taskID) || null
+  closeTemplateEditor()
+  databaseProvisionTaskID.value = databaseProvisionPendingTaskID.value
+}
+function openDatabaseProvisionTask(taskID) { databaseProvisionTaskID.value = Number(taskID) || null }
+async function closeDatabaseProvisionTask() {
+  const returnTemplateID = databaseProvisionPendingTemplateID.value
+  const returnTaskID = databaseProvisionPendingTaskID.value
+  const applicationID = props.applicationID
+  databaseProvisionTaskID.value = null
+  if (!returnTemplateID || !returnTaskID) return
+  let taskIsTerminal = false
+  try {
+    const operation = await getDatabaseOperation(returnTaskID)
+    taskIsTerminal = ['succeeded', 'failed', 'cancelled'].includes(operation?.task?.status)
+  } catch { /* Keep the submitted-task guard if task status cannot be verified. */ }
+  const loaded = await loadApplication()
+  if (!loaded || applicationID !== props.applicationID) return
+  const template = templates.value.find(item => Number(item.id) === returnTemplateID)
+  if (!template) return
+  if (!taskIsTerminal) {
+    databaseProvisionPendingTemplateID.value = returnTemplateID
+    databaseProvisionPendingTaskID.value = returnTaskID
+  }
+  databaseProvisionTemplate.value = template
+}
 async function saveTemplateAndOpenDatabaseBinding() {
   if (saving.value) return
   if (templateEditorFormElement.value && !templateEditorFormElement.value.checkValidity()) {

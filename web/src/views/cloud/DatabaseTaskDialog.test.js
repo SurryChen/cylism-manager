@@ -15,6 +15,28 @@ beforeEach(() => {
 afterEach(() => wrappers.splice(0).forEach(wrapper => wrapper.unmount()))
 
 describe('durable database task controls', () => {
+  it('replaces stale provisioning progress when the task succeeds and retains the logs', async () => {
+    const progress = '业务数据库和账号已就绪，正在写入上线模板'
+    const task = { id: 16, kind: 'provision', status: 'running', phase: 1, result: progress }
+    const phases = ['检查或创建数据库和账号', '注入应用模板配置']
+    api.getDatabaseOperation.mockResolvedValue({ task, phases, logs: [] })
+    const wrapper = mount(DatabaseTaskDialog, { props: { open: true, taskID: 16 }, global: { stubs: { Teleport: true } } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.text()).toContain(progress)
+
+    api.getDatabaseOperation.mockResolvedValue({
+      task: { ...task, status: 'succeeded', phase: 2, progress },
+      phases,
+      logs: [{ created_at: '2026-12-13T06:41:27Z', message: '注入应用模板配置：完成' }],
+    })
+    await wrapper.get('[aria-label="刷新任务详情"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('上线模板已更新')
+    expect(wrapper.text()).not.toContain(progress)
+    expect(wrapper.get('.task-logs').text()).toContain('注入应用模板配置：完成')
+  })
+
   it.each([{ schemas: 'app,bill' }, { schemas: ['app', 'bill'] }])('renders discovered schemas $schemas and each replication thread accurately', async ({ schemas }) => {
     api.getDatabaseOperation.mockResolvedValue({ task: { id: 7, kind: 'replication_discover', status: 'succeeded', phase: 1, result: JSON.stringify({ schemas, io_running: true, sql_running: false, lag_seconds: null }) }, phases: [], logs: [] })
     const wrapper = mount(DatabaseTaskDialog, { props: { open: true, taskID: 7 }, global: { stubs: { Teleport: true } } }); wrappers.push(wrapper)
@@ -32,6 +54,16 @@ describe('durable database task controls', () => {
     await button(wrapper, '暂停').trigger('click'); await flushPromises()
     expect(api.controlDatabaseOperation).toHaveBeenCalledWith(7, 'pause')
     expect(button(wrapper, '等待检查点暂停').attributes('disabled')).toBeDefined()
+  })
+
+  it('returns to the originating database binding dialog when opened from provisioning', async () => {
+    const wrapper = mount(DatabaseTaskDialog, { props: { open: true, taskID: 42, returnToProvision: true }, global: { stubs: { Teleport: true } } })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    await button(wrapper, '返回数据库绑定').trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(api.getDatabaseOperations).not.toHaveBeenCalled()
   })
 
   it('requires confirmation before cancellation and disables repeat actions while submitting', async () => {

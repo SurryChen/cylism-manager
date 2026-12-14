@@ -109,6 +109,26 @@ describe('application database provisioning', () => {
     }))
   })
 
+  it('shows the submitted task instead of allowing a duplicate database binding', async () => {
+    const wrapper = mount(ApplicationDatabaseProvisionDialog, {
+      props: {
+        open: true, pendingTaskID: 42,
+        application: { id: 19, environment_id: 7, name: 'cylism-ai', environment: { name: 'production', cluster_id: 5 } },
+        template: { id: 3, name: '生产模板' },
+      },
+      global: { stubs: { Teleport: true } },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('任务 #42 已提交')
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.get('.base-modal-actions .btn-primary').text()).toBe('查看数据库任务')
+    await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
+    expect(wrapper.emitted('view-task')).toEqual([[42]])
+    expect(api.createDatabaseOperation).not.toHaveBeenCalled()
+  })
+
   it('uses existing credentials for an external instance without a management account', async () => {
     api.getDatabases.mockResolvedValueOnce([
       { id: 1, name: '外部 MySQL', mode: 'external', status: 'registered', metadata: { read_only: true } },

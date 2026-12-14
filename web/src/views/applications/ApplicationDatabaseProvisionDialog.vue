@@ -2,7 +2,10 @@
   <BaseModal :open="open" title="接入数据库" size="medium" teleport @close="close">
     <div class="database-provision-form">
       <p class="form-hint">{{ application?.name }} · {{ template?.name }}</p>
-      <EmptyState v-if="loading" variant="loading" message="正在读取数据库实例与执行节点..." />
+      <template v-if="pendingTaskID">
+        <p class="form-hint">数据库创建与绑定任务 #{{ pendingTaskID }} 已提交。可返回查看任务进度，任务完成前不能重复提交。</p>
+      </template>
+      <EmptyState v-else-if="loading" variant="loading" message="正在读取数据库实例与执行节点..." />
       <template v-else-if="selectedInstance">
         <div class="form-group">
           <label class="form-label" :for="`${formId}-instance`">数据库实例</label>
@@ -49,7 +52,8 @@
     </div>
     <template #actions>
       <button class="btn" type="button" :disabled="submitting" @click="close">取消</button>
-      <button class="btn btn-primary" type="button" :disabled="loading || submitting || !selectedInstance || !executionNode || (useExistingDatabase && !databaseName.trim()) || (useExistingAccount && (!databaseUsername.trim() || !databasePassword))" @click="submit">{{ submitting ? '提交中...' : useExistingAccount ? '确认绑定' : '创建并绑定' }}</button>
+      <button v-if="pendingTaskID" class="btn btn-primary" type="button" @click="$emit('view-task', pendingTaskID)">查看数据库任务</button>
+      <button v-else class="btn btn-primary" type="button" :disabled="loading || submitting || !selectedInstance || !executionNode || (useExistingDatabase && !databaseName.trim()) || (useExistingAccount && (!databaseUsername.trim() || !databasePassword))" @click="submit">{{ submitting ? '提交中...' : useExistingAccount ? '确认绑定' : '创建并绑定' }}</button>
     </template>
   </BaseModal>
   <ErrorNoticeModal :open="Boolean(error)" :message="error" teleport @close="error = ''" />
@@ -63,8 +67,8 @@ import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 
-const props = defineProps({ open: Boolean, application: { type: Object, default: null }, template: { type: Object, default: null } })
-const emit = defineEmits(['close', 'created'])
+const props = defineProps({ open: Boolean, application: { type: Object, default: null }, template: { type: Object, default: null }, pendingTaskID: { type: Number, default: null } })
+const emit = defineEmits(['close', 'created', 'view-task'])
 const formId = useId()
 const environmentBinding = ref(null)
 const instances = ref([])
@@ -134,7 +138,7 @@ function close() {
   emit('close')
 }
 
-watch(() => props.open, async open => {
+watch(() => [props.open, props.template], async ([open]) => {
   const current = ++requestID
   if (!open) return
   reset()
