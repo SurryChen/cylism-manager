@@ -155,28 +155,193 @@ def missing_schema_privileges(session, database, required):
     effective = (global_grants - global_revokes) | scoped
     return [name for name in required if name not in effective]
 
-def verify_provision_account(target, value):
-    global stage
-    app_id = str(value['application_id'])
-    stage = 'provision_verify_account@' + app_id
-    session = connect(dict(target, user=value['username'], password=value['password']))
-    try:
-        stage = 'provision_check_writable@' + app_id
-        check_provision_writable(session)
-        stage = 'provision_check_privileges@' + app_id
-        required = RUNTIME_PRIVILEGES
-        if value.get('check_migration_privileges', False):
-            required += MIGRATION_PRIVILEGES
-        missing = missing_schema_privileges(session, value['database_name'], required)
-        require(not missing, 'provision_missing_privileges:' + ','.join(missing))
-        stage = 'provision_select_database@' + app_id
-        use_database(session, value['database_name'])
-    finally:
-        session.close()
-
 def check_provision_writable(session):
     require(not scalar(session, 'SELECT @@global.read_only OR @@global.super_read_only'),
             'provision_target_read_only')
+
+def runtime_privileges(value):
+    mode = value.get('access_mode') or ''
+    if mode == 'read_only':
+        return ('SELECT',)
+    if not mode:
+        return RUNTIME_PRIVILEGES
+    return ('SELECT', 'INSERT', 'UPDATE') + (('DELETE',) if value.get('allow_delete') else ())
+
+def validate_provision_tables(session, database, tables):
+    for table in tables:
+        exists = session.run_sql('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?', [database, table]).fetch_one()
+        require(bool(exists), 'provision_table_missing')
+
+DIRECT_GRANT = re.compile(r'^GRANT (.+?) ON (?:TABLE )?(\*|`(?:[^`]|``)+`)\.(\*|`(?:[^`]|``)+`) TO ')
+SAFE_IDENTIFIER = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}', re.ASCII)
+
+def missing_scoped_privileges(session, database, tables, required):
+    variables = dict(session.run_sql(
+        "SHOW VARIABLES WHERE Variable_name IN ('partial_revokes', 'lower_case_table_names', 'mandatory_roles')"
+    ).fetch_all())
+    require(not variables.get('mandatory_roles', '').strip(), 'provision_unverified_roles')
+    literal = variables.get('partial_revokes') == 'ON'
+    fold = str.lower if variables.get('lower_case_table_names', '0') != '0' else lambda value: value
+    expected = {fold(table): set() for table in tables} if tables else {'*': set()}
+    for (grant,) in session.run_sql('SHOW GRANTS FOR CURRENT_USER').fetch_all():
+        match = DIRECT_GRANT.match(grant)
+        require(match is not None, 'provision_unverified_roles' if ' ON ' not in grant else 'provision_privileges_too_broad')
+        names, schema, table = match.groups()
+        if names == 'USAGE' and schema == table == '*' and ' WITH ' not in grant:
+            continue
+        require(' WITH GRANT OPTION' not in grant and ' WITH ADMIN OPTION' not in grant, 'provision_privileges_too_broad')
+        privileges = set(names.split(', '))
+        # Database-level grants treat underscores as wildcards unless escaped
+        # or partial_revokes is enabled. A table qualifier is always literal.
+        schema = schema[1:-1]
+        if table == '*' and not literal:
+            require(re.search(r'(?<!\\)[%_]', schema) is None, 'provision_privileges_too_broad')
+            schema = schema.replace('\\_', '_').replace('\\%', '%')
+        table_scope = '*' if table == '*' else fold(table[1:-1])
+        require(fold(schema) == fold(database) and table_scope in expected and privileges <= set(required),
+                'provision_privileges_too_broad')
+        expected[table_scope].update(privileges)
+    missing = {}
+    for table in tables or ['*']:
+        privileges = [name for name in required if name not in expected[fold(table)]]
+        if privileges:
+            missing[table] = privileges
+    return missing
+
+def require_complete_grants(missing):
+    privileges = sorted({name for scope in missing.values() for name in scope})
+    require(not privileges, 'provision_missing_privileges:' + ','.join(privileges))
+
+def verify_provision_account(target, value, migration=False, creating=False, allow_missing=False):
+    global stage
+    app_id = str(value['application_id'])
+    stage = 'provision_verify_account@' + app_id
+    username, password = (value['migration_username'], value['migration_password']) if migration else (value['username'], value['password'])
+    session = connect(dict(target, user=username, password=password))
+    try:
+        stage = 'provision_check_writable@' + app_id
+        if migration or value.get('access_mode') != 'read_only':
+            check_provision_writable(session)
+        stage = 'provision_check_privileges@' + app_id
+        database = value['database_name']
+        tables = [] if migration else value.get('tables') or []
+        required = RUNTIME_PRIVILEGES + MIGRATION_PRIVILEGES if migration else runtime_privileges(value)
+        missing = {}
+        account_host = ''
+        if migration or value.get('access_mode'):
+            if creating:
+                require(scalar(session, 'SELECT CURRENT_USER()') == username + '@%',
+                        'provision_account_host_mismatch')
+            missing = missing_scoped_privileges(session, database, tables, required)
+            if missing and allow_missing:
+                matched_user, _, account_host = str(scalar(session, 'SELECT CURRENT_USER()')).partition('@')
+                require(matched_user == username and bool(account_host), 'provision_account_host_mismatch')
+            elif not creating:
+                require_complete_grants(missing)
+        else:
+            if value.get('check_migration_privileges'):
+                required += MIGRATION_PRIVILEGES
+            missing = missing_schema_privileges(session, database, required)
+            require(not missing, 'provision_missing_privileges:' + ','.join(missing))
+        if not creating and not missing:
+            stage = 'provision_select_database@' + app_id
+            use_database(session, database)
+            stage = 'provision_check_tables@' + app_id
+            validate_provision_tables(session, database, tables)
+        return account_host, missing
+    finally:
+        session.close()
+
+def grant_provision_account(admin, target, value, migration=False):
+    global stage
+    app_id = str(value['application_id'])
+    database = value['database_name']
+    username, password = (value['migration_username'], value['migration_password']) if migration else (value['username'], value['password'])
+    stage = 'provision_check_existing@' + app_id
+    account_exists = bool(admin.run_sql("SELECT User FROM mysql.user WHERE User=? AND Host='%'",
+                                        [username]).fetch_one())
+    account = quote_literal(username) + "@'%'"
+    if account_exists:
+        if migration or value.get('access_mode'):
+            verify_provision_account(target, value, migration=migration, creating=True)
+        else:
+            stage = 'provision_verify_account@' + app_id
+            connect(dict(target, user=username, password=password)).close()
+    else:
+        stage = 'provision_create_user@' + app_id
+        admin.run_sql('CREATE USER ' + account + ' IDENTIFIED BY ' + quote_literal(password))
+    stage = 'provision_grant@' + app_id
+    if migration:
+        privileges = RUNTIME_PRIVILEGES + MIGRATION_PRIVILEGES
+    elif value.get('access_mode'):
+        privileges = runtime_privileges(value)
+    else:
+        privileges = RUNTIME_PRIVILEGES + MIGRATION_PRIVILEGES + ('CREATE TEMPORARY TABLES', 'LOCK TABLES', 'EXECUTE', 'CREATE VIEW', 'SHOW VIEW', 'TRIGGER', 'EVENT', 'CREATE ROUTINE', 'ALTER ROUTINE')
+    tables = [] if migration else value.get('tables') or []
+    grant_scopes(admin, database, account, dict.fromkeys(tables or ['*'], privileges),
+                 exact=bool(migration or value.get('access_mode')))
+    if migration or value.get('access_mode'):
+        verify_provision_account(target, value, migration=migration)
+
+def grant_scopes(admin, database, account, grants, exact=True):
+    schema = database
+    if exact and '*' in grants:
+        partial_revokes = dict(admin.run_sql("SHOW VARIABLES LIKE 'partial_revokes'").fetch_all()).get('partial_revokes')
+        if partial_revokes != 'ON':
+            schema = database.replace('_', chr(92) + '_')
+    for table, privileges in grants.items():
+        scope = '`' + schema + '`.*' if table == '*' else '`' + database + '`.`' + table + '`'
+        admin.run_sql('GRANT ' + ', '.join(privileges) + ' ON ' + scope + ' TO ' + account)
+
+def provision_database(target, value):
+    global stage
+    app_id = str(value['application_id'])
+    database = value['database_name']
+    require(SAFE_IDENTIFIER.fullmatch(database) and database.lower() not in SYSTEM, 'database_name_invalid')
+    for username in (value['username'], value.get('migration_username') or value['username']):
+        require(SAFE_IDENTIFIER.fullmatch(username) and len(username) <= 32, 'database_user_invalid')
+    tables = value.get('tables') or []
+    require(all(SAFE_IDENTIFIER.fullmatch(table) for table in tables), 'provision_table_missing')
+    has_migration = bool(value.get('migration_username'))
+    account_host, missing = '', {}
+    if value.get('use_existing_account'):
+        can_grant = not value.get('check_only') and value.get('grant_missing_privileges') and bool(target.get('user'))
+        account_host, missing = verify_provision_account(target, value, allow_missing=can_grant)
+    if has_migration and value.get('use_existing_migration_account'):
+        verify_provision_account(target, value, migration=True)
+    if value.get('check_only') or (value.get('use_existing_account') and not missing and
+            (not has_migration or value.get('use_existing_migration_account'))):
+        return 0
+    stage = 'provision_admin_connect@' + app_id
+    admin = connect(target)
+    try:
+        stage = 'provision_check_writable@' + app_id
+        check_provision_writable(admin)
+        stage = 'provision_check_existing@' + app_id
+        schema_exists = bool(admin.run_sql('SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?', [database]).fetch_one())
+        require(schema_exists or not value.get('require_existing_database'), 'database_missing')
+        if value.get('access_mode') and schema_exists and not value.get('require_existing_database'):
+            require(value.get('resume_partial'), 'database_exists_confirm_existing')
+        if tables:
+            stage = 'provision_check_tables@' + app_id
+            validate_provision_tables(admin, database, tables)
+        if value.get('access_mode') or has_migration:
+            admin.run_sql("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'")
+        if not schema_exists:
+            stage = 'provision_create_database@' + app_id
+            admin.run_sql('CREATE DATABASE `' + database + '` CHARACTER SET utf8mb4')
+        if not value.get('use_existing_account'):
+            grant_provision_account(admin, target, value)
+        if has_migration and not value.get('use_existing_migration_account'):
+            grant_provision_account(admin, target, value, migration=True)
+        if missing:
+            stage = 'provision_grant@' + app_id
+            account = quote_literal(value['username']) + '@' + quote_literal(account_host)
+            grant_scopes(admin, database, account, missing)
+            verify_provision_account(target, value)
+        return sum(len(privileges) for privileges in missing.values())
+    finally:
+        admin.close()
 
 kind = ''
 stage = 'initialization'
@@ -209,39 +374,9 @@ try:
         values = req.get('provisions') or [req['provision']]
         results = []
         for value in values:
-            app_id = value['application_id']
-            stage = 'provision_admin_connect@' + str(app_id)
-            database_name = value['database_name']
-            username = value['username']
-            password = value['password']
-            require(database_name.replace('_', 'a').isalnum() and database_name[0].isalpha(), 'database_name_invalid')
-            require(username.replace('_', 'a').isalnum() and username[0].isalpha(), 'database_user_invalid')
-            stage = 'provision_check_existing@' + str(app_id)
-            if value.get('use_existing_account', False):
-                verify_provision_account(req['target'], value)
-                results.append({'application_id': app_id, 'database_name': database_name, 'username': username})
-                continue
-            admin = connect(req['target'])
-            stage = 'provision_check_writable@' + str(app_id)
-            check_provision_writable(admin)
-            stage = 'provision_check_existing@' + str(app_id)
-            schema_exists = bool(admin.run_sql('SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?', [database_name]).fetch_one())
-            require(schema_exists or not value.get('require_existing_database', False), 'database_missing')
-            account_exists = bool(admin.run_sql("SELECT User FROM mysql.user WHERE User=? AND Host='%'", [username]).fetch_one())
-            if account_exists:
-                stage = 'provision_verify_account@' + str(app_id)
-                app_session = connect(dict(req['target'], user=username, password=password))
-                app_session.run_sql('SELECT 1').fetch_one()
-                app_session.close()
-            if not schema_exists:
-                stage = 'provision_create_database@' + str(app_id)
-                admin.run_sql('CREATE DATABASE `' + database_name + '` CHARACTER SET utf8mb4')
-            if not account_exists:
-                stage = 'provision_create_user@' + str(app_id)
-                admin.run_sql("CREATE USER " + quote_literal(username) + "@'%' IDENTIFIED BY " + quote_literal(password))
-            stage = 'provision_grant@' + str(app_id)
-            admin.run_sql('GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, TRIGGER, EVENT, CREATE ROUTINE, ALTER ROUTINE ON `' + database_name + '`.* TO ' + quote_literal(username) + "@'%'")
-            results.append({'application_id': value['application_id'], 'database_name': database_name, 'username': username})
+            added = provision_database(req['target'], value)
+            results.append({'application_id': value['application_id'], 'database_name': value['database_name'],
+                            'username': value['username'], 'runtime_grants_added': added})
         emit({'result': {'applications': results}})
     elif kind == 'replication_discover':
         stage = 'source_connect'

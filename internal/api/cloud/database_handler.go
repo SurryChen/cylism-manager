@@ -534,7 +534,7 @@ func (h *DatabaseHandler) ListBindings(c *gin.Context) {
 		var template model.ApplicationDeploymentTemplate
 		_ = h.store.DB().First(&app, binding.ApplicationID).Error
 		_ = h.store.DB().First(&template, binding.TemplateID).Error
-		views = append(views, gin.H{"id": binding.ID, "instance_id": binding.InstanceID, "application_id": binding.ApplicationID, "application_name": app.Name, "template_id": binding.TemplateID, "template_name": template.Name, "prefix": binding.Prefix, "database_name": binding.DatabaseName, "username": binding.Username})
+		views = append(views, gin.H{"id": binding.ID, "instance_id": binding.InstanceID, "application_id": binding.ApplicationID, "application_name": app.Name, "template_id": binding.TemplateID, "template_name": template.Name, "prefix": binding.Prefix, "database_name": binding.DatabaseName, "username": binding.Username, "access_mode": binding.AccessMode, "tables": binding.Tables, "allow_delete": binding.AllowDelete, "migration_username": binding.MigrationUsername})
 	}
 	apiShared.Success(c, views)
 }
@@ -590,12 +590,21 @@ func (h *DatabaseHandler) Bind(c *gin.Context) {
 			return err
 		}
 		var existing model.DatabaseBinding
-		err = tx.Where("template_id = ?", req.TemplateID).First(&existing).Error
+		err = tx.Where("template_id = ? AND prefix = ?", req.TemplateID, req.Prefix).First(&existing).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if err == nil && existing.InstanceID != item.ID {
-			return fmt.Errorf("该模板已绑定其他数据库，请先解除绑定")
+		if existing.ID == 0 {
+			var count int64
+			if err := tx.Model(&model.DatabaseBinding{}).Where("template_id = ?", template.ID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return fmt.Errorf("请在上线模板中新增连接并选择只读或运行读写权限")
+			}
+		}
+		if existing.ID != 0 && (existing.InstanceID != current.ID || existing.MigrationUsername != "" || existing.AccessMode != "" && existing.AccessMode != "legacy") {
+			return fmt.Errorf("前缀 %s 已绑定，请在上线模板中编辑该连接", req.Prefix)
 		}
 		var spec applicationservice.ReleaseSpec
 		if err := json.Unmarshal([]byte(template.Spec), &spec); err != nil {
@@ -619,15 +628,6 @@ func (h *DatabaseHandler) Bind(c *gin.Context) {
 		}
 		if secrets == nil {
 			secrets = map[string]string{}
-		}
-		if existing.ID != 0 && existing.Prefix != req.Prefix {
-			for _, suffix := range []string{"HOST", "PORT", "NAME", "USER"} {
-				delete(spec.Config, existing.Prefix+"_"+suffix)
-				spec.ConfigFileKeys = withoutKey(spec.ConfigFileKeys, existing.Prefix+"_"+suffix)
-			}
-			delete(spec.Secrets, existing.Prefix+"_PASSWORD")
-			spec.SecretFileKeys = withoutKey(spec.SecretFileKeys, existing.Prefix+"_PASSWORD")
-			delete(secrets, existing.Prefix+"_PASSWORD")
 		}
 		keys := map[string]string{"HOST": host, "PORT": fmt.Sprint(port), "NAME": current.DatabaseName, "USER": current.Username}
 		for suffix, value := range keys {
@@ -668,7 +668,10 @@ func (h *DatabaseHandler) Bind(c *gin.Context) {
 		if existing.ID != 0 {
 			binding.CreatedAt = existing.CreatedAt
 		}
-		return tx.Save(&binding).Error
+		if err := tx.Save(&binding).Error; err != nil {
+			return err
+		}
+		return operations.RecordBindingAudit(tx, "bind", apiShared.UserID(c), app.EnvironmentID, binding, model.AuditOutcomeSucceeded, "绑定应用数据库")
 	})
 	if err != nil {
 		apiShared.ValidationError(c, err.Error())
@@ -703,12 +706,24 @@ func (h *DatabaseHandler) Unbind(c *gin.Context) {
 		if err := json.Unmarshal([]byte(template.Spec), &spec); err != nil {
 			return err
 		}
-		for _, suffix := range []string{"HOST", "PORT", "NAME", "USER"} {
-			delete(spec.Config, binding.Prefix+"_"+suffix)
-			spec.ConfigFileKeys = withoutKey(spec.ConfigFileKeys, binding.Prefix+"_"+suffix)
+		if spec.Migration != nil && spec.Migration.Enabled && spec.Migration.DatabasePrefix == binding.Prefix {
+			return fmt.Errorf("此连接用于发布迁移，请先在上线模板中选择另一条迁移连接，或关闭发布前迁移")
+		}
+		suffixes := []string{"HOST", "PORT", "NAME", "USER"}
+		if binding.TLS {
+			suffixes = append(suffixes, "TLS")
+		}
+		for _, suffix := range suffixes {
+			key := binding.Prefix + "_" + suffix
+			delete(spec.Config, key)
+			spec.ConfigFileKeys = withoutKey(spec.ConfigFileKeys, key)
+			spec.ConfigDisabled = withoutKey(spec.ConfigDisabled, key)
+			spec.ConfigManagedKeys = withoutKey(spec.ConfigManagedKeys, key)
 		}
 		delete(spec.Secrets, binding.Prefix+"_PASSWORD")
 		spec.SecretFileKeys = withoutKey(spec.SecretFileKeys, binding.Prefix+"_PASSWORD")
+		spec.SecretsDisabled = withoutKey(spec.SecretsDisabled, binding.Prefix+"_PASSWORD")
+		spec.SecretManagedKeys = withoutKey(spec.SecretManagedKeys, binding.Prefix+"_PASSWORD")
 		if template.EncryptedSecrets != "" {
 			plain, err := security.Decrypt(h.key, template.EncryptedSecrets)
 			if err != nil {
@@ -741,7 +756,14 @@ func (h *DatabaseHandler) Unbind(c *gin.Context) {
 		if err := tx.Save(&template).Error; err != nil {
 			return err
 		}
-		return tx.Delete(&binding).Error
+		if err := tx.Delete(&binding).Error; err != nil {
+			return err
+		}
+		var app model.Application
+		if err := tx.First(&app, binding.ApplicationID).Error; err != nil {
+			return err
+		}
+		return operations.RecordBindingAudit(tx, "unbind", apiShared.UserID(c), app.EnvironmentID, binding, model.AuditOutcomeSucceeded, "解除应用数据库绑定")
 	})
 	if err != nil {
 		apiShared.ValidationError(c, err.Error())

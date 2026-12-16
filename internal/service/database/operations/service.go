@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cylism/cylism-manager/internal/k8s"
 	"github.com/cylism/cylism-manager/internal/model"
@@ -154,39 +155,8 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 		return nil, fmt.Errorf("MySQL 复制账号密码不能超过 32 字节，请使用专用复制账号")
 	}
 	if req.Kind == "provision" {
-		if req.ApplicationID == 0 || req.TemplateID == 0 {
-			return nil, fmt.Errorf("请选择应用和上线模板")
-		}
-		if req.Prefix == "" {
-			req.Prefix = "DATABASE"
-		}
-		if !validProvisionPrefix(req.Prefix) {
-			return nil, fmt.Errorf("变量前缀必须以大写字母开头，只能包含大写字母、数字和下划线")
-		}
-		if req.DatabaseName != "" && !identifier.MatchString(req.DatabaseName) {
-			return nil, fmt.Errorf("数据库名只能由字母、数字和下划线组成，且需以字母开头")
-		}
-		if req.UseExistingDatabase && systemSchemas[strings.ToLower(req.DatabaseName)] {
-			return nil, fmt.Errorf("不能将 MySQL 系统数据库绑定给应用")
-		}
-		if req.DatabaseName != "" && !req.UseExistingDatabase {
-			return nil, fmt.Errorf("只有选择“数据库已存在”时才能指定数据库名")
-		}
-		if req.ApplicationID != 0 && req.UseExistingDatabase && req.DatabaseName == "" {
-			return nil, fmt.Errorf("请填写要绑定的现有数据库名")
-		}
-		if req.UseExistingAccount {
-			if req.ApplicationID == 0 || !req.UseExistingDatabase || req.DatabaseName == "" {
-				return nil, fmt.Errorf("使用已有账号时必须指定应用和已存在的数据库")
-			}
-			if !identifier.MatchString(req.DatabaseUser) || len(req.DatabaseUser) > 32 || req.DatabasePassword == "" {
-				return nil, fmt.Errorf("请填写有效的 MySQL 账号和密码，账号最多 32 个字符")
-			}
-			if len(req.DatabasePassword) > 256 {
-				return nil, fmt.Errorf("数据库账号密码不能超过 256 个字符")
-			}
-		} else if req.DatabasePassword != "" {
-			return nil, fmt.Errorf("仅选择使用已有账号时才能提交数据库账号密码")
+		if err := validateProvisionRequest(&req); err != nil {
+			return nil, err
 		}
 	}
 	if req.Kind == "switch" && (len(req.Connections) == 0 || len(req.Connections) > 50) {
@@ -293,6 +263,9 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					if e = tx.First(&binding, conn.BindingID).Error; e != nil {
 						return fmt.Errorf("应用绑定不存在")
 					}
+					if binding.MigrationUsername != "" || binding.AccessMode != "" && binding.AccessMode != "legacy" {
+						return fmt.Errorf("请通过上线模板编辑 %s，以校验目标连接的权限和迁移账号", binding.Prefix)
+					}
 					if e = tx.First(&template, binding.TemplateID).Error; e != nil {
 						return e
 					}
@@ -318,120 +291,26 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					return e
 				}
 				input.Target = &endpoint{Host: host, Port: port}
+			} else if req.Kind == "provision" {
+				if target.Status != "ready" && target.Status != "registered" {
+					return fmt.Errorf("数据库实例尚未就绪")
+				}
+				provision, endpoint, revision, oldInstance, err := s.prepareProvision(ctx, tx, &req, &target)
+				if err != nil {
+					return err
+				}
+				input.Target, input.Provision = endpoint, provision
+				req.DatabaseName, req.DatabaseUser, req.TemplateRevision = provision.DatabaseName, provision.Username, revision
+				req.Prefix, req.AccessMode, req.Tables, req.AllowDelete = provision.Prefix, provision.AccessMode, provision.Tables, provision.AllowDelete
+				req.MigrationUsername, req.TLS = provision.MigrationUsername, provision.TLS
+				refs = append(refs, fmt.Sprintf("template:%d", req.TemplateID))
+				if oldInstance != 0 {
+					refs = append(refs, Reference(oldInstance))
+				}
 			} else {
-				if req.Kind == "provision" {
-					if target.Status != "ready" && target.Status != "registered" {
-						return fmt.Errorf("数据库实例尚未就绪")
-					}
-				}
-				var ep *endpoint
-				if req.Kind == "provision" && req.UseExistingAccount {
-					host, port, addressErr := s.endpointAddress(tx, &target, req.ClusterID)
-					if addressErr != nil {
-						return addressErr
-					}
-					ep = &endpoint{Host: host, Port: port}
-				} else {
-					ep, e = s.resolve(ctx, tx, req.Target, req.ClusterID)
-					if e != nil {
-						return e
-					}
-				}
-				input.Target = ep
-				if req.Kind == "provision" {
-					selected := ProvisionApplicationRequest{ApplicationID: req.ApplicationID, TemplateID: req.TemplateID}
-					input.Provisions = make([]provisionInput, 0, 1)
-					singleTemplateRevision := uint(0)
-					{
-						var app model.Application
-						if e = tx.Preload("Environment").First(&app, selected.ApplicationID).Error; e != nil {
-							return fmt.Errorf("应用不存在")
-						}
-						if app.EnvironmentID != req.EnvironmentID || app.Environment.ClusterID == 0 {
-							return fmt.Errorf("应用目标环境与数据库任务环境不一致")
-						}
-						var template model.ApplicationDeploymentTemplate
-						if e = tx.Where("id = ? AND application_id = ?", selected.TemplateID, app.ID).First(&template).Error; e != nil {
-							return fmt.Errorf("%s：上线模板不存在", app.Name)
-						}
-						checkMigrationPrivileges := false
-						if req.UseExistingAccount {
-							checkMigrationPrivileges, e = migrationUsesProvisionAccount(template.Spec, req.Prefix)
-							if e != nil {
-								return e
-							}
-						}
-						var existing model.DatabaseBinding
-						e = tx.Where("template_id = ?", template.ID).First(&existing).Error
-						if e == nil {
-							refs = append(refs, Reference(existing.InstanceID))
-						} else if !errors.Is(e, gorm.ErrRecordNotFound) {
-							return e
-						}
-						if target.Mode == "managed" && target.ClusterID != app.Environment.ClusterID {
-							return fmt.Errorf("应用与独立 MySQL 必须位于同一 Kubernetes 集群")
-						}
-						appHost, appPort, addressErr := s.endpointAddress(tx, &target, app.Environment.ClusterID)
-						if addressErr != nil {
-							return addressErr
-						}
-						databaseName, username, nameErr := databaseNamesForFlow(app.Name)
-						if nameErr != nil {
-							return nameErr
-						}
-						if req.ApplicationID != 0 && req.UseExistingDatabase && req.DatabaseName != "" {
-							databaseName = req.DatabaseName
-						}
-						if req.ApplicationID != 0 && (req.UseExistingAccount || (existing.ID != 0 && existing.InstanceID == target.ID && req.DatabaseUser != "")) {
-							username = req.DatabaseUser
-						}
-						var nameBinding model.DatabaseBinding
-						e = tx.Where("instance_id = ? AND (database_name = ? OR username = ?) AND template_id <> ?", target.ID, databaseName, username, template.ID).First(&nameBinding).Error
-						if e == nil {
-							return fmt.Errorf("%s：数据库实例已登记相同库名或账号，请检查环境隔离", app.Name)
-						}
-						if !errors.Is(e, gorm.ErrRecordNotFound) {
-							return e
-						}
-						password := ""
-						if req.ApplicationID != 0 && req.UseExistingAccount {
-							password = req.DatabasePassword
-						} else if existing.ID != 0 && existing.InstanceID == target.ID && existing.Username == username {
-							secrets := map[string]string{}
-							if template.EncryptedSecrets != "" {
-								plain, decryptErr := security.Decrypt(s.key, template.EncryptedSecrets)
-								if decryptErr != nil || json.Unmarshal([]byte(plain), &secrets) != nil {
-									return fmt.Errorf("%s：无法安全读取当前应用账号凭据", app.Name)
-								}
-							}
-							password = secrets[existing.Prefix+"_PASSWORD"]
-							if password == "" {
-								return fmt.Errorf("%s：当前模板缺少已绑定账号的密码，不能安全复用该账号", app.Name)
-							}
-						} else {
-							var passwordErr error
-							password, passwordErr = newApplicationDatabasePassword()
-							if passwordErr != nil {
-								return fmt.Errorf("生成应用数据库密码失败")
-							}
-						}
-						input.Provisions = append(input.Provisions, provisionInput{
-							ApplicationID: app.ID, TemplateID: template.ID, Prefix: req.Prefix,
-							DatabaseName: databaseName, Username: username, Password: password,
-							UseExistingDatabase: req.UseExistingDatabase || req.ApplicationID == 0, RequireExistingDatabase: req.ApplicationID != 0 && req.UseExistingDatabase,
-							UseExistingAccount: req.UseExistingAccount, CheckMigrationPrivileges: checkMigrationPrivileges, AppHost: appHost, AppPort: appPort,
-						})
-						singleTemplateRevision = template.Revision
-						refs = append(refs, fmt.Sprintf("template:%d", template.ID))
-					}
-					if len(input.Provisions) == 0 {
-						return fmt.Errorf("所选模板没有需要初始化的数据库")
-					}
-					if len(input.Provisions) == 1 {
-						input.Provision = &input.Provisions[0]
-						req.ApplicationID, req.TemplateID = input.Provision.ApplicationID, input.Provision.TemplateID
-						req.DatabaseName, req.DatabaseUser, req.TemplateRevision = input.Provision.DatabaseName, input.Provision.Username, singleTemplateRevision
-					}
+				input.Target, e = s.resolve(ctx, tx, req.Target, req.ClusterID)
+				if e != nil {
+					return e
 				}
 			}
 			refs = append(refs, req.Target)
@@ -439,6 +318,7 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 		req.ReplicationPassword = ""
 		req.ReplicationUser = ""
 		req.DatabasePassword = ""
+		req.MigrationPassword = ""
 		for i := range req.Connections {
 			req.Connections[i].Password = ""
 		}
@@ -472,6 +352,11 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 			seen[ref] = true
 			if e = tx.Create(&model.DatabaseOperationLock{Resource: ref, TaskID: task.ID}).Error; e != nil {
 				return fmt.Errorf("资源已有任务占用，请等待完成或终止原任务")
+			}
+		}
+		if req.Kind == "provision" {
+			if err := req.recordProvisionAudit(tx, model.AuditOutcomeAccepted, fmt.Sprintf("提交数据库连接任务 #%d", task.ID)); err != nil {
+				return err
 			}
 		}
 		return tx.Create(&model.DatabaseOperationLog{TaskID: task.ID, Message: "已创建独立数据库任务；暂停将在当前阶段结束后生效"}).Error
@@ -598,6 +483,10 @@ func (s *Service) Control(id uint, action string) error {
 			task.PauseRequested = true
 		case "resume":
 			if task.Status == "failed" && task.Kind == "provision" {
+				var req Request
+				if json.Unmarshal([]byte(task.Spec), &req) == nil && req.CheckOnly {
+					return fmt.Errorf("请在上线模板中重新发起连接检查")
+				}
 				if strings.Contains(task.LastError, provisionMissingPrivilegesMessage) || strings.Contains(task.LastError, provisionReadOnlyMessage) {
 					return fmt.Errorf("请处理目标库权限或只读状态，终止当前任务后重新发起绑定")
 				}
@@ -638,8 +527,12 @@ func (s *Service) Control(id uint, action string) error {
 			if task.Status == "succeeded" || task.Status == "cancelled" {
 				return fmt.Errorf("任务已结束")
 			}
-			if task.Kind == "provision" && task.Status == "running" {
-				return fmt.Errorf("数据库创建已开始，请等待账号与模板配置完成")
+			if task.Kind == "provision" {
+				var req Request
+				_ = json.Unmarshal([]byte(task.Spec), &req)
+				if task.Status == "running" && !req.CheckOnly {
+					return fmt.Errorf("数据库创建已开始，请等待账号与模板配置完成")
+				}
 			}
 			task.Status = "cancelling"
 			task.PauseRequested = false
@@ -671,7 +564,7 @@ func (s *Service) Reconcile(ctx context.Context) {
 }
 
 func (s *Service) reconcile(ctx context.Context, task *model.DatabaseOperation) {
-	if task.Status == "succeeded" || task.Status == "cancelled" {
+	if task.Status == "succeeded" || task.Status == "cancelled" || (task.Status == "failed" && task.CleanupPending) {
 		if err := s.cleanup(ctx, task); err == nil {
 			_ = s.store.DB().Model(task).Update("cleanup_pending", false).Error
 		}
@@ -752,6 +645,28 @@ func (s *Service) reconcile(ctx context.Context, task *model.DatabaseOperation) 
 		if e := tx.Create(&model.DatabaseOperationLog{TaskID: task.ID, Message: latest.PhaseName + "：完成"}).Error; e != nil {
 			return e
 		}
+		if latest.Kind == "provision" && latest.Phase == 0 {
+			var observed struct {
+				Applications []struct {
+					RuntimeGrantsAdded int `json:"runtime_grants_added"`
+				} `json:"applications"`
+			}
+			if json.Unmarshal([]byte(result), &observed) == nil {
+				count := 0
+				for _, app := range observed.Applications {
+					count += app.RuntimeGrantsAdded
+				}
+				if count > 0 {
+					summary := fmt.Sprintf("已为已有运行账号补齐 %d 项库表权限", count)
+					if err := tx.Create(&model.DatabaseOperationLog{TaskID: latest.ID, Message: summary}).Error; err != nil {
+						return err
+					}
+					if err := req.recordProvisionAudit(tx, model.AuditOutcomeSucceeded, summary); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		if latest.Kind == "provision" && latest.Phase == 1 {
 			plain, decryptErr := security.Decrypt(s.key, latest.EncryptedInput)
 			if decryptErr != nil {
@@ -804,7 +719,16 @@ func (s *Service) reconcile(ctx context.Context, task *model.DatabaseOperation) 
 			latest.Status = "succeeded"
 			latest.PhaseName = "已完成"
 			if latest.Kind == "provision" {
-				latest.Result = "数据库和账号已就绪，上线模板已更新；发布此模板后，应用才会使用新连接。"
+				var req Request
+				_ = json.Unmarshal([]byte(latest.Spec), &req)
+				if req.CheckOnly {
+					latest.Result = "连接与权限检查通过"
+				} else {
+					latest.Result = "数据库和账号已就绪，上线模板已更新。发布或滚动重启后，应用使用新连接。"
+				}
+				if err := req.recordProvisionAudit(tx, model.AuditOutcomeSucceeded, latest.Result); err != nil {
+					return err
+				}
 			}
 			latest.EncryptedInput = ""
 			latest.CleanupPending = true
@@ -852,6 +776,27 @@ func (s *Service) fail(task *model.DatabaseOperation, message string) {
 			_, id, _ := ParseReference(task.Target)
 			if err := tx.Model(&model.DatabaseInstance{}).Where("id = ?", id).Updates(map[string]any{"status": "error", "last_error": message}).Error; err != nil {
 				return err
+			}
+		}
+		if task.Kind == "provision" {
+			var req Request
+			if json.Unmarshal([]byte(task.Spec), &req) == nil {
+				if err := req.recordProvisionAudit(tx, model.AuditOutcomeFailed, message); err != nil {
+					return err
+				}
+			}
+			if req.CheckOnly {
+				if err := tx.Model(&model.DatabaseBinding{}).Where("id = ? AND template_id = ?", req.BindingID, req.TemplateID).
+					Updates(map[string]any{"checked_at": time.Now(), "check_result": message}).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(task).Updates(map[string]any{"encrypted_input": "", "cleanup_pending": true}).Error; err != nil {
+					return err
+				}
+				if err := tx.Where("task_id = ?", task.ID).Delete(&model.DatabaseOperationLock{}).Error; err != nil {
+					return err
+				}
+				return tx.Create(&model.DatabaseOperationLog{TaskID: task.ID, Message: message}).Error
 			}
 		}
 		return tx.Create(&model.DatabaseOperationLog{TaskID: task.ID, Message: message + "；保留资源锁，请检查后终止此任务"}).Error

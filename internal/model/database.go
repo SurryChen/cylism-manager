@@ -48,15 +48,24 @@ type DatabaseMetadata struct {
 }
 
 type DatabaseBinding struct {
-	ID            uint      `gorm:"primaryKey" json:"id"`
-	InstanceID    uint      `gorm:"index;not null" json:"instance_id"`
-	TemplateID    uint      `gorm:"uniqueIndex;not null" json:"template_id"`
-	ApplicationID uint      `gorm:"index;not null" json:"application_id"`
-	DatabaseName  string    `gorm:"size:64" json:"database_name,omitempty"`
-	Username      string    `gorm:"size:64" json:"username,omitempty"`
-	Prefix        string    `gorm:"size:32;not null" json:"prefix"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID                         uint       `gorm:"primaryKey" json:"id"`
+	InstanceID                 uint       `gorm:"index;not null" json:"instance_id"`
+	TemplateID                 uint       `gorm:"uniqueIndex:idx_database_bindings_template_prefix;not null" json:"template_id"`
+	ApplicationID              uint       `gorm:"index;not null" json:"application_id"`
+	DatabaseName               string     `gorm:"size:64" json:"database_name,omitempty"`
+	Username                   string     `gorm:"size:64" json:"username,omitempty"`
+	Prefix                     string     `gorm:"size:32;uniqueIndex:idx_database_bindings_template_prefix;not null" json:"prefix"`
+	AccessMode                 string     `gorm:"size:16;not null;default:legacy" json:"access_mode"`
+	Tables                     []string   `gorm:"type:text;serializer:json" json:"tables,omitempty"`
+	TLS                        bool       `json:"tls,omitempty"`
+	AllowDelete                bool       `json:"allow_delete,omitempty"`
+	Name                       string     `gorm:"size:128" json:"name,omitempty"`
+	EncryptedMigrationPassword string     `gorm:"type:text" json:"-"`
+	CheckedAt                  *time.Time `json:"checked_at,omitempty"`
+	CheckResult                string     `json:"check_result,omitempty"`
+	MigrationUsername          string     `gorm:"size:64" json:"migration_username,omitempty"`
+	CreatedAt                  time.Time  `json:"created_at"`
+	UpdatedAt                  time.Time  `json:"updated_at"`
 }
 
 type EnvironmentDatabaseBinding struct {

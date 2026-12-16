@@ -410,8 +410,14 @@ func (s *Store) GetApplicationDeploymentTemplate(applicationID, templateID uint)
 
 func (s *Store) GetDatabaseBindingForTemplate(templateID uint) (*model.DatabaseBinding, error) {
 	var binding model.DatabaseBinding
-	err := s.db.Where("template_id = ?", templateID).First(&binding).Error
+	err := s.db.Where("template_id = ?", templateID).Order("CASE WHEN prefix = 'DATABASE' THEN 0 ELSE 1 END, id").First(&binding).Error
 	return &binding, err
+}
+
+func (s *Store) ListDatabaseBindingsForTemplate(templateID uint) ([]model.DatabaseBinding, error) {
+	var bindings []model.DatabaseBinding
+	err := s.db.Where("template_id = ?", templateID).Order("CASE WHEN prefix = 'DATABASE' THEN 0 ELSE 1 END, prefix").Find(&bindings).Error
+	return bindings, err
 }
 
 func (s *Store) GetDatabaseInstance(id uint) (*model.DatabaseInstance, error) {
@@ -496,6 +502,13 @@ func (s *Store) UpdateApplicationDeploymentTemplateIfRevision(template *model.Ap
 
 func (s *Store) SaveDeploymentTemplateEdit(template *model.ApplicationDeploymentTemplate, revision uint, files []model.ApplicationManagedFile, event *auditservice.AuditEventInput) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		var pending int64
+		if err := tx.Model(&model.DatabaseOperationLock{}).Where("resource = ?", fmt.Sprintf("template:%d", template.ID)).Count(&pending).Error; err != nil {
+			return err
+		}
+		if pending != 0 {
+			return fmt.Errorf("上线模板有数据库任务正在处理，请等待任务完成或终止任务")
+		}
 		store := &Store{db: tx}
 		if err := store.UpdateApplicationDeploymentTemplateIfRevision(template, revision); err != nil {
 			return err
@@ -535,6 +548,13 @@ func (s *Store) SetDefaultApplicationDeploymentTemplate(applicationID, templateI
 
 func (s *Store) DeleteApplicationDeploymentTemplate(applicationID, templateID uint) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		var tasks int64
+		if err := tx.Model(&model.DatabaseOperationLock{}).Where("resource = ?", fmt.Sprintf("template:%d", templateID)).Count(&tasks).Error; err != nil {
+			return err
+		}
+		if tasks > 0 {
+			return fmt.Errorf("上线模板存在数据库任务，请先结束任务")
+		}
 		var releases int64
 		if err := tx.Model(&model.Release{}).Where("template_id = ?", templateID).Count(&releases).Error; err != nil {
 			return err

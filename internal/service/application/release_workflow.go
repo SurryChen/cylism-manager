@@ -11,6 +11,7 @@ import (
 
 	"github.com/cylism/cylism-manager/internal/model"
 	"github.com/cylism/cylism-manager/internal/repository"
+	"github.com/cylism/cylism-manager/internal/security"
 	registryservice "github.com/cylism/cylism-manager/internal/service/registry"
 )
 
@@ -80,6 +81,9 @@ func (w *ReleaseWorkflow) PrepareTemplateSpecWithOptions(app *model.Application,
 		return ReleaseSpec{}, fmt.Errorf("%w: %v", ErrReleaseSecretRead, err)
 	}
 	setActiveTemplateSecrets(&spec, secrets)
+	if err := w.prepareMigrationBinding(template.ID, &spec); err != nil {
+		return ReleaseSpec{}, err
+	}
 	if err := bindMigrationRequest(&spec, migration); err != nil {
 		return ReleaseSpec{}, err
 	}
@@ -100,6 +104,58 @@ func (w *ReleaseWorkflow) PrepareTemplateSpecWithOptions(app *model.Application,
 	}
 	spec.Endpoint = EndpointSpec{Exposure: ExposureCluster}
 	return spec, nil
+}
+
+func (w *ReleaseWorkflow) prepareMigrationBinding(templateID uint, spec *ReleaseSpec) error {
+	if spec.Migration == nil || !spec.Migration.Enabled {
+		return nil
+	}
+	reader, ok := w.repository.(interface {
+		ListDatabaseBindingsForTemplate(uint) ([]model.DatabaseBinding, error)
+	})
+	if !ok {
+		return nil
+	}
+	bindings, err := reader.ListDatabaseBindingsForTemplate(templateID)
+	if err != nil {
+		return fmt.Errorf("读取迁移数据库绑定失败: %w", err)
+	}
+	dedicated, err := DedicatedMigrationBinding(bindings)
+	if err != nil {
+		return err
+	}
+	prefix := spec.Migration.DatabasePrefix
+	if dedicated != nil && (dedicated.Prefix != prefix || (spec.Migration.DatabaseBindingID != 0 && spec.Migration.DatabaseBindingID != dedicated.ID)) {
+		return fmt.Errorf("迁移只能使用结构变更连接 %s，请核对上线模板后重新发布", dedicated.Prefix)
+	}
+	for _, binding := range bindings {
+		if binding.Prefix != prefix || (spec.Migration.DatabaseBindingID != 0 && spec.Migration.DatabaseBindingID != binding.ID) {
+			continue
+		}
+		if binding.EncryptedMigrationPassword == "" {
+			if binding.MigrationUsername != "" || binding.AccessMode != "" && binding.AccessMode != "legacy" {
+				return fmt.Errorf("迁移连接 %s 缺少独立迁移账号", prefix)
+			}
+			return nil
+		}
+		if spec.Config[prefix+"_NAME"] != binding.DatabaseName || spec.Config[prefix+"_USER"] != binding.Username {
+			return fmt.Errorf("迁移连接 %s 已变更，请从当前上线模板重新发布", prefix)
+		}
+		password, err := security.Decrypt(w.encKey, binding.EncryptedMigrationPassword)
+		if err != nil || password == "" || binding.MigrationUsername == "" {
+			return fmt.Errorf("读取独立迁移账号凭据失败")
+		}
+		migration := *spec.Migration
+		migration.DatabaseBindingID = binding.ID
+		spec.Migration = &migration
+		spec.MigrationCredentials = &migrationCredentials{username: binding.MigrationUsername, password: password}
+		return nil
+	}
+	if spec.Migration.DatabaseBindingID != 0 {
+		return fmt.Errorf("迁移连接 %s 尚未绑定数据库", prefix)
+	}
+	// Previously saved templates can use manually supplied connection variables.
+	return nil
 }
 
 func firstMigrationRequest(requests []*MigrationRequest) *MigrationRequest {
@@ -160,6 +216,23 @@ func (w *ReleaseWorkflow) Retry(ctx context.Context, releaseID, userID uint) (*P
 	}
 	if err = w.restoreSnapshotSecrets(source, &spec); err != nil {
 		return nil, err
+	}
+	if source.TemplateID != nil && spec.Migration != nil && spec.Migration.Enabled {
+		reader, ok := w.repository.(interface {
+			GetApplicationDeploymentTemplate(uint, uint) (*model.ApplicationDeploymentTemplate, error)
+		})
+		if ok {
+			template, lookupErr := reader.GetApplicationDeploymentTemplate(app.ID, *source.TemplateID)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if spec.Migration.DatabaseBindingID != 0 && template.Revision != source.TemplateRevision {
+				return nil, fmt.Errorf("上线模板已更新，请从当前模板重新发布")
+			}
+		}
+		if err := w.prepareMigrationBinding(*source.TemplateID, &spec); err != nil {
+			return nil, err
+		}
 	}
 	if err = w.PrepareRuntimeSpec(app, &spec); err != nil {
 		return nil, err

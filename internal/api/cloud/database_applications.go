@@ -24,6 +24,10 @@ type databaseApplicationView struct {
 	TemplateName    string   `json:"template_name"`
 	DatabaseName    string   `json:"database_name"`
 	Username        string   `json:"username"`
+	Prefix          string   `json:"prefix"`
+	AccessMode      string   `json:"access_mode,omitempty"`
+	Tables          []string `json:"tables,omitempty"`
+	AllowDelete     bool     `json:"allow_delete,omitempty"`
 	BindingID       uint     `json:"binding_id,omitempty"`
 	Sources         []string `json:"sources"`
 }
@@ -51,12 +55,12 @@ func (h *DatabaseHandler) ListApplications(c *gin.Context) {
 		}
 	}
 	byApp := map[uint]model.Application{}
-	byTemplate := map[uint]model.DatabaseBinding{}
+	byTemplate := map[uint][]model.DatabaseBinding{}
 	for _, app := range apps {
 		byApp[app.ID] = app
 	}
 	for _, binding := range bindings {
-		byTemplate[binding.TemplateID] = binding
+		byTemplate[binding.TemplateID] = append(byTemplate[binding.TemplateID], binding)
 	}
 	items := []databaseApplicationView{}
 	warnings := []string{}
@@ -114,8 +118,10 @@ func (h *DatabaseHandler) ListApplications(c *gin.Context) {
 			rows[key] = len(items)
 			items = append(items, databaseApplicationView{ApplicationID: app.ID, ApplicationName: app.Name, TemplateID: template.ID, TemplateName: template.Name, DatabaseName: databaseName, Username: username, BindingID: bindingID, Sources: []string{source}})
 		}
-		if binding, exists := byTemplate[template.ID]; exists {
-			add(binding.DatabaseName, binding.Username, "平台绑定", binding.ID)
+		for _, binding := range byTemplate[template.ID] {
+			key := binding.DatabaseName + "\x00" + binding.Username
+			rows[key] = len(items)
+			items = append(items, databaseApplicationView{ApplicationID: app.ID, ApplicationName: app.Name, TemplateID: template.ID, TemplateName: template.Name, DatabaseName: binding.DatabaseName, Username: binding.Username, Prefix: binding.Prefix, AccessMode: binding.AccessMode, Tables: binding.Tables, AllowDelete: binding.AllowDelete, BindingID: binding.ID, Sources: []string{"平台绑定"}})
 		}
 		var spec application.ReleaseSpec
 		if json.Unmarshal([]byte(template.Spec), &spec) != nil {

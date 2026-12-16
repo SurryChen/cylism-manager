@@ -493,6 +493,46 @@ describe('ApplicationDetails view', () => {
     }
   })
 
+  it('keeps the binding dialog as the return destination of a submitted task', async () => {
+    const { api } = await import('../../api/index.js')
+    const originalGet = api.get.getMockImplementation()
+    api.get.mockImplementation((path, options) => {
+      if (path === '/cloud/databases') return Promise.resolve([{ id: 8, name: 'app-mysql', host: 'mysql', port: 3306, status: 'registered' }])
+      if (path === '/cloud/databases/execution-nodes?cluster_id=2') return Promise.resolve([{ name: 'worker', database_allowed: true }])
+      if (path === '/cloud/databases/operations/42') return Promise.resolve({ task: { id: 42, kind: 'provision', status: 'running' }, phases: [], logs: [] })
+      return originalGet(path, options)
+    })
+    api.put.mockResolvedValueOnce({ id: 4 })
+    api.post.mockResolvedValueOnce({ id: 42 })
+    const wrapper = mount(ApplicationDetails, {
+      props: { applicationID: '1', workspaceTab: 'config' },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, Teleport: true } },
+    })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.template-section button').find(button => button.text() === '编辑').trigger('click')
+      await wrapper.get('[aria-controls="template-migration"]').trigger('click')
+      await wrapper.get('#template-migration .template-group-heading button').trigger('click')
+      await flushPromises()
+      const dialog = () => wrapper.findAll('.base-modal').find(modal => modal.find('.modal-title').text() === '接入数据库')
+      expect(dialog().get('[placeholder="例如 GAME_DB_READ"]').element.value).toBe('')
+      await dialog().get('[placeholder="例如 游戏数据查询"]').setValue('游戏库')
+      await dialog().get('[placeholder="例如 GAME_DB_READ"]').setValue('GAME_DB_READ')
+      await dialog().get('.btn-primary').trigger('click')
+      await flushPromises()
+      expect(api.post).toHaveBeenCalledWith('/cloud/databases/operations', expect.objectContaining({ prefix: 'GAME_DB_READ', name: '游戏库' }))
+      const back = wrapper.findAll('button').find(button => button.text() === '返回数据库绑定')
+      await back.trigger('click')
+      await flushPromises()
+      expect(dialog().text()).toContain('#42')
+      expect(wrapper.get('[aria-controls="template-migration"]').attributes('aria-pressed')).toBe('true')
+    } finally {
+      wrapper.unmount()
+      api.get.mockImplementation(originalGet)
+      api.post.mockReset()
+    }
+  })
+
   it('shows database binding details and reveals the password through the audited secret endpoint', async () => {
     const { api } = await import('../../api/index.js')
     const originalGet = api.get.getMockImplementation()

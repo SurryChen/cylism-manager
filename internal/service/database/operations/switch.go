@@ -38,6 +38,7 @@ func (s *Service) switchConnections(task *model.DatabaseOperation) error {
 		if e := tx.First(&target, targetID).Error; e != nil {
 			return e
 		}
+		templateRevisions := map[uint]uint{}
 		for _, conn := range input.Connections {
 			var binding model.DatabaseBinding
 			var template model.ApplicationDeploymentTemplate
@@ -45,13 +46,21 @@ func (s *Service) switchConnections(task *model.DatabaseOperation) error {
 			if e := tx.First(&binding, conn.BindingID).Error; e != nil {
 				return fmt.Errorf("绑定已变化，请重新创建切换任务")
 			}
+			if binding.MigrationUsername != "" || binding.AccessMode != "" && binding.AccessMode != "legacy" {
+				return fmt.Errorf("连接 %s 配置了独立迁移账号，请编辑此连接并重新授权目标库后再切换", binding.Prefix)
+			}
 			if e := tx.Preload("Environment").First(&app, binding.ApplicationID).Error; e != nil {
 				return e
 			}
 			if e := tx.First(&template, binding.TemplateID).Error; e != nil {
 				return e
 			}
-			if template.Revision != conn.Revision {
+			revision, found := templateRevisions[template.ID]
+			if !found {
+				revision = template.Revision
+				templateRevisions[template.ID] = revision
+			}
+			if revision != conn.Revision {
 				return fmt.Errorf("上线模板已被其他操作修改，请重新创建任务")
 			}
 			host, port, e := s.endpointAddress(tx, &target, app.Environment.ClusterID)
@@ -114,6 +123,8 @@ func (s *Service) switchConnections(task *model.DatabaseOperation) error {
 			binding.InstanceID = targetID
 			binding.DatabaseName = conn.Database
 			binding.Username = conn.Username
+			binding.CheckedAt = nil
+			binding.CheckResult = ""
 			if e = tx.Save(&binding).Error; e != nil {
 				return e
 			}

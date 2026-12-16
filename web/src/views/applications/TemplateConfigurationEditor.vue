@@ -5,7 +5,7 @@
         <h4>环境变量 <small v-if="environmentItems.length">{{ environmentItems.length }} 项</small></h4>
         <button type="button" class="btn btn-sm" @click="addVariable">添加变量</button>
       </div>
-      <p v-if="databasePrefix" class="form-hint configuration-hint">数据库连接变量由数据库绑定提供，请在「数据库连接与迁移」中管理。</p>
+      <p v-if="databaseBindingKeys.size" class="form-hint configuration-hint">数据库连接变量由数据库绑定提供，请在「数据库连接与迁移」中管理。</p>
       <div v-if="environmentItems.length" class="environment-list">
         <div v-for="{ item, source } in environmentItems" :key="itemID(item)" class="environment-entry">
           <div class="environment-row">
@@ -118,6 +118,7 @@
 
 <script setup>
 import { computed, ref, toRaw } from 'vue'
+import { databaseBindingKeys as keysForDatabaseBinding } from './databaseBindings.js'
 import { Settings2, Trash2 } from 'lucide-vue-next'
 import BaseModal from '../../components/BaseModal.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -127,7 +128,7 @@ import SensitiveFileEditor from './SensitiveFileEditor.vue'
 import SensitiveValueEditor from './SensitiveValueEditor.vue'
 import { getUnusedTemplateSecretKeys } from '../../api/applications.js'
 
-const props = defineProps({ form: { type: Object, required: true }, configmaps: { type: Array, default: () => [] }, secrets: { type: Array, default: () => [] }, applicationId: { type: [String, Number], default: '' }, applicationName: { type: String, default: '' }, templateId: { type: [String, Number], default: '' }, revision: { type: Number, default: 0 }, databasePrefix: { type: String, default: '' }, clusterId: { type: [String, Number], default: '' }, namespace: { type: String, default: '' } })
+const props = defineProps({ form: { type: Object, required: true }, configmaps: { type: Array, default: () => [] }, secrets: { type: Array, default: () => [] }, applicationId: { type: [String, Number], default: '' }, applicationName: { type: String, default: '' }, templateId: { type: [String, Number], default: '' }, revision: { type: Number, default: 0 }, databasePrefix: { type: String, default: '' }, databaseBindings: { type: Array, default: () => [] }, clusterId: { type: [String, Number], default: '' }, namespace: { type: String, default: '' } })
 const emit = defineEmits(['error'])
 const historyHint = '保存后仅清理当前模板中的值。历史发布仍保留脱敏的键名，依赖该值的旧发布可能无法重试或回滚。'
 const pendingRemoval = ref(null)
@@ -160,7 +161,7 @@ const itemsFor = source => source === 'application_secret' ? props.form.secret_i
 const entryFor = file => isApplicationSource(file.source_type) ? (itemsFor(file.source_type).find(item => item === file.entry) || itemsFor(file.source_type).find(item => item.key === file.key)) : null
 const resourcesFor = source => source === 'secret' ? props.secrets : props.configmaps
 const keysFor = file => resourcesFor(file.source_type).find(resource => resource.name === file.source_name)?.keys || []
-const databaseBindingKeys = computed(() => new Set(props.databasePrefix ? ['HOST', 'PORT', 'NAME', 'USER', 'PASSWORD'].map(suffix => `${props.databasePrefix}_${suffix}`) : []))
+const databaseBindingKeys = computed(() => new Set([...props.databaseBindings, ...(props.databasePrefix ? [{ prefix: props.databasePrefix }] : [])].flatMap(keysForDatabaseBinding)))
 const environmentItems = computed(() => ['application_config', 'application_secret'].flatMap(source => itemsFor(source).filter(item => !databaseBindingKeys.value.has(item.key) && (source !== 'application_secret' || !item.file_only) && !props.form.file_mounts.some(file => file.source_type === source && entryFor(file) === item)).map(item => ({ item, source }))))
 
 function referencesSecret(file, key) {

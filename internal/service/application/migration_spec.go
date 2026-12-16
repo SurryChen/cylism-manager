@@ -5,6 +5,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/cylism/cylism-manager/internal/model"
 )
 
 var migrationTargetPattern = regexp.MustCompile(`^[0-9]{1,32}$`)
@@ -36,6 +38,22 @@ func validateMigrationSpec(m *MigrationSpec) []ValidationIssue {
 		add("迁移超时必须为 30 至 3600 秒")
 	}
 	return issues
+}
+
+// DedicatedMigrationBinding returns the template's only binding with SQL
+// structure credentials, regardless of whether this release runs migrations.
+func DedicatedMigrationBinding(bindings []model.DatabaseBinding) (*model.DatabaseBinding, error) {
+	var selected *model.DatabaseBinding
+	for i := range bindings {
+		if bindings[i].MigrationUsername == "" {
+			continue
+		}
+		if selected != nil {
+			return nil, fmt.Errorf("上线模板只能有一条可修改结构的数据库连接，请先移除多余的迁移账号")
+		}
+		selected = &bindings[i]
+	}
+	return selected, nil
 }
 
 func bindMigrationRequest(spec *ReleaseSpec, requests ...*MigrationRequest) error {

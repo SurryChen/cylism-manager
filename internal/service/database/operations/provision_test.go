@@ -133,6 +133,9 @@ func TestProvisionScriptValidatesExistingBusinessAccountWithoutChangingIt(t *tes
 script=json.loads(sys.stdin.readline()); request=json.loads(sys.stdin.readline()); test=json.loads(sys.stdin.readline())
 queries=[]; selected_schemas=[]
 request['provision']['check_migration_privileges']=test['Migration']
+request['provision']['access_mode']=test['AccessMode']
+request['provision']['tables']=test['Tables']
+request['provision']['check_only']=bool(test['AccessMode'])
 class Result:
  def __init__(self,rows): self.rows=rows
  def fetch_one(self): return self.rows[0]
@@ -146,6 +149,7 @@ class Session:
   if sql == 'SELECT CURRENT_ROLE()': return Result([(test['Roles'] or 'NONE',)])
   if sql == 'SHOW GRANTS FOR CURRENT_USER' + (' USING ' + test['Roles'] if test['Roles'] else ''):
    return Result([(grant,) for grant in test['Grants']])
+  if sql.startswith('SELECT TABLE_NAME'): return Result([(args[1],)])
   if sql == 'USE ' + chr(96) + 'legacy_ai' + chr(96):
    if test['DatabaseMissing']:
     error = RuntimeError('raw connection error')
@@ -172,10 +176,17 @@ assert all(query.startswith(('SELECT ', 'SHOW ', 'USE ')) for query in queries)
 os.write(_event_fd,b'account-verified')
 `
 	for _, test := range []struct {
-		Name, Failure, Roles                                 string
+		Name, Failure, Roles, AccessMode                     string
 		Migration, ReadOnly, PartialRevokes, DatabaseMissing bool
-		Grants                                               []string
+		Grants, Tables                                       []string
 	}{
+		{Name: "read-only table on replica", AccessMode: "read_only", ReadOnly: true, Tables: []string{"players"}, Grants: []string{"GRANT USAGE ON *.* TO user", "GRANT SELECT ON `legacy_ai`.`players` TO user"}},
+		{Name: "write scope on one table", AccessMode: "read_write", Tables: []string{"notes"}, Grants: []string{"GRANT SELECT, INSERT, UPDATE ON `legacy_ai`.`notes` TO user"}},
+		{Name: "extra table rejected", AccessMode: "read_only", Tables: []string{"players"}, Failure: "provision_privileges_too_broad", Grants: []string{"GRANT SELECT ON `legacy_ai`.`players` TO user", "GRANT SELECT ON `legacy_ai`.`notes` TO user"}},
+		{Name: "extra privilege rejected", AccessMode: "read_only", Tables: []string{"players"}, Failure: "provision_privileges_too_broad", Grants: []string{"GRANT SELECT, UPDATE ON `legacy_ai`.`players` TO user"}},
+		{Name: "wildcard schema rejected", AccessMode: "read_only", Failure: "provision_privileges_too_broad", Grants: []string{"GRANT SELECT ON `legacy_ai`.* TO user"}},
+		{Name: "exact schema accepted", AccessMode: "read_only", Grants: []string{"GRANT SELECT ON `legacy\\_ai`.* TO user"}},
+		{Name: "write privilege missing", AccessMode: "read_write", Tables: []string{"notes"}, Failure: "provision_missing_privileges:UPDATE", Grants: []string{"GRANT SELECT, INSERT ON `legacy_ai`.`notes` TO user"}},
 		{Name: "escaped target schema with migration", Migration: true, Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES ON `legacy\\_ai`.* TO user"}},
 		{Name: "runtime only", Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE ON `legacy_ai`.* TO user"}},
 		{Name: "database does not exist", DatabaseMissing: true, Failure: "mysql_command_failed@provision_select_database@1:1049", Grants: []string{"GRANT SELECT, INSERT, UPDATE, DELETE ON *.* TO user"}},
@@ -373,6 +384,35 @@ func TestFinalizeProvisionEncryptsPasswordAndWritesStandardVariables(t *testing.
 	if binding.DatabaseName != "cylism_ai" || binding.Username != "svc_cylism_ai" || binding.Prefix != "DATABASE" {
 		t.Fatalf("unexpected generated database binding: %+v", binding)
 	}
+	second := *input.Provision
+	second.Prefix, second.Name, second.AccessMode = "GAME_DB_READ", "游戏查询", "read_only"
+	second.DatabaseName, second.Username, second.Password = "game", "game_reader", "second-password"
+	second.Tables = []string{"players"}
+	apply := func(p provisionInput) error {
+		return service.store.DB().Transaction(func(tx *gorm.DB) error {
+			return service.finalizeProvision(tx, &task, jobInput{Provision: &p})
+		})
+	}
+	if err := apply(second); err != nil {
+		t.Fatal(err)
+	}
+	second.Password = "rotated-password"
+	if err := apply(second); err != nil {
+		t.Fatal(err)
+	}
+	bindings, err := service.store.ListDatabaseBindingsForTemplate(template.ID)
+	if err != nil || len(bindings) != 2 || bindings[0].ID != binding.ID || bindings[1].Prefix != second.Prefix {
+		t.Fatalf("two independent bindings expected: %+v %v", bindings, err)
+	}
+	if err := service.store.DB().First(&saved, template.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	plain, err := security.Decrypt(service.key, saved.EncryptedSecrets)
+	passwords := map[string]string{}
+	if err != nil || json.Unmarshal([]byte(plain), &passwords) != nil || passwords["DATABASE_PASSWORD"] != "generated-secret" || passwords["GAME_DB_READ_PASSWORD"] != "rotated-password" {
+		t.Fatal("updating a second binding changed credentials for the first")
+	}
+
 }
 
 func TestFailedProvisionCanResumeWithTheSameEncryptedPassword(t *testing.T) {
@@ -409,5 +449,100 @@ func TestFailedProvisionCanResumeWithTheSameEncryptedPassword(t *testing.T) {
 	}
 	if restored.Provision == nil || !restored.Provision.ResumePartial || restored.Provision.Password != "same-generated-password" {
 		t.Fatal("safe retry changed or lost the original generated password")
+	}
+}
+
+func TestRejectsSecondStructureBindingBeforeIssuingCredentials(t *testing.T) {
+	service, _ := testService(t)
+	template := model.ApplicationDeploymentTemplate{ApplicationID: 1, Spec: `{}`}
+	mustCreate(t, service, &template)
+	designated := model.DatabaseBinding{TemplateID: template.ID, ApplicationID: 1, InstanceID: 1, Prefix: "DATABASE", MigrationUsername: "schema_editor"}
+	mustCreate(t, service, &designated)
+	tx := service.store.DB()
+	if err := validateMigrationBindingChange(tx, template, model.DatabaseBinding{}, "GAME_DB_READ", "game_schema"); err == nil {
+		t.Fatal("a second migration account was accepted")
+	}
+	if err := validateMigrationBindingChange(tx, template, model.DatabaseBinding{}, "GAME_DB_READ", ""); err != nil {
+		t.Fatalf("runtime-only binding was rejected: %v", err)
+	}
+	if err := validateMigrationBindingChange(tx, template, designated, designated.Prefix, "new_editor"); err != nil {
+		t.Fatalf("replacing the designated migration account failed: %v", err)
+	}
+	template.Spec = `{"migration":{"enabled":true,"database_prefix":"DATABASE"}}`
+	if err := validateMigrationBindingChange(tx, template, designated, designated.Prefix, ""); err == nil {
+		t.Fatal("an active structure binding lost its migration credentials")
+	}
+}
+
+func TestExistingAccountAddsOnlyMissingRuntimeGrants(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, _ := json.Marshal(jobScript)
+	program := `import json, re, sys
+source = json.loads(sys.stdin.readline())
+exec(source[source.index('SYSTEM ='):source.index("kind = ''")])
+class Rejected(Exception):
+    pass
+def require(condition, code):
+    if not condition: raise Rejected(code)
+grants = {"one": ['SELECT', 'INSERT', 'UPDATE'], "two": ['SELECT', 'INSERT']}
+database = 'game_data'
+mutations = []
+admins = []
+class Result:
+    def __init__(self, rows): self.rows = rows
+    def fetch_one(self): return self.rows[0] if self.rows else None
+    def fetch_all(self): return self.rows
+class Session:
+    def __init__(self, user): self.user = user
+    def close(self): pass
+    def run_sql(self, sql, args=None):
+        if sql.startswith('SELECT @@global.read_only'): return Result([(False,)])
+        if sql.startswith('SHOW VARIABLES'): return Result([])
+        if sql == 'SELECT CURRENT_USER()': return Result([('reader@10.%',)])
+        if sql == 'SHOW GRANTS FOR CURRENT_USER':
+            return Result([('GRANT ' + ', '.join(perms) + ' ON ' + chr(96) + database + chr(96) + '.' + chr(96) + table + chr(96) + ' TO reader',) for table, perms in grants.items()])
+        if sql.startswith('USE '): return Result([])
+        if 'information_schema' in sql: return Result([(True,)])
+        if sql.startswith('SET SESSION'): return Result([])
+        if sql.startswith('GRANT '):
+            assert self.user == 'admin'
+            assert sql == "GRANT UPDATE ON " + chr(96) + "game_data" + chr(96) + "." + chr(96) + "two" + chr(96) + " TO 'reader'@'10.%'"
+            mutations.append(sql)
+            grants['two'].append('UPDATE')
+            return Result([])
+        raise AssertionError(sql)
+def connect(ep):
+    if ep['user'] == 'admin': admins.append(True)
+    return Session(ep['user'])
+target = {'user': 'admin'}
+value = {'application_id': 1, 'username': 'reader', 'password': 'password', 'database_name': database,
+         'tables': ['one', 'two'], 'access_mode': 'read_write',
+         'use_existing_account': True, 'require_existing_database': True, 'grant_missing_privileges': True}
+assert provision_database(target, value) == 1
+assert len(admins) == len(mutations) == 1
+assert provision_database(target, value) == 0
+assert len(admins) == len(mutations) == 1
+grants['two'].remove('UPDATE')
+for check_only in (False, True):
+    try:
+        provision_database({} if not check_only else target, dict(value, check_only=check_only))
+        raise AssertionError('missing permissions were accepted')
+    except Rejected as err:
+        assert str(err) == 'provision_missing_privileges:UPDATE'
+grants['two'].extend(['UPDATE', 'ALTER'])
+try:
+    provision_database(target, value)
+    raise AssertionError('unexpected permission was accepted')
+except Rejected as err:
+    assert str(err) == 'provision_privileges_too_broad'
+assert len(admins) == len(mutations) == 1
+`
+	cmd := exec.Command(python, "-c", program)
+	cmd.Stdin = strings.NewReader(string(script))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("verification and additive grants: %v\n%s", err, output)
 	}
 }

@@ -7,17 +7,23 @@ const api = vi.hoisted(() => ({ createDatabaseOperation: vi.fn(), getDatabaseExe
 vi.mock('../../api/databases.js', () => api)
 
 const wrappers = []
-function render() {
+function render(props = {}) {
   const wrapper = mount(ApplicationDatabaseProvisionDialog, {
     props: {
       open: true,
       application: { id: 19, environment_id: 7, name: 'cylism-ai', environment: { name: 'production', cluster_id: 5 } },
       template: { id: 3, name: '生产模板' },
+      ...props,
     },
     global: { stubs: { Teleport: true } },
   })
   wrappers.push(wrapper)
   return wrapper
+}
+
+async function enterConnectionIdentity(wrapper, name = '应用数据库', prefix = 'DATABASE') {
+  await wrapper.get('[placeholder="例如 游戏数据查询"]').setValue(name)
+  await wrapper.get('[placeholder="例如 GAME_DB_READ"]').setValue(prefix)
 }
 
 beforeEach(() => {
@@ -47,22 +53,31 @@ describe('application database provisioning', () => {
     const instanceButton = wrapper.get('button[aria-label="目标数据库实例"]')
     expect(instanceButton.text()).toBe('生产 MySQL')
     expect(wrapper.text()).not.toContain('mysql.database.svc:3306')
-    expect(wrapper.text()).toContain('cylism_ai')
-    expect(wrapper.text()).toContain('svc_cylism_ai')
+    expect(wrapper.get('input[maxlength="64"]').attributes('placeholder')).toBe('cylism_ai')
+    expect(wrapper.get('[placeholder="例如 GAME_DB_READ"]').element.value).toBe('')
     await instanceButton.trigger('click')
     expect(wrapper.get('[role="listbox"]').text()).toContain('mysql.database.svc:3306')
     await instanceButton.trigger('click')
+    await enterConnectionIdentity(wrapper)
 
     const submit = wrapper.get('.base-modal-actions .btn-primary')
     expect(submit.text()).toBe('创建并绑定')
     await submit.trigger('click')
     await flushPromises()
 
-    expect(api.createDatabaseOperation).toHaveBeenCalledWith({
+    expect(api.createDatabaseOperation).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'provision', environment_id: 7, node_name: 'worker-a',
-      database_instance_id: 1, application_id: 19, template_id: 3, prefix: 'DATABASE', database_user: 'svc_cylism_ai', use_existing_database: false, use_existing_account: false,
-    })
+      database_instance_id: 1, application_id: 19, template_id: 3, prefix: 'DATABASE', name: '应用数据库',
+      access_mode: 'read_write', database_user: '', use_existing_database: false, use_existing_account: false,
+    }))
     expect(wrapper.emitted('created')).toEqual([[42]])
+  })
+
+  it('omits the structure operation for an additional runtime connection', async () => {
+    const wrapper = render({ structureBindingPrefix: 'DATABASE' })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('将此连接用于结构变更')
+    expect(wrapper.get('select[aria-label="运行账号权限"]').findAll('option').map(option => option.element.value)).toEqual(['read_only', 'read_write'])
   })
 
   it('uses an existing migrated schema without renaming or dropping its data', async () => {
@@ -77,6 +92,7 @@ describe('application database provisioning', () => {
     await wrapper.get('input[name$="-account"][value="true"]').setValue()
     await wrapper.get('input[maxlength="32"]').setValue('account_app')
     await wrapper.get('input[type="password"]').setValue('account-password')
+    await enterConnectionIdentity(wrapper, '已有用户库', 'ACCOUNT_DB')
     const submit = wrapper.get('.base-modal-actions .btn-primary')
     expect(submit.text()).toBe('确认绑定')
     await submit.trigger('click')
@@ -84,7 +100,7 @@ describe('application database provisioning', () => {
 
     expect(api.createDatabaseOperation).toHaveBeenCalledWith(expect.objectContaining({
       environment_id: 7, database_instance_id: 2, use_existing_database: true, database_name: 'account_service',
-      use_existing_account: true, database_user: 'account_app', database_password: 'account-password',
+      use_existing_account: true, database_user: 'account_app', database_password: 'account-password', grant_missing_privileges: true,
     }))
   })
 
@@ -101,6 +117,7 @@ describe('application database provisioning', () => {
     await wrapper.get('input[name$="-account"][value="true"]').setValue()
     await wrapper.get('input[maxlength="32"]').setValue('ai_app')
     await wrapper.get('input[type="password"]').setValue('existing-password')
+    await enterConnectionIdentity(wrapper)
     await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
     await flushPromises()
     expect(api.createDatabaseOperation).toHaveBeenCalledWith(expect.objectContaining({

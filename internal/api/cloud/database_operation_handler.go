@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -119,6 +120,7 @@ func (h *DatabaseHandler) CreateDatabaseOperation(c *gin.Context) {
 		apiShared.BadRequest(c, "数据库操作参数无效")
 		return
 	}
+	req.ActorID = apiShared.UserID(c)
 	task, err := h.operations.Queue(c.Request.Context(), req)
 	if err != nil {
 		apiShared.ValidationError(c, err.Error())
@@ -175,7 +177,13 @@ func (h *DatabaseHandler) DatabaseOperationDetail(c *gin.Context) {
 		apiShared.DBError(c, "读取阶段日志失败")
 		return
 	}
-	apiShared.Success(c, gin.H{"task": task, "logs": logs, "phases": operations.Phases(task.Kind), "snapshot_pvc": func() string {
+	phases := operations.Phases(task.Kind)
+	var spec operations.Request
+	checkOnly := task.Kind == "provision" && json.Unmarshal([]byte(task.Spec), &spec) == nil && spec.CheckOnly
+	if checkOnly {
+		phases = []string{"检查数据库连接与权限", "保存检查结果"}
+	}
+	apiShared.Success(c, gin.H{"task": task, "logs": logs, "check_only": checkOnly, "phases": phases, "snapshot_pvc": func() string {
 		if task.Kind == "migrate" || task.Kind == "replicate" {
 			return fmt.Sprintf("cylism-db-task-%d", task.ID)
 		}

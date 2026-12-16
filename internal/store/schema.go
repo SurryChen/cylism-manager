@@ -9,6 +9,7 @@ import (
 func migrateSchema(db *gorm.DB) error {
 	legacyCatalog := db.Migrator().HasTable(&model.ApplicationCatalogItem{}) && !db.Migrator().HasColumn(&model.ApplicationCatalogItem{}, "enabled")
 	legacyRemoval := db.Migrator().HasTable(&model.Server{}) && !db.Migrator().HasColumn(&model.Server{}, "k3s_removal_task_id")
+
 	if err := db.AutoMigrate(
 		&model.Cluster{}, &model.ClusterDeployment{}, &model.ClusterDeploymentLog{}, &model.CrossClusterService{}, &model.AccessCA{}, &model.AccessCertificate{}, &model.Server{}, &model.ServerSpeedTest{}, &model.Site{}, &model.Cert{}, &model.AuditLog{},
 		&model.OperationLog{}, &model.User{}, &model.TemporaryLoginToken{},
@@ -34,6 +35,11 @@ func migrateSchema(db *gorm.DB) error {
 		&model.GitHubConnection{}, &model.GitHubRegistration{}, &model.ProductGitHubRepository{},
 	); err != nil {
 		return err
+	}
+	if db.Migrator().HasTable(&model.DatabaseBinding{}) && db.Migrator().HasIndex(&model.DatabaseBinding{}, "idx_database_bindings_template_id") {
+		if err := db.Migrator().DropIndex(&model.DatabaseBinding{}, "idx_database_bindings_template_id"); err != nil {
+			return err
+		}
 	}
 	if err := removeLegacyWeChatCredentials(db); err != nil {
 		return err

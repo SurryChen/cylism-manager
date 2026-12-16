@@ -47,9 +47,20 @@ func renderMigrationJob(app ApplicationContext, spec ReleaseSpec, targetProbe ..
 	if issues := validateMigrationSpec(spec.Migration); len(issues) > 0 {
 		return nil, nil, fmt.Errorf("%s", issues[0].Message)
 	}
+	migration := *spec.Migration
 	if !probe {
 		if err := validateMigrationConnection(spec); err != nil {
 			return nil, nil, err
+		}
+		if credentials := spec.MigrationCredentials; credentials != nil {
+			spec.Config = cloneStringMap(spec.Config)
+			spec.Secrets = cloneStringMap(spec.Secrets)
+			userKey := migration.DatabasePrefix + "_USER"
+			passwordKey := migration.DatabasePrefix + "_PASSWORD"
+			delete(spec.Config, userKey)
+			delete(spec.Config, passwordKey)
+			spec.Secrets[userKey] = credentials.username
+			spec.Secrets[passwordKey] = credentials.password
 		}
 	} else {
 		spec.Config = map[string]string{}
@@ -62,7 +73,6 @@ func renderMigrationJob(app ApplicationContext, spec ReleaseSpec, targetProbe ..
 		spec.SecretManagedKeys = nil
 		spec.FileMounts = nil
 	}
-	migration := *spec.Migration
 	originalApplication := app.ApplicationName
 	if probe {
 		app.ApplicationName = migrationTargetResourceName(app)
@@ -279,6 +289,9 @@ func migrationJobLogs(ctx context.Context, client kubernetes.Interface, job *bat
 	return ""
 }
 func redactMigrationLog(value string, spec ReleaseSpec) string {
+	if spec.MigrationCredentials != nil {
+		value = strings.ReplaceAll(value, spec.MigrationCredentials.password, "[已隐藏]")
+	}
 	for _, secret := range spec.Secrets {
 		if secret != "" {
 			value = strings.ReplaceAll(value, secret, "[REDACTED]")

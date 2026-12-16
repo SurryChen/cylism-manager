@@ -22,6 +22,7 @@ func TemplateSecretReferenced(spec ReleaseSpec, appName, key string) bool {
 }
 
 func SanitizeReleaseSpec(spec ReleaseSpec) ReleaseSpec {
+	spec.MigrationCredentials = nil
 	spec.RegistryEndpoint = ""
 	spec.RegistryAuthType = ""
 	spec.RegistryUsername = ""

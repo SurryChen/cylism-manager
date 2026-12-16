@@ -29,9 +29,16 @@ type deploymentTemplateInfo struct {
 	IsDefault            bool                           `json:"is_default"`
 	Revision             uint                           `json:"revision"`
 	Spec                 applicationservice.ReleaseSpec `json:"spec"`
+	DatabaseBindings     []databaseBindingInfo          `json:"database_bindings,omitempty"`
 	DatabaseBinding      *model.DatabaseBinding         `json:"database_binding,omitempty"`
 	DatabaseInstanceName string                         `json:"database_instance_name,omitempty"`
 	UpdatedAt            time.Time                      `json:"updated_at"`
+}
+
+type databaseBindingInfo struct {
+	model.DatabaseBinding
+	InstanceName     string `json:"instance_name,omitempty"`
+	UsedForMigration bool   `json:"used_for_migration"`
 }
 
 type deploymentTemplateRequest struct {
@@ -69,23 +76,35 @@ func (h *ApplicationHandler) ListDeploymentTemplates(c *gin.Context) {
 			apiShared.DBError(c, "读取应用上线模板失败")
 			return
 		}
-		binding, bindingErr := h.applications.GetDatabaseBindingForTemplate(templates[index].ID)
-		if bindingErr == nil {
-			info.DatabaseBinding = binding
-			instance, instanceErr := h.applications.GetDatabaseInstance(binding.InstanceID)
-			if instanceErr == nil {
-				info.DatabaseInstanceName = instance.Name
-			} else if !errors.Is(instanceErr, gorm.ErrRecordNotFound) {
-				apiShared.DBError(c, "读取模板数据库实例失败")
-				return
-			}
-		} else if !errors.Is(bindingErr, gorm.ErrRecordNotFound) {
+		if err := h.loadTemplateDatabaseBindings(info); err != nil {
 			apiShared.DBError(c, "读取模板数据库绑定失败")
 			return
 		}
 		infos = append(infos, *info)
 	}
 	apiShared.Success(c, infos)
+}
+
+func (h *ApplicationHandler) loadTemplateDatabaseBindings(info *deploymentTemplateInfo) error {
+	bindings, err := h.applications.ListDatabaseBindingsForTemplate(info.ID)
+	if err != nil {
+		return err
+	}
+	for _, binding := range bindings {
+		entry := databaseBindingInfo{DatabaseBinding: binding, UsedForMigration: info.Spec.Migration != nil && info.Spec.Migration.Enabled && info.Spec.Migration.DatabasePrefix == binding.Prefix}
+		instance, err := h.applications.GetDatabaseInstance(binding.InstanceID)
+		if err == nil {
+			entry.InstanceName = instance.Name
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		info.DatabaseBindings = append(info.DatabaseBindings, entry)
+		if info.DatabaseBinding == nil || binding.Prefix == "DATABASE" {
+			info.DatabaseBinding = &entry.DatabaseBinding
+			info.DatabaseInstanceName = entry.InstanceName
+		}
+	}
+	return nil
 }
 
 func (h *ApplicationHandler) GetDeploymentTemplate(c *gin.Context) {
@@ -133,6 +152,10 @@ func (h *ApplicationHandler) GetDeploymentTemplate(c *gin.Context) {
 		}
 		slices.Sort(unusedKeys)
 		apiShared.Success(c, gin.H{"revision": template.Revision, "unused_secret_keys": unusedKeys})
+		return
+	}
+	if err := h.loadTemplateDatabaseBindings(info); err != nil {
+		apiShared.DBError(c, "读取模板数据库绑定失败")
 		return
 	}
 	apiShared.Success(c, info)
@@ -237,16 +260,14 @@ func (h *ApplicationHandler) UpdateDeploymentTemplate(c *gin.Context) {
 		apiShared.ValidationError(c, err.Error())
 		return
 	}
-	binding, err := h.applications.GetDatabaseBindingForTemplate(templateID)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	bindings, err := h.applications.ListDatabaseBindingsForTemplate(templateID)
+	if err != nil {
 		apiShared.DBError(c, err.Error())
 		return
 	}
-	if err == nil {
-		if err := validateBoundDatabaseTemplate(currentTemplate, req.Spec, binding.Prefix); err != nil {
-			apiShared.ValidationError(c, err.Error())
-			return
-		}
+	if err := validateBoundDatabaseTemplates(currentTemplate, req.Spec, bindings); err != nil {
+		apiShared.ValidationError(c, err.Error())
+		return
 	}
 	template, err := h.templateFromRequest(c.Request.Context(), app, &req, currentTemplate)
 	if err != nil {
@@ -286,26 +307,83 @@ func (h *ApplicationHandler) UpdateDeploymentTemplate(c *gin.Context) {
 		apiShared.DBError(c, "读取上线模板失败")
 		return
 	}
+	if err := h.loadTemplateDatabaseBindings(info); err != nil {
+		apiShared.DBError(c, "读取模板数据库绑定失败")
+		return
+	}
 	apiShared.Success(c, info)
 }
 
-func validateBoundDatabaseTemplate(current *model.ApplicationDeploymentTemplate, next applicationservice.ReleaseSpec, prefix string) error {
+func validateBoundDatabaseTemplate(current *model.ApplicationDeploymentTemplate, next applicationservice.ReleaseSpec, binding model.DatabaseBinding) error {
 	var previous applicationservice.ReleaseSpec
 	if err := json.Unmarshal([]byte(current.Spec), &previous); err != nil {
 		return fmt.Errorf("读取已绑定的数据库配置失败: %w", err)
 	}
-	for _, suffix := range []string{"HOST", "PORT", "NAME", "USER"} {
-		key := prefix + "_" + suffix
-		if next.Config[key] != previous.Config[key] || containsString(next.ConfigDisabled, key) || containsString(next.ConfigFileKeys, key) {
+	suffixes := []string{"HOST", "PORT", "NAME", "USER"}
+	if binding.TLS {
+		suffixes = append(suffixes, "TLS")
+	}
+	for _, suffix := range suffixes {
+		key := binding.Prefix + "_" + suffix
+		_, conflictingSecret := next.Secrets[key]
+		if next.Config[key] != previous.Config[key] || conflictingSecret || containsString(next.ConfigDisabled, key) || containsString(next.ConfigFileKeys, key) || containsString(next.ConfigManagedKeys, key) {
 			return fmt.Errorf("%s 由数据库绑定管理，请先解除绑定", key)
 		}
 	}
-	key := prefix + "_PASSWORD"
+	key := binding.Prefix + "_PASSWORD"
+	_, conflictingConfig := next.Config[key]
 	value, exists := next.Secrets[key]
-	if !exists || value != "" || containsString(next.SecretsDisabled, key) || containsString(next.SecretFileKeys, key) {
+	if !exists || value != "" || conflictingConfig || containsString(next.SecretsDisabled, key) || containsString(next.SecretFileKeys, key) || containsString(next.SecretManagedKeys, key) {
 		return fmt.Errorf("%s 由数据库绑定管理，请先解除绑定", key)
 	}
 	return nil
+}
+
+func validateBoundDatabaseTemplates(current *model.ApplicationDeploymentTemplate, next applicationservice.ReleaseSpec, bindings []model.DatabaseBinding) error {
+	for _, binding := range bindings {
+		if err := validateBoundDatabaseTemplate(current, next, binding); err != nil {
+			return err
+		}
+	}
+	if next.Migration == nil || !next.Migration.Enabled {
+		return nil
+	}
+	next.Migration.DatabaseBindingID = 0
+	dedicated, err := applicationservice.DedicatedMigrationBinding(bindings)
+	if err != nil {
+		return err
+	}
+	if dedicated != nil {
+		if next.Migration.DatabasePrefix != "" && next.Migration.DatabasePrefix != dedicated.Prefix {
+			return fmt.Errorf("发布前迁移只能使用结构变更连接 %s", dedicated.Prefix)
+		}
+		next.Migration.DatabasePrefix = dedicated.Prefix
+		next.Migration.DatabaseBindingID = dedicated.ID
+		return nil
+	}
+	var previous applicationservice.ReleaseSpec
+	if err := json.Unmarshal([]byte(current.Spec), &previous); err != nil {
+		return err
+	}
+	if previous.Migration != nil && previous.Migration.Enabled {
+		if len(bindings) == 0 {
+			return nil
+		}
+		if previous.Migration.DatabasePrefix == next.Migration.DatabasePrefix {
+			for _, binding := range bindings {
+				if binding.Prefix != next.Migration.DatabasePrefix {
+					continue
+				}
+				if binding.AccessMode != "" && binding.AccessMode != "legacy" {
+					return fmt.Errorf("请先为迁移连接 %s 配置独立迁移账号", binding.Prefix)
+				}
+				next.Migration.DatabaseBindingID = binding.ID
+				break
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("请先为一条数据库连接配置独立迁移账号")
 }
 
 func containsString(values []string, target string) bool {
@@ -388,6 +466,12 @@ func (h *ApplicationHandler) templateFromRequest(ctx context.Context, app *model
 		return nil, fmt.Errorf("默认版本号必须是合法的镜像 Tag")
 	}
 	spec := req.Spec
+	if current == nil && spec.Migration != nil {
+		if spec.Migration.Enabled {
+			return nil, fmt.Errorf("请先保存上线模板并配置独立迁移账号，再启用发布前迁移")
+		}
+		spec.Migration.DatabaseBindingID = 0
+	}
 	if spec.Migration != nil && spec.Migration.Target != "" {
 		return nil, fmt.Errorf("迁移目标属于发布参数，不能保存在上线模板中")
 	}

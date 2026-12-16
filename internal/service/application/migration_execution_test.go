@@ -254,3 +254,31 @@ func TestMigrationJobOwnsTemporarySecretsAndBlocksUnfinishedJobs(t *testing.T) {
 		t.Fatal("created another Job while prior task runs")
 	}
 }
+
+func TestDedicatedMigrationCredentialsDoNotChangeWorkloadConfig(t *testing.T) {
+	spec := testMigrationSpec()
+	spec.MigrationCredentials = &migrationCredentials{username: "migration_user", password: "dedicated-private-password"}
+	spec.Config["GAME_DB_NAME"] = "game"
+	spec.Secrets["GAME_DB_PASSWORD"] = "game-password"
+	app := ApplicationContext{ProjectName: "commerce", EnvironmentName: "prod", ApplicationName: "orders", Namespace: "apps", ReleaseSequence: 3}
+	_, migration, err := renderMigrationJob(app, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migration.Secret.StringData["DATABASE_PASSWORD"] != "dedicated-private-password" ||
+		migration.Secret.StringData["DATABASE_USER"] != "migration_user" {
+		t.Fatal("migration Job did not get dedicated credentials")
+	}
+	workload, err := RenderResources(app, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workload.Secret.StringData["DATABASE_PASSWORD"] != "private-password" ||
+		workload.Secret.StringData["GAME_DB_PASSWORD"] != "game-password" {
+		t.Fatal("migration rendering changed the runtime credentials")
+	}
+	if strings.Contains(redactMigrationLog("failure dedicated-private-password", spec), "dedicated-private-password") ||
+		SanitizeReleaseSpec(spec).MigrationCredentials != nil {
+		t.Fatal("dedicated migration credentials reached logs or a release snapshot")
+	}
+}

@@ -80,7 +80,7 @@ type applicationManagementRepository interface {
 	ListApplicationProductVersions(uint, uint) ([]model.ApplicationProductVersion, error)
 	ListApplicationDeploymentTemplates(uint) ([]model.ApplicationDeploymentTemplate, error)
 	GetApplicationDeploymentTemplate(uint, uint) (*model.ApplicationDeploymentTemplate, error)
-	GetDatabaseBindingForTemplate(uint) (*model.DatabaseBinding, error)
+	ListDatabaseBindingsForTemplate(uint) ([]model.DatabaseBinding, error)
 	GetDatabaseInstance(uint) (*model.DatabaseInstance, error)
 	GetDefaultApplicationDeploymentTemplate(uint) (*model.ApplicationDeploymentTemplate, error)
 	CreateApplicationDeploymentTemplate(*model.ApplicationDeploymentTemplate, bool) error

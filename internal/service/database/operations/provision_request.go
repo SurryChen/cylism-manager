@@ -1,0 +1,278 @@
+package operations
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/cylism/cylism-manager/internal/model"
+	"github.com/cylism/cylism-manager/internal/security"
+	"gorm.io/gorm"
+)
+
+func validateProvisionRequest(req *Request) error {
+	if req.ApplicationID == 0 || req.TemplateID == 0 {
+		return fmt.Errorf("请选择应用和上线模板")
+	}
+	if req.CheckOnly {
+		if req.BindingID == 0 {
+			return fmt.Errorf("请选择要检查的数据库连接")
+		}
+		return nil
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Prefix = strings.ToUpper(strings.TrimSpace(req.Prefix))
+	if req.AccessMode == "" {
+		if req.Prefix == "" {
+			req.Prefix = "DATABASE"
+		}
+		if len(req.Tables) != 0 || req.AllowDelete {
+			return fmt.Errorf("请明确选择运行权限")
+		}
+	} else {
+		if req.AccessMode != "read_only" && req.AccessMode != "read_write" {
+			return fmt.Errorf("数据库权限模式无效")
+		}
+		if req.Name == "" || len([]rune(req.Name)) > 128 {
+			return fmt.Errorf("请填写连接名称，最多 128 个字符")
+		}
+	}
+	if !validProvisionPrefix(req.Prefix) {
+		return fmt.Errorf("变量前缀必须以大写字母开头，最多 26 个字符，可包含大写字母、数字和下划线")
+	}
+	if req.DatabaseName != "" && (!identifier.MatchString(req.DatabaseName) || systemSchemas[strings.ToLower(req.DatabaseName)]) {
+		return fmt.Errorf("数据库名称无效或属于系统库")
+	}
+	if req.UseExistingDatabase && req.DatabaseName == "" {
+		return fmt.Errorf("请填写要绑定的现有数据库名")
+	}
+	if (req.UseExistingAccount && (!req.UseExistingDatabase || req.DatabaseUser == "")) || (!req.UseExistingAccount && req.DatabasePassword != "") {
+		return fmt.Errorf("使用已有账号时，请填写已存在的数据库及账号")
+	}
+	if req.GrantMissingPrivileges && (!req.UseExistingAccount || req.AccessMode == "") {
+		return fmt.Errorf("仅支持为已指定权限范围的已有运行账号补授权限")
+	}
+	if req.AccessMode == "read_only" && req.AllowDelete {
+		return fmt.Errorf("只读连接不能授予删除权限")
+	}
+	if len(req.Tables) > 100 || len(req.Tables) > 0 && !req.UseExistingDatabase {
+		return fmt.Errorf("可为已有数据库指定最多 100 张表")
+	}
+	seen := map[string]bool{}
+	for _, table := range req.Tables {
+		if !identifier.MatchString(table) || seen[table] {
+			return fmt.Errorf("数据表名称无效或重复")
+		}
+		seen[table] = true
+	}
+	slices.Sort(req.Tables)
+	for _, name := range []string{req.DatabaseUser, req.MigrationUsername} {
+		if name != "" && (!identifier.MatchString(name) || len(name) > 32 || strings.EqualFold(name, "root")) {
+			return fmt.Errorf("数据库账号名无效，最多 32 个字符，且不能使用 root")
+		}
+	}
+	if len(req.DatabasePassword) > 256 || len(req.MigrationPassword) > 256 {
+		return fmt.Errorf("数据库账号密码不能超过 256 字节")
+	}
+	if (req.UseExistingMigrationAccount || req.MigrationPassword != "") && (req.MigrationUsername == "" || !req.UseExistingMigrationAccount || !req.UseExistingDatabase) {
+		return fmt.Errorf("使用已有迁移账号时，请填写目标库上的独立迁移账号")
+	}
+	return nil
+}
+
+func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Request, target *model.DatabaseInstance) (*provisionInput, *endpoint, uint, uint, error) {
+	var app model.Application
+	if err := tx.Preload("Environment").First(&app, req.ApplicationID).Error; err != nil || app.EnvironmentID != req.EnvironmentID || app.Environment.ClusterID != req.ClusterID {
+		return nil, nil, 0, 0, fmt.Errorf("应用目标环境与数据库任务环境不一致")
+	}
+	var template model.ApplicationDeploymentTemplate
+	if err := tx.Where("id = ? AND application_id = ?", req.TemplateID, app.ID).First(&template).Error; err != nil {
+		return nil, nil, 0, 0, fmt.Errorf("上线模板不存在")
+	}
+	var existing model.DatabaseBinding
+	query := tx.Where("template_id = ?", template.ID)
+	if req.BindingID != 0 {
+		if err := query.Where("id = ?", req.BindingID).First(&existing).Error; err != nil {
+			return nil, nil, 0, 0, fmt.Errorf("数据库连接已变化，请重新打开模板")
+		}
+		if !req.CheckOnly && req.Prefix != existing.Prefix {
+			return nil, nil, 0, 0, fmt.Errorf("连接的变量前缀已固定，请使用新增绑定")
+		}
+	} else if err := query.Where("prefix = ?", req.Prefix).First(&existing).Error; err == nil {
+		if req.AccessMode != "" {
+			return nil, nil, 0, 0, fmt.Errorf("变量前缀 %s 已绑定", req.Prefix)
+		}
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, 0, 0, err
+	}
+	if req.CheckOnly && existing.InstanceID != target.ID {
+		return nil, nil, 0, 0, fmt.Errorf("连接的数据库实例已变化，请刷新后重试")
+	}
+	if req.CheckOnly {
+		req.Prefix = existing.Prefix
+	}
+	useForMigration, err := migrationUsesProvisionAccount(template.Spec, req.Prefix)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+	if !req.CheckOnly && req.TemplateRevision != 0 && template.Revision != req.TemplateRevision {
+		return nil, nil, 0, 0, fmt.Errorf("上线模板已更新，请重新打开后再保存数据库连接")
+	}
+	if !req.CheckOnly {
+		if req.AccessMode == "" {
+			modernBinding := existing.ID != 0 && existing.AccessMode != "" && existing.AccessMode != "legacy"
+			if modernBinding || req.MigrationUsername != "" {
+				return nil, nil, 0, 0, fmt.Errorf("请明确选择此连接的只读或运行读写权限")
+			}
+			sameLegacyAccount := existing.ID != 0 && req.UseExistingAccount && existing.InstanceID == target.ID &&
+				req.DatabaseName == existing.DatabaseName && req.DatabaseUser == existing.Username
+			if !useForMigration && !sameLegacyAccount {
+				if existing.ID != 0 && req.Name != "" {
+					return nil, nil, 0, 0, fmt.Errorf("更换连接时请选择只读或运行读写权限")
+				}
+				req.AccessMode = "read_write"
+				if req.DatabaseUser == "" {
+					_, req.DatabaseUser, _ = databaseNamesForFlow(app.Name)
+				}
+			}
+		}
+		if err := validateMigrationBindingChange(tx, template, existing, req.Prefix, req.MigrationUsername); err != nil {
+			return nil, nil, 0, 0, err
+		}
+		if err := validateBindingVariables(template.Spec, req.Prefix, existing, req.TLS); err != nil {
+			return nil, nil, 0, 0, err
+		}
+	}
+	host, port, err := s.endpointAddress(tx, target, req.ClusterID)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+	provision, err := s.provisionCredentials(tx, req, app.Name, template, existing, target.ID)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+	provision.AppHost, provision.AppPort = host, port
+	provision.CheckMigrationPrivileges = useForMigration && provision.AccessMode == "" && provision.MigrationUsername == ""
+	if useForMigration && provision.AccessMode != "" && provision.MigrationUsername == "" {
+		return nil, nil, 0, 0, fmt.Errorf("此连接用于发布迁移，请配置独立迁移账号")
+	}
+	ep := &endpoint{Host: host, Port: port}
+	if !req.CheckOnly {
+		needsAdmin := !req.UseExistingAccount || provision.MigrationUsername != "" && !provision.UseExistingMigrationAccount
+		hasAdmin := target.EncryptedRoot != "" || target.AdminUsername != "" && target.EncryptedAdmin != ""
+		if needsAdmin || provision.GrantMissingPrivileges && hasAdmin {
+			ep, err = s.resolve(ctx, tx, req.Target, req.ClusterID)
+		}
+	}
+	return provision, ep, template.Revision, existing.InstanceID, err
+}
+
+func (s *Service) provisionCredentials(tx *gorm.DB, req *Request, appName string, template model.ApplicationDeploymentTemplate, existing model.DatabaseBinding, instanceID uint) (*provisionInput, error) {
+	p := &provisionInput{BindingID: existing.ID, ApplicationID: req.ApplicationID, TemplateID: template.ID, Prefix: req.Prefix, Name: req.Name, AccessMode: req.AccessMode,
+		Tables: req.Tables, AllowDelete: req.AllowDelete, TLS: req.TLS, DatabaseName: req.DatabaseName, Username: req.DatabaseUser, Password: req.DatabasePassword,
+		UseExistingDatabase: req.UseExistingDatabase, RequireExistingDatabase: req.UseExistingDatabase, UseExistingAccount: req.UseExistingAccount, GrantMissingPrivileges: req.GrantMissingPrivileges,
+		MigrationUsername: req.MigrationUsername, MigrationPassword: req.MigrationPassword, UseExistingMigrationAccount: req.UseExistingMigrationAccount, CheckOnly: req.CheckOnly}
+	if req.CheckOnly {
+		p.Prefix, p.AccessMode, p.Tables, p.AllowDelete, p.TLS = existing.Prefix, existing.AccessMode, existing.Tables, existing.AllowDelete, existing.TLS
+		if p.AccessMode == "legacy" {
+			p.AccessMode = ""
+		}
+		p.GrantMissingPrivileges = false
+		p.DatabaseName, p.Username, p.Password, p.UseExistingAccount = existing.DatabaseName, existing.Username, "", true
+		p.MigrationUsername, p.MigrationPassword, p.UseExistingMigrationAccount = existing.MigrationUsername, "", true
+	}
+	if p.DatabaseName == "" || p.Username == "" {
+		name, username, err := databaseNamesForFlow(appName)
+		if p.DatabaseName == "" && name == "" {
+			return nil, err
+		}
+		if p.DatabaseName == "" {
+			p.DatabaseName = name
+		}
+		if p.Username == "" {
+			if p.AccessMode == "" {
+				if err != nil {
+					return nil, err
+				}
+				p.Username = username
+			} else {
+				sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%s", req.ApplicationID, template.ID, p.Prefix)))
+				stem := name[:min(len(name), 14)]
+				p.Username = fmt.Sprintf("svc_%s_%x", stem, sum[:6])
+			}
+		}
+	}
+	if !identifier.MatchString(p.DatabaseName) || systemSchemas[strings.ToLower(p.DatabaseName)] || !identifier.MatchString(p.Username) || len(p.Username) > 32 {
+		return nil, fmt.Errorf("请输入有效的业务数据库名")
+	}
+	sameRuntime := existing.InstanceID == instanceID && existing.DatabaseName == p.DatabaseName && existing.Username == p.Username
+	if !req.CheckOnly {
+		var count int64
+		err := tx.Model(&model.DatabaseBinding{}).Where("instance_id = ? AND id <> ? AND ((application_id <> ? AND database_name = ?) OR username = ? OR migration_username = ?)",
+			instanceID, existing.ID, req.ApplicationID, p.DatabaseName, p.Username, p.Username).Count(&count).Error
+		if err != nil {
+			return nil, err
+		}
+		if count != 0 {
+			return nil, fmt.Errorf("该实例的库或账号已用于其他连接，请检查环境隔离并使用独立账号")
+		}
+		if !req.UseExistingAccount && sameRuntime && p.AccessMode != "" &&
+			(existing.AccessMode != p.AccessMode || existing.AllowDelete != p.AllowDelete || !slices.Equal(existing.Tables, p.Tables)) {
+			return nil, fmt.Errorf("变更权限范围时，请指定新的应用账号，现有服务可在下次发布时切换")
+		}
+	}
+	if p.Password == "" && sameRuntime {
+		raw, err := security.Decrypt(s.key, template.EncryptedSecrets)
+		var secrets map[string]string
+		if err != nil || json.Unmarshal([]byte(raw), &secrets) != nil || secrets[existing.Prefix+"_PASSWORD"] == "" {
+			return nil, fmt.Errorf("无法读取已绑定账号的密码")
+		}
+		p.Password = secrets[existing.Prefix+"_PASSWORD"]
+	}
+	if p.Password == "" {
+		if p.UseExistingAccount {
+			return nil, fmt.Errorf("请填写已有数据库账号的密码")
+		}
+		var err error
+		p.Password, err = newApplicationDatabasePassword()
+		if err != nil {
+			return nil, fmt.Errorf("生成应用账号密码失败")
+		}
+	}
+	if p.MigrationUsername != "" {
+		if strings.EqualFold(p.MigrationUsername, p.Username) {
+			return nil, fmt.Errorf("迁移账号必须与运行账号不同")
+		}
+		if !req.CheckOnly {
+			var count int64
+			if err := tx.Model(&model.DatabaseBinding{}).Where("instance_id = ? AND id <> ? AND (username = ? OR migration_username = ?)", instanceID, existing.ID, p.MigrationUsername, p.MigrationUsername).Count(&count).Error; err != nil {
+				return nil, err
+			}
+			if count != 0 {
+				return nil, fmt.Errorf("该迁移账号已用于其他连接，请选择独立账号")
+			}
+		}
+		if p.MigrationPassword == "" && existing.InstanceID == instanceID && existing.DatabaseName == p.DatabaseName && existing.MigrationUsername == p.MigrationUsername && existing.EncryptedMigrationPassword != "" {
+			var err error
+			p.MigrationPassword, err = security.Decrypt(s.key, existing.EncryptedMigrationPassword)
+			if err != nil {
+				return nil, fmt.Errorf("读取迁移账号密码失败")
+			}
+		}
+		if p.MigrationPassword == "" {
+			if p.UseExistingMigrationAccount {
+				return nil, fmt.Errorf("请填写已有迁移账号的密码")
+			}
+			var err error
+			p.MigrationPassword, err = newApplicationDatabasePassword()
+			if err != nil {
+				return nil, fmt.Errorf("生成迁移账号密码失败")
+			}
+		}
+	}
+	return p, nil
+}

@@ -8,13 +8,13 @@ export function migrationForm(migration) {
   }
 }
 
-export function migrationPayload(form) {
+export function migrationPayload(form, databasePrefix = form.database_prefix) {
   if (!form.enabled) return undefined
   return {
     enabled: true,
     command: form.command_text.split('\n').map(value => value.trim()).filter(Boolean),
     directory: form.directory.trim(),
-    database_prefix: form.database_prefix.trim(),
+    database_prefix: databasePrefix.trim(),
     timeout_seconds: Number(form.timeout_seconds),
   }
 }

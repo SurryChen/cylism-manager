@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/cylism/cylism-manager/internal/model"
 	"github.com/cylism/cylism-manager/internal/security"
@@ -59,6 +60,39 @@ func migrationUsesProvisionAccount(templateSpec, prefix string) (bool, error) {
 	return spec.Migration != nil && spec.Migration.Enabled && spec.Migration.DatabasePrefix == prefix, nil
 }
 
+// Dedicated migration credentials reserve the only structure-changing
+// connection. An enabled historical migration can keep its original target.
+func validateMigrationBindingChange(tx *gorm.DB, template model.ApplicationDeploymentTemplate, existing model.DatabaseBinding, prefix, migrationUsername string) error {
+	if migrationUsername == "" {
+		if existing.MigrationUsername != "" {
+			inUse, err := migrationUsesProvisionAccount(template.Spec, prefix)
+			if err != nil {
+				return err
+			}
+			if inUse {
+				return fmt.Errorf("请先关闭发布前迁移，再移除独立迁移账号")
+			}
+		}
+		return nil
+	}
+	var spec application.ReleaseSpec
+	if err := json.Unmarshal([]byte(template.Spec), &spec); err != nil {
+		return fmt.Errorf("读取上线模板配置失败")
+	}
+	if spec.Migration != nil && spec.Migration.Enabled && spec.Migration.DatabasePrefix != prefix {
+		return fmt.Errorf("发布前迁移正在使用 %s，请先关闭该迁移配置", spec.Migration.DatabasePrefix)
+	}
+	var other model.DatabaseBinding
+	err := tx.Where("template_id = ? AND id <> ? AND migration_username <> ''", template.ID, existing.ID).First(&other).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("上线模板的结构变更连接已设为 %s，请先移除该连接的独立迁移账号", other.Prefix)
+}
+
 func (s *Service) finalizeProvision(tx *gorm.DB, task *model.DatabaseOperation, input jobInput) error {
 	provisions := input.Provisions
 	if len(provisions) == 0 && input.Provision != nil {
@@ -72,7 +106,11 @@ func (s *Service) finalizeProvision(tx *gorm.DB, task *model.DatabaseOperation, 
 			return err
 		}
 	}
-	return tx.Create(&model.DatabaseOperationLog{TaskID: task.ID, Message: fmt.Sprintf("已为 %d 个应用创建或检查数据库账号，并写入对应上线模板", len(provisions))}).Error
+	message := "数据库连接已写入上线模板"
+	if len(provisions) == 1 && provisions[0].CheckOnly {
+		message = "已保存连接与权限检查结果"
+	}
+	return tx.Create(&model.DatabaseOperationLog{TaskID: task.ID, Message: message}).Error
 }
 
 func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOperation, provision provisionInput) error {
@@ -81,8 +119,19 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 		return fmt.Errorf("读取目标上线模板失败")
 	}
 	var existing model.DatabaseBinding
-	err := tx.Where("template_id = ?", template.ID).First(&existing).Error
+	err := tx.Where("template_id = ? AND prefix = ?", template.ID, provision.Prefix).First(&existing).Error
 	if err != nil && err != gorm.ErrRecordNotFound {
+		return err
+	}
+	now := time.Now()
+	if provision.CheckOnly {
+		return tx.Model(&model.DatabaseBinding{}).Where("id = ? AND template_id = ?", provision.BindingID, template.ID).
+			Updates(map[string]any{"checked_at": now, "check_result": "连接与权限检查通过"}).Error
+	}
+	if err := validateMigrationBindingChange(tx, template, existing, provision.Prefix, provision.MigrationUsername); err != nil {
+		return err
+	}
+	if err := validateBindingVariables(template.Spec, provision.Prefix, existing, provision.TLS); err != nil {
 		return err
 	}
 	var spec application.ReleaseSpec
@@ -105,19 +154,6 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 	if spec.Secrets == nil {
 		spec.Secrets = map[string]string{}
 	}
-	if existing.ID != 0 && existing.Prefix != provision.Prefix {
-		for _, suffix := range []string{"HOST", "PORT", "NAME", "USER"} {
-			key := existing.Prefix + "_" + suffix
-			delete(spec.Config, key)
-			spec.ConfigDisabled = withoutKey(spec.ConfigDisabled, key)
-			spec.ConfigFileKeys = withoutKey(spec.ConfigFileKeys, key)
-		}
-		key := existing.Prefix + "_PASSWORD"
-		delete(spec.Secrets, key)
-		delete(secrets, key)
-		spec.SecretsDisabled = withoutKey(spec.SecretsDisabled, key)
-		spec.SecretFileKeys = withoutKey(spec.SecretFileKeys, key)
-	}
 	for suffix, value := range map[string]string{"HOST": provision.AppHost, "PORT": fmt.Sprint(provision.AppPort), "NAME": provision.DatabaseName, "USER": provision.Username} {
 		key := provision.Prefix + "_" + suffix
 		spec.Config[key] = value
@@ -129,6 +165,17 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 	spec.SecretsDisabled = withoutKey(spec.SecretsDisabled, passwordKey)
 	spec.SecretFileKeys = withoutKey(spec.SecretFileKeys, passwordKey)
 	secrets[passwordKey] = provision.Password
+	tlsKey := provision.Prefix + "_TLS"
+	if provision.TLS {
+		spec.Config[tlsKey] = "true"
+	} else if existing.TLS {
+		delete(spec.Config, tlsKey)
+	}
+	if provision.TLS || existing.TLS {
+		spec.ConfigDisabled = withoutKey(spec.ConfigDisabled, tlsKey)
+		spec.ConfigFileKeys = withoutKey(spec.ConfigFileKeys, tlsKey)
+	}
+
 	encodedSecrets, err := json.Marshal(secrets)
 	if err != nil {
 		return fmt.Errorf("编码模板敏感配置失败")
@@ -146,9 +193,50 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 	if err = tx.Save(&template).Error; err != nil {
 		return err
 	}
-	binding := model.DatabaseBinding{ID: existing.ID, InstanceID: taskTargetID(task), TemplateID: template.ID, ApplicationID: provision.ApplicationID, DatabaseName: provision.DatabaseName, Username: provision.Username, Prefix: provision.Prefix, CreatedAt: existing.CreatedAt}
+	binding := model.DatabaseBinding{ID: existing.ID, InstanceID: taskTargetID(task), TemplateID: template.ID, ApplicationID: provision.ApplicationID, DatabaseName: provision.DatabaseName, Username: provision.Username, Prefix: provision.Prefix, AccessMode: provision.AccessMode, Tables: provision.Tables, AllowDelete: provision.AllowDelete, TLS: provision.TLS, Name: provision.Name, MigrationUsername: provision.MigrationUsername, CheckedAt: &now, CheckResult: "连接与权限检查通过", CreatedAt: existing.CreatedAt}
+	if provision.MigrationPassword != "" {
+		binding.EncryptedMigrationPassword, err = security.Encrypt(s.key, provision.MigrationPassword)
+		if err != nil {
+			return fmt.Errorf("加密迁移账号密码失败")
+		}
+	}
 	if err = tx.Save(&binding).Error; err != nil {
 		return err
+	}
+	return nil
+}
+
+func validateBindingVariables(raw, prefix string, binding model.DatabaseBinding, tls bool) error {
+	var spec application.ReleaseSpec
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+		return fmt.Errorf("读取上线模板配置失败")
+	}
+	for _, suffix := range []string{"HOST", "PORT", "NAME", "USER", "PASSWORD", "TLS"} {
+		if suffix == "TLS" && !tls && !binding.TLS {
+			continue
+		}
+		key := prefix + "_" + suffix
+		_, inConfig := spec.Config[key]
+		_, inSecret := spec.Secrets[key]
+		conflict := inConfig || inSecret
+		if binding.ID != 0 {
+			switch suffix {
+			case "PASSWORD":
+				conflict = inConfig
+			case "TLS":
+				conflict = inSecret || (!binding.TLS && inConfig)
+			default:
+				conflict = inSecret
+			}
+		}
+		for _, mount := range spec.FileMounts {
+			if mount.Key == key && (mount.SourceType == application.FileMountSourceApplicationConfig || mount.SourceType == application.FileMountSourceApplicationSecret) {
+				conflict = true
+			}
+		}
+		if conflict {
+			return fmt.Errorf("模板变量 %s 已存在，请先移除冲突配置", key)
+		}
 	}
 	return nil
 }
@@ -166,4 +254,40 @@ func withoutKey(values []string, key string) []string {
 		}
 	}
 	return result
+}
+
+func RecordBindingAudit(tx *gorm.DB, action string, actorID, environmentID uint, binding model.DatabaseBinding, outcome, summary string) error {
+	if actorID == 0 {
+		return nil
+	}
+	details, err := json.Marshal(map[string]any{
+		"environment_id": environmentID, "template_id": binding.TemplateID, "binding_id": binding.ID,
+		"instance_id": binding.InstanceID, "database_name": binding.DatabaseName, "prefix": binding.Prefix,
+		"username": binding.Username, "access_mode": binding.AccessMode, "tables": binding.Tables,
+		"allow_delete": binding.AllowDelete, "tls": binding.TLS, "migration_username": binding.MigrationUsername,
+	})
+	if err != nil {
+		return err
+	}
+	return tx.Create(&model.AuditLog{
+		Action: "application.database." + action, ResourceType: "application", ResourceID: binding.ApplicationID,
+		TargetName: model.AuditTargetFallback("application", binding.ApplicationID), UserID: actorID, ActorType: model.AuditActorUser,
+		Source: model.AuditSourceAPI, Outcome: outcome, Summary: summary, Detail: string(details),
+	}).Error
+}
+
+func (req Request) recordProvisionAudit(tx *gorm.DB, outcome, summary string) error {
+	if req.ActorID == 0 {
+		return nil
+	}
+	binding := model.DatabaseBinding{ID: req.BindingID, TemplateID: req.TemplateID, ApplicationID: req.ApplicationID,
+		InstanceID: req.DatabaseInstanceID, Prefix: req.Prefix, DatabaseName: req.DatabaseName, Username: req.DatabaseUser,
+		AccessMode: req.AccessMode, Tables: req.Tables, AllowDelete: req.AllowDelete, TLS: req.TLS, MigrationUsername: req.MigrationUsername}
+	action := "bind"
+	if req.CheckOnly {
+		action = "check"
+	} else if req.BindingID != 0 {
+		action = "update"
+	}
+	return RecordBindingAudit(tx, action, req.ActorID, req.EnvironmentID, binding, outcome, summary)
 }

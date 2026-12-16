@@ -57,12 +57,12 @@ func (h *ApplicationHandler) CopyApplication(c *gin.Context) {
 	}
 	input := model.ApplicationCopy{Source: *source, Target: *target, Templates: templates, OwnerID: apiShared.UserID(c)}
 	for _, template := range templates {
-		binding, err := h.applications.GetDatabaseBindingForTemplate(template.ID)
+		bindings, err := h.applications.ListDatabaseBindingsForTemplate(template.ID)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			apiShared.DBError(c, "读取来源模板数据库绑定失败")
 			return
 		}
-		copy, spec, err := h.copyDeploymentTemplate(source.Name, template, binding, request.IncludeSecrets, input.OwnerID)
+		copy, spec, err := h.copyDeploymentTemplate(source.Name, template, bindings, request.IncludeSecrets, input.OwnerID)
 		if err != nil {
 			apiShared.ValidationError(c, err.Error())
 			return
@@ -119,7 +119,7 @@ func (h *ApplicationHandler) checkApplicationCopyRuntime(ctx context.Context, ta
 	return nil
 }
 
-func (h *ApplicationHandler) copyDeploymentTemplate(appName string, source model.ApplicationDeploymentTemplate, binding *model.DatabaseBinding, includeSecrets bool, owner uint) (model.ApplicationDeploymentTemplate, applicationservice.ReleaseSpec, error) {
+func (h *ApplicationHandler) copyDeploymentTemplate(appName string, source model.ApplicationDeploymentTemplate, bindings []model.DatabaseBinding, includeSecrets bool, owner uint) (model.ApplicationDeploymentTemplate, applicationservice.ReleaseSpec, error) {
 	var spec applicationservice.ReleaseSpec
 	if err := json.Unmarshal([]byte(source.Spec), &spec); err != nil {
 		return model.ApplicationDeploymentTemplate{}, spec, fmt.Errorf("无法读取上线模板 %s", source.Name)
@@ -147,8 +147,12 @@ func (h *ApplicationHandler) copyDeploymentTemplate(appName string, source model
 			}
 		}
 	}
-	if binding != nil && binding.ID != 0 {
+	for _, binding := range bindings {
 		removeCopiedDatabaseBinding(&spec, values, binding.Prefix)
+		if spec.Migration != nil && spec.Migration.DatabasePrefix == binding.Prefix {
+			spec.Migration.Enabled = false
+			spec.Migration.DatabaseBindingID = 0
+		}
 	}
 	spec.Version = ""
 	spec.Endpoint = applicationservice.EndpointSpec{Exposure: applicationservice.ExposureCluster}
@@ -180,7 +184,7 @@ func (h *ApplicationHandler) copyDeploymentTemplate(appName string, source model
 }
 
 func removeCopiedDatabaseBinding(spec *applicationservice.ReleaseSpec, values map[string]string, prefix string) {
-	configKeys := []string{prefix + "_HOST", prefix + "_PORT", prefix + "_NAME", prefix + "_USER"}
+	configKeys := []string{prefix + "_HOST", prefix + "_PORT", prefix + "_NAME", prefix + "_USER", prefix + "_TLS"}
 	for _, key := range configKeys {
 		delete(spec.Config, key)
 	}

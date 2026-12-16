@@ -172,7 +172,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
       </template>
     </BaseModal>
 
-    <Teleport to="body"><div v-if="showTemplateEditor" class="overlay" :inert="databaseProvisionTemplate ? '' : null" @click.self="!saving && closeTemplateEditor()"><div class="modal editor-modal" role="dialog" aria-modal="true" aria-label="上线模板编辑器"><div class="editor-header"><div><h2 class="modal-title">{{ editingTemplate ? '编辑上线模板' : '新建上线模板' }}</h2><p>{{ templateEditorSummary }}</p></div><label class="check-row"><input v-model="templateForm.enabled" type="checkbox" /> 启用</label></div><div class="template-editor-layout"><nav class="editor-nav" aria-label="模板配置分区"><button v-for="section in templateEditorSections" :key="section.id" type="button" :class="{ active: activeTemplateSection === section.id }" :aria-pressed="activeTemplateSection === section.id" :aria-controls="`template-${section.id}`" @click="selectTemplateSection(section.id)"><span>{{ section.label }}</span><small>{{ section.summary }}</small></button></nav><form id="template-editor-form" ref="templateEditorFormElement" class="template-editor-form" @submit.prevent="saveTemplate" @invalid.capture="revealInvalidTemplateSection">
+    <Teleport to="body"><div v-if="showTemplateEditor" class="overlay" :inert="databaseProvisionTemplate || databaseProvisionTaskID || pendingDatabaseUnbind ? '' : null" @click.self="!saving && closeTemplateEditor()"><div class="modal editor-modal" role="dialog" aria-modal="true" aria-label="上线模板编辑器"><div class="editor-header"><div><h2 class="modal-title">{{ editingTemplate ? '编辑上线模板' : '新建上线模板' }}</h2><p>{{ templateEditorSummary }}</p></div><label class="check-row"><input v-model="templateForm.enabled" type="checkbox" /> 启用</label></div><div class="template-editor-layout"><nav class="editor-nav" aria-label="模板配置分区"><button v-for="section in templateEditorSections" :key="section.id" type="button" :class="{ active: activeTemplateSection === section.id }" :aria-pressed="activeTemplateSection === section.id" :aria-controls="`template-${section.id}`" @click="selectTemplateSection(section.id)"><span>{{ section.label }}</span><small>{{ section.summary }}</small></button></nav><form id="template-editor-form" ref="templateEditorFormElement" class="template-editor-form" @submit.prevent="saveTemplate" @invalid.capture="revealInvalidTemplateSection">
       <section id="template-basic" v-show="activeTemplateSection === 'basic'" class="editor-section">
         <div class="editor-section-heading"><h3>基础信息</h3></div>
         <div class="template-field-group">
@@ -278,7 +278,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
           :application-id="applicationID"
           :template-id="editingTemplate?.id || ''"
           :revision="editingTemplate?.revision || 0"
-          :database-prefix="editingTemplate?.database_binding?.prefix || ''"
+          :database-bindings="templateDatabaseBindings"
           :cluster-id="application?.environment?.cluster_id || ''"
           :namespace="application?.environment?.namespace || ''"
           @error="mutationError = $event"
@@ -356,31 +356,39 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
         <div class="template-field-group">
           <div class="template-group-heading">
             <h4>应用数据库</h4>
-            <button type="button" class="btn btn-sm" :disabled="saving" @click="saveTemplateAndOpenDatabaseBinding">{{ saving ? '保存中...' : editingTemplate?.database_binding ? '修改绑定' : '绑定数据库' }}</button>
+            <button type="button" class="btn btn-sm" :disabled="saving" @click="saveTemplateAndOpenDatabaseBinding()">{{ saving ? '保存中...' : templateDatabaseBindings.length ? '新增绑定' : '绑定数据库' }}</button>
           </div>
-          <div v-if="editingTemplate?.database_binding" class="template-database-facts">
-            <div class="template-database-fact"><span>数据库实例</span><strong :title="editingTemplate.database_instance_name || `实例 ${editingTemplate.database_binding.instance_id}`">{{ editingTemplate.database_instance_name || `实例 ${editingTemplate.database_binding.instance_id}` }}</strong></div>
-            <div class="template-database-fact"><span>数据库名</span><strong :title="editingTemplate.database_binding.database_name || '未记录'">{{ editingTemplate.database_binding.database_name || '未记录' }}</strong></div>
-            <div class="template-database-fact"><span>数据库账号</span><strong :title="editingTemplate.database_binding.username || '未记录'">{{ editingTemplate.database_binding.username || '未记录' }}</strong></div>
-            <div class="template-database-fact">
-              <span>账号密码</span>
-              <div class="template-database-password-value">
-                <code v-if="revealedDatabasePassword !== null">{{ revealedDatabasePassword }}</code>
-                <span v-else>••••••••</span>
-                <div class="template-password-actions">
-                  <button type="button" class="icon-button" :disabled="databasePasswordLoading" :title="databasePasswordLoading ? '正在读取密码' : revealedDatabasePassword === null ? '查看数据库账号密码' : '隐藏数据库账号密码'" :aria-label="revealedDatabasePassword === null ? '查看数据库账号密码' : '隐藏数据库账号密码'" @click="toggleDatabasePassword">
-                    <EyeOff v-if="revealedDatabasePassword !== null" :size="14" /><Eye v-else :size="14" />
-                  </button>
-                  <button v-if="revealedDatabasePassword !== null" type="button" class="icon-button" title="复制数据库账号密码" aria-label="复制数据库账号密码" @click="copyDatabasePassword"><Copy :size="14" /></button>
-                </div>
+          <div v-if="templateDatabaseBindings.length" class="template-database-facts">
+            <div v-for="binding in templateDatabaseBindings" :key="binding.id || binding.prefix" class="template-database-row">
+              <div class="template-database-identity">
+                <strong>{{ binding.name || binding.prefix }}</strong>
+                <code v-if="binding.name && binding.name !== binding.prefix">{{ binding.prefix }}</code>
+                <span>{{ binding.instance_name || `实例 ${binding.instance_id}` }} · {{ binding.database_name }} · {{ binding.username }}</span>
+              </div>
+              <div class="template-database-scope">
+                <span>{{ binding.access_mode === 'read_only' ? '只读' : binding.access_mode === 'read_write' ? '运行读写' : '旧授权' }} · {{ binding.tables?.length ? binding.tables.join('、') : '整库' }}<template v-if="binding.allow_delete"> · 可删除</template></span>
+                <span v-if="binding.migration_username || (templateForm.migration.enabled && migrationDatabasePrefix === binding.prefix)">结构变更 · {{ binding.migration_username || '沿用原账号' }}</span>
+                <span v-if="binding.checked_at" :title="binding.check_result">{{ formatTime(binding.checked_at) }} · {{ binding.check_result }}</span>
+              </div>
+              <div class="template-database-actions">
+                <button type="button" class="icon-button" :disabled="databasePasswordLoading" :title="revealedDatabasePrefix === binding.prefix ? '隐藏数据库账号密码' : '查看数据库账号密码'" :aria-label="revealedDatabasePrefix === binding.prefix ? '隐藏数据库账号密码' : '查看数据库账号密码'" @click="toggleDatabasePassword(binding)">
+                  <EyeOff v-if="revealedDatabasePrefix === binding.prefix" :size="14" /><Eye v-else :size="14" />
+                </button>
+                <button type="button" class="btn btn-sm" :disabled="saving || checkingDatabase" @click="saveTemplateAndOpenDatabaseBinding(binding)">编辑</button>
+                <button type="button" class="btn btn-sm" :disabled="!binding.id || saving || checkingDatabase" @click="checkDatabaseBinding(binding)">检查</button>
+                <button type="button" class="btn btn-sm" :disabled="!binding.id || saving || checkingDatabase" @click="pendingDatabaseUnbind = binding">解绑</button>
+              </div>
+              <div v-if="revealedDatabasePrefix === binding.prefix || templateDatabaseBindings.length === 1" class="template-database-password-value">
+                <span v-if="revealedDatabasePrefix !== binding.prefix">••••••••</span>
+                <code v-else>{{ revealedDatabasePassword }}</code>
+                <button v-if="revealedDatabasePrefix === binding.prefix" type="button" class="icon-button" title="复制数据库账号密码" aria-label="复制数据库账号密码" @click="copyDatabasePassword"><Copy :size="14" /></button>
               </div>
             </div>
           </div>
-          <p v-if="editingTemplate?.database_binding" class="form-hint">查看密码会记录审计日志。</p>
-          <p v-else class="form-hint">尚未绑定数据库。使用已有账号时，平台会验证连接和目标库权限。</p>
+          <p v-else class="form-hint">尚未绑定数据库</p>
         </div>
-        <div class="template-field-group">
-          <MigrationConfigurationEditor :form="templateForm.migration" />
+        <div v-if="migrationDatabasePrefix" class="template-field-group">
+          <MigrationConfigurationEditor :form="templateForm.migration" :database-prefix="migrationDatabasePrefix" />
         </div>
       </section>
       <section id="template-network" v-show="activeTemplateSection === 'network'" class="editor-section">
@@ -450,8 +458,15 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
       </section>
     </form></div><div class="modal-actions editor-actions"><span class="editor-save-hint">保存后需发布或滚动重启以生效</span><button type="button" class="btn" :disabled="saving" @click="closeTemplateEditor">取消</button><button form="template-editor-form" class="btn btn-primary" :disabled="saving">{{ saving ? '保存中...' : '保存模板' }}</button></div></div></div></Teleport>
     <!-- These overlays share the template editor's z-index and must follow it in the teleport target. -->
-    <ApplicationDatabaseProvisionDialog :open="Boolean(databaseProvisionTemplate)" :application="application" :template="databaseProvisionTemplate" :pendingTaskID="databaseProvisionTemplate && Number(databaseProvisionTemplate.id) === databaseProvisionPendingTemplateID ? databaseProvisionPendingTaskID : null" @close="databaseProvisionTemplate = null" @created="databaseProvisionCreated" @view-task="openDatabaseProvisionTask" />
-    <DatabaseTaskDialog :open="Boolean(databaseProvisionTaskID)" :taskID="databaseProvisionTaskID" :return-to-provision="Boolean(databaseProvisionPendingTaskID)" :resources="[]" :clusters="[]" @close="closeDatabaseProvisionTask" />
+    <ApplicationDatabaseProvisionDialog :open="Boolean(databaseProvisionTemplate) && !databaseProvisionTaskID" :application="application" :template="databaseProvisionTemplate" :binding="databaseProvisionBinding" :structure-binding-prefix="migrationDatabasePrefix" :pendingTaskID="databaseProvisionTemplate && Number(databaseProvisionTemplate.id) === databaseProvisionPendingTemplateID ? databaseProvisionPendingTaskID : null" @close="closeDatabaseProvisionDialog" @created="databaseProvisionCreated" @view-task="openDatabaseProvisionTask" />
+    <DatabaseTaskDialog :open="Boolean(databaseProvisionTaskID)" :taskID="databaseProvisionTaskID" :return-to-provision="Boolean(databaseProvisionTemplate)" :return-to-bindings="!databaseProvisionTemplate" :resources="[]" :clusters="[]" @close="closeDatabaseProvisionTask" />
+    <BaseModal :open="Boolean(pendingDatabaseUnbind)" title="解绑数据库连接" size="small" teleport @close="!saving && (pendingDatabaseUnbind = null)">
+      <p>解除 {{ pendingDatabaseUnbind?.name || pendingDatabaseUnbind?.prefix }} 的模板关联。数据库、账号及数据会保留，下次发布或滚动重启后移除连接变量。</p>
+      <template #actions>
+        <button type="button" class="btn" :disabled="saving" @click="pendingDatabaseUnbind = null">取消</button>
+        <button type="button" class="btn btn-danger" :disabled="saving" @click="confirmDatabaseUnbind">确认解绑</button>
+      </template>
+    </BaseModal>
     <Teleport to="body"><div v-if="showEndpointEditor" class="overlay" @click.self="closeEndpointEditor"><div class="modal"><h2 class="modal-title">{{ editingEndpoint ? '编辑对外域名' : '绑定对外域名' }}</h2><form @submit.prevent="saveEndpoint">
       <div class="form-group"><label class="form-label">受管域名</label><SelectMenu v-model.number="endpointForm.domain_id" class="form-select" required><option :value="0" disabled>选择当前环境的域名</option><option v-for="domain in endpointDomains" :key="domain.id" :value="domain.id">{{ domain.hostname }}</option></SelectMenu><button type="button" class="btn btn-sm domain-management-link" @click="openCertificateManagement">导入/申请域名</button></div>
       <div class="form-row"><div class="form-group"><label class="form-label">Service 端口</label><SelectMenu v-model.number="endpointForm.service_port" class="form-select" required @change="syncEndpointProtocol"><option :value="0" disabled>选择端口</option><option v-for="port in endpointServicePorts" :key="`${port.port}-${port.protocol}`" :value="port.port">{{ port.port }} · {{ port.protocol }}{{ port.name ? ` · ${port.name}` : '' }}</option></SelectMenu></div><div class="form-group"><label class="form-label">协议</label><SelectMenu v-model="endpointForm.protocol" class="form-select" required><option value="TCP">TCP</option><option value="UDP">UDP</option></SelectMenu><p class="form-hint">必须与模板 Service 端口协议一致。</p></div></div>
@@ -470,6 +485,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
 <script setup>
 import DataTable from '../../components/DataTable.vue'
 import TableActionCell from '../../components/TableActionCell.vue'
+import { databaseBindingKeys } from './databaseBindings.js'
 import MigrationConfigurationEditor from './MigrationConfigurationEditor.vue'
 import { migrationForm, migrationPayload } from './migration.js'
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -503,7 +519,7 @@ import {
   updateWorkloadKind as updateWorkloadKindRequest,
 } from '../../api/applications.js'
 import { getManagedDomains } from '../../api/domains.js'
-import { getDatabaseOperation } from '../../api/databases.js'
+import { createDatabaseOperation, getDatabaseExecutionNodes, getDatabaseOperation, unbindDatabase } from '../../api/databases.js'
 import PaginationControls from '../../components/PaginationControls.vue'
 import { usePaginatedResource } from '../../composables/usePaginatedResource.js'
 import { getApplicationReleasePage } from '../../api/list-pages.js'
@@ -617,6 +633,10 @@ const activeTemplateSection = ref('basic')
 const templateEditorFormElement = ref(null)
 const editingTemplate = ref(null)
 const databaseProvisionTemplate = ref(null)
+const databaseProvisionBinding = ref(null)
+const pendingDatabaseUnbind = ref(null)
+const checkingDatabase = ref(false)
+const revealedDatabasePrefix = ref('')
 const databaseProvisionTaskID = ref(null)
 const databaseProvisionPendingTemplateID = ref(null)
 const databaseProvisionPendingTaskID = ref(null)
@@ -674,6 +694,12 @@ const templateDependencies = computed(() => templates.value.flatMap(template => 
   const resource = fileMountResources(mount.source_type).find(item => item.name === mount.source_name)
   return { id: `${template.id}-${index}`, template: template.name, type: mount.source_type === 'secret' ? 'Secret' : 'ConfigMap', name: mount.source_name, key: mount.key, path: mount.mount_path, ready: !!resource && (resource.keys || []).includes(mount.key) }
 })))
+const templateDatabaseBindings = computed(() => editingTemplate.value?.database_bindings || (editingTemplate.value?.database_binding ? [{ ...editingTemplate.value.database_binding, instance_name: editingTemplate.value.database_instance_name }] : []))
+const migrationDatabasePrefix = computed(() => {
+  const dedicated = templateDatabaseBindings.value.find(binding => binding.migration_username)
+  const saved = editingTemplate.value?.spec?.migration
+  return dedicated?.prefix || (saved?.enabled ? saved.database_prefix : '')
+})
 const healthProbes = [
   { key: 'readiness', label: '就绪检查' },
   { key: 'liveness', label: '存活检查' },
@@ -681,15 +707,14 @@ const healthProbes = [
 const hasTCPServicePort = computed(() => templateForm.value.service.ports.some(port => port.protocol === 'TCP'))
 const templateEditorSections = computed(() => {
   const form = templateForm.value
-  const databasePrefix = editingTemplate.value?.database_binding?.prefix || ''
-  const databaseKeys = new Set(databasePrefix ? ['HOST', 'PORT', 'NAME', 'USER', 'PASSWORD'].map(suffix => `${databasePrefix}_${suffix}`) : [])
+  const databaseKeys = new Set(templateDatabaseBindings.value.flatMap(databaseBindingKeys))
   const variableCount = [...form.config_items, ...form.secret_items].filter(item => !item.file_only && !databaseKeys.has(item.key)).length
   return [
     { id: 'basic', label: '基础信息', summary: form.name || '模板与镜像' },
     { id: 'deployment', label: '服务部署', summary: `${form.replicas} 副本 · ${form.node_name || '自动调度'}` },
     { id: 'storage', label: '配置与存储', summary: `${variableCount} 个变量 · ${form.file_mounts.length} 个文件 · ${form.volumes.length} 个卷` },
     { id: 'resources', label: '资源与健康', summary: `${form.resources.limits_cpu}${form.resources.limits_cpu_unit || ' 核'} · ${form.resources.limits_memory}${form.resources.limits_memory_unit}` },
-    { id: 'migration', label: '数据库连接与迁移', summary: form.migration.enabled ? '运行共用账号 · 发布前迁移' : '运行连接 · 未启用迁移' },
+    { id: 'migration', label: '数据库连接与迁移', summary: `${templateDatabaseBindings.value.length} 条连接${form.migration.enabled ? ' · 发布前迁移' : ''}` },
     { id: 'network', label: '服务网络', summary: `${form.service.type}${form.dns_ndots === '' ? '' : ` · ndots=${form.dns_ndots}`}` },
   ]
 })
@@ -712,10 +737,10 @@ function newEndpointForm() { return { domain_id: 0, path: '/', service_port: 0, 
 function releaseBadge(status) { return status === 'succeeded' ? 'badge-online' : status === 'failed' ? 'badge-danger' : 'badge-offline' }
 function templateName(id) { return templates.value.find(template => template.id === id)?.name }
 function templateDatabaseBindingLabel(template) { const binding = template.database_binding; return binding ? `${template.database_instance_name || `实例 ${binding.instance_id}`} · ${binding.database_name || '未记录库名'} · ${binding.username || '未记录账号'}` : '' }
-function clearDatabasePassword() { databasePasswordRequest++; revealedDatabasePassword.value = null; databasePasswordLoading.value = false }
-async function toggleDatabasePassword() {
-  if (revealedDatabasePassword.value !== null) { clearDatabasePassword(); return }
-  const binding = editingTemplate.value?.database_binding
+function clearDatabasePassword() { databasePasswordRequest++; revealedDatabasePassword.value = null; revealedDatabasePrefix.value = ''; databasePasswordLoading.value = false }
+async function toggleDatabasePassword(binding) {
+  if (revealedDatabasePrefix.value === binding.prefix) { clearDatabasePassword(); return }
+  clearDatabasePassword()
   if (!binding || !props.applicationID || !editingTemplate.value?.id || databasePasswordLoading.value) return
   const request = ++databasePasswordRequest
   databasePasswordLoading.value = true
@@ -726,6 +751,7 @@ async function toggleDatabasePassword() {
     if (request !== databasePasswordRequest) return
     if (result?.revision !== editingTemplate.value.revision || typeof result.value !== 'string') throw new Error('模板已更新，请关闭后重新打开编辑器')
     revealedDatabasePassword.value = result.value
+    revealedDatabasePrefix.value = binding.prefix
   } catch (error) {
     if (request === databasePasswordRequest) mutationError.value = error.message || '读取数据库账号密码失败'
   } finally {
@@ -779,7 +805,7 @@ function validateConfiguration(form) {
   }
 }
 function managedKeys(items) { return items.filter(item => item.key.trim() && item.externally_managed).map(item => item.key.trim()) }
-function templatePayload() { const form = templateForm.value; validateConfiguration(form); const service = { type: form.service.type, external_traffic_policy: form.service.type === 'ClusterIP' ? '' : form.service.external_traffic_policy, ports: form.service.ports.map(port => ({ name: port.name, port: port.port, target_port: port.target_port, protocol: port.protocol, node_port: form.service.type === 'NodePort' ? port.node_port || 0 : 0 })) }; const fileMounts = form.file_mounts.map(({ source_type, source_name, key, mount_path }) => ({ source_type, source_name, key, mount_path })); return { ...(editingTemplate.value ? { revision: editingTemplate.value.revision, delete_secret_keys: form.delete_secret_keys } : {}), name: form.name, description: form.description, enabled: form.enabled, default_version: form.default_version, ...(form.secret_items.some(item => item.file_edit?.changes?.length) ? { secret_file_edits: form.secret_items.filter(item => item.file_edit?.changes?.length).map(item => item.file_edit) } : {}), spec: { image: form.image, ...(migrationPayload(form.migration) ? { migration: migrationPayload(form.migration) } : {}), registry_id: form.registry_id, command: stringValues(form.command_items), args: stringValues(form.argument_items), container_port: form.container_port, replicas: form.replicas, node_name: form.node_name, host_network: form.host_network, ...(form.dns_ndots === '' ? {} : { dns_ndots: Number(form.dns_ndots) }), volumes: form.volumes, file_mounts: fileMounts, config: keyValueMap(form.config_items), config_disabled: disabledKeys(form.config_items), config_file_keys: fileOnlyKeys(form.config_items), config_managed_keys: managedKeys(form.config_items), secrets: keyValueMap(form.secret_items), secrets_disabled: disabledKeys(form.secret_items), secret_file_keys: fileOnlyKeys(form.secret_items), secret_managed_keys: managedKeys(form.secret_items), resources: { requests_cpu: `${form.resources.requests_cpu}${form.resources.requests_cpu_unit}`, requests_memory: `${form.resources.requests_memory}${form.resources.requests_memory_unit}`, limits_cpu: `${form.resources.limits_cpu}${form.resources.limits_cpu_unit}`, limits_memory: `${form.resources.limits_memory}${form.resources.limits_memory_unit}` }, health: hasTCPServicePort.value ? form.health : { ...form.health, readiness_enabled: false, liveness_enabled: false }, service } } }
+function templatePayload() { const form = templateForm.value; validateConfiguration(form); const migration = migrationPayload(form.migration, migrationDatabasePrefix.value); const service = { type: form.service.type, external_traffic_policy: form.service.type === 'ClusterIP' ? '' : form.service.external_traffic_policy, ports: form.service.ports.map(port => ({ name: port.name, port: port.port, target_port: port.target_port, protocol: port.protocol, node_port: form.service.type === 'NodePort' ? port.node_port || 0 : 0 })) }; const fileMounts = form.file_mounts.map(({ source_type, source_name, key, mount_path }) => ({ source_type, source_name, key, mount_path })); return { ...(editingTemplate.value ? { revision: editingTemplate.value.revision, delete_secret_keys: form.delete_secret_keys } : {}), name: form.name, description: form.description, enabled: form.enabled, default_version: form.default_version, ...(form.secret_items.some(item => item.file_edit?.changes?.length) ? { secret_file_edits: form.secret_items.filter(item => item.file_edit?.changes?.length).map(item => item.file_edit) } : {}), spec: { image: form.image, ...(migration ? { migration } : {}), registry_id: form.registry_id, command: stringValues(form.command_items), args: stringValues(form.argument_items), container_port: form.container_port, replicas: form.replicas, node_name: form.node_name, host_network: form.host_network, ...(form.dns_ndots === '' ? {} : { dns_ndots: Number(form.dns_ndots) }), volumes: form.volumes, file_mounts: fileMounts, config: keyValueMap(form.config_items), config_disabled: disabledKeys(form.config_items), config_file_keys: fileOnlyKeys(form.config_items), config_managed_keys: managedKeys(form.config_items), secrets: keyValueMap(form.secret_items), secrets_disabled: disabledKeys(form.secret_items), secret_file_keys: fileOnlyKeys(form.secret_items), secret_managed_keys: managedKeys(form.secret_items), resources: { requests_cpu: `${form.resources.requests_cpu}${form.resources.requests_cpu_unit}`, requests_memory: `${form.resources.requests_memory}${form.resources.requests_memory_unit}`, limits_cpu: `${form.resources.limits_cpu}${form.resources.limits_cpu_unit}`, limits_memory: `${form.resources.limits_memory}${form.resources.limits_memory_unit}` }, health: hasTCPServicePort.value ? form.health : { ...form.health, readiness_enabled: false, liveness_enabled: false }, service } } }
 function templateServiceSummary(service) { const ports = servicePortsFromSpec(service, 0); return `${service?.type || 'ClusterIP'} · ${ports.map(port => `${port.protocol} ${port.port}`).join(', ')}` }
 function templateRuntimeSummary(spec) {
   const summary = `${spec.replicas} 副本 · ${spec.container_port} 容器端口 · ${templateServiceSummary(spec.service)}`
@@ -838,6 +864,8 @@ async function loadApplication() {
   const request = ++applicationLoadRequest
   const applicationID = props.applicationID
   databaseProvisionTemplate.value = null
+  databaseProvisionBinding.value = null
+  pendingDatabaseUnbind.value = null
   databaseProvisionTaskID.value = null
   databaseProvisionPendingTemplateID.value = null
   databaseProvisionPendingTaskID.value = null
@@ -933,37 +961,101 @@ async function disableWebhook() {
 }
 async function copyWebhookValue(value) { try { await navigator.clipboard.writeText(value) } catch { mutationError.value = '复制失败，请手动复制' } }
 async function refreshReleaseHistory() { if (!releasesLoading.value) await releaseHistoryResource.refresh() }
-function openDatabaseProvision(template) { databaseProvisionTemplate.value = template }
 function databaseProvisionCreated(taskID) {
   databaseProvisionPendingTemplateID.value = Number(databaseProvisionTemplate.value?.id) || null
   databaseProvisionPendingTaskID.value = Number(taskID) || null
-  closeTemplateEditor()
   databaseProvisionTaskID.value = databaseProvisionPendingTaskID.value
 }
-function openDatabaseProvisionTask(taskID) { databaseProvisionTaskID.value = Number(taskID) || null }
-async function closeDatabaseProvisionTask() {
-  const returnTemplateID = databaseProvisionPendingTemplateID.value
-  const returnTaskID = databaseProvisionPendingTaskID.value
-  const applicationID = props.applicationID
-  databaseProvisionTaskID.value = null
-  if (!returnTemplateID || !returnTaskID) return
-  let taskIsTerminal = false
-  try {
-    const operation = await getDatabaseOperation(returnTaskID)
-    taskIsTerminal = ['succeeded', 'failed', 'cancelled'].includes(operation?.task?.status)
-  } catch { /* Keep the submitted-task guard if task status cannot be verified. */ }
-  const loaded = await loadApplication()
-  if (!loaded || applicationID !== props.applicationID) return
-  const template = templates.value.find(item => Number(item.id) === returnTemplateID)
-  if (!template) return
-  if (!taskIsTerminal) {
-    databaseProvisionPendingTemplateID.value = returnTemplateID
-    databaseProvisionPendingTaskID.value = returnTaskID
-  }
-  databaseProvisionTemplate.value = template
+function closeDatabaseProvisionDialog() {
+  databaseProvisionTemplate.value = null
+  if (!databaseProvisionPendingTaskID.value) databaseProvisionBinding.value = null
 }
-async function saveTemplateAndOpenDatabaseBinding() {
+function openDatabaseProvisionTask(taskID) { databaseProvisionTaskID.value = Number(taskID) || null }
+
+async function refreshDatabaseTemplate(templateID, { refreshForm = false } = {}) {
+  const applicationID = props.applicationID
+  const refreshed = await getDeploymentTemplates(applicationID)
+  if (applicationID !== props.applicationID) return null
+  templates.value = refreshed || []
+  const template = templates.value.find(item => Number(item.id) === Number(templateID))
+  if (template && Number(editingTemplate.value?.id) === Number(template.id)) {
+    editingTemplate.value = template
+    if (refreshForm) {
+      clearDatabasePassword()
+      templateForm.value = formFromTemplate(template)
+    }
+  }
+  return template
+}
+
+async function closeDatabaseProvisionTask() {
+  const taskID = databaseProvisionTaskID.value
+  const templateID = databaseProvisionPendingTemplateID.value || editingTemplate.value?.id
+  const isProvision = Boolean(databaseProvisionTemplate.value)
+  databaseProvisionTaskID.value = null
+  if (!taskID || !templateID) return
+  try {
+    const operation = await getDatabaseOperation(taskID)
+    const status = operation?.task?.status
+    if (status === 'succeeded' || status === 'cancelled' || (!isProvision && status === 'failed')) {
+      databaseProvisionPendingTemplateID.value = null
+      databaseProvisionPendingTaskID.value = null
+      const template = await refreshDatabaseTemplate(templateID, { refreshForm: isProvision && status === 'succeeded' })
+      if (isProvision && template) {
+        if (status === 'succeeded') closeDatabaseProvisionDialog()
+        else databaseProvisionTemplate.value = template
+      }
+    }
+  } catch (error) {
+    mutationError.value = error.message || '读取数据库任务失败'
+  }
+}
+
+async function checkDatabaseBinding(binding) {
+  if (checkingDatabase.value || !editingTemplate.value?.id) return
+  checkingDatabase.value = true
+  const applicationID = props.applicationID
+  const templateID = editingTemplate.value.id
+  try {
+    const nodes = await getDatabaseExecutionNodes(application.value.environment.cluster_id)
+    const name = (nodes || []).filter(node => node.database_allowed).sort((left, right) => left.name.localeCompare(right.name))[0]?.name
+    if (!name) throw new Error('当前环境集群没有可运行数据库任务的节点')
+    const task = await createDatabaseOperation({
+      kind: 'provision', check_only: true, binding_id: binding.id, template_id: templateID,
+      application_id: applicationID, environment_id: application.value.environment_id, database_instance_id: binding.instance_id, node_name: name,
+    })
+    if (applicationID === props.applicationID) openDatabaseProvisionTask(task.id)
+  } catch (error) {
+    mutationError.value = error.message || '检查数据库连接失败'
+  } finally { checkingDatabase.value = false }
+}
+
+async function confirmDatabaseUnbind() {
+  const binding = pendingDatabaseUnbind.value
+  if (!binding || saving.value || !editingTemplate.value) return
+  saving.value = true
+  const templateID = editingTemplate.value.id
+  try {
+    await unbindDatabase(binding.instance_id, binding.id)
+    const template = await refreshDatabaseTemplate(templateID)
+    if (template) {
+      const keys = new Set(databaseBindingKeys(binding))
+      templateForm.value.config_items = templateForm.value.config_items.filter(item => !keys.has(item.key))
+      templateForm.value.secret_items = templateForm.value.secret_items.filter(item => !keys.has(item.key))
+      clearDatabasePassword()
+    }
+    pendingDatabaseUnbind.value = null
+  } catch (error) {
+    mutationError.value = error.message || '解绑数据库连接失败'
+  } finally { saving.value = false }
+}
+
+async function saveTemplateAndOpenDatabaseBinding(binding = null) {
   if (saving.value) return
+  if (editingTemplate.value?.id && Number(editingTemplate.value.id) === databaseProvisionPendingTemplateID.value) {
+    databaseProvisionTemplate.value = editingTemplate.value
+    return
+  }
   if (templateEditorFormElement.value && !templateEditorFormElement.value.checkValidity()) {
     templateEditorFormElement.value.reportValidity()
     return
@@ -983,7 +1075,8 @@ async function saveTemplateAndOpenDatabaseBinding() {
     editingTemplate.value = template
     templateForm.value = formFromTemplate(template)
     activeTemplateSection.value = 'migration'
-    openDatabaseProvision(template)
+    databaseProvisionBinding.value = binding
+    databaseProvisionTemplate.value = template
   } catch (error) {
     mutationError.value = error.message || '保存模板或打开数据库绑定失败'
   } finally {
@@ -1216,9 +1309,14 @@ watch(() => templateForm.value.volumes.map(volume => volume.claim_name).join(','
 .template-note{max-width:55%}
 .template-version{flex:none;max-width:42%}
 @media(max-width:640px){.template-section .section-heading{align-items:stretch}}
-.template-database-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.template-database-fact{display:grid;min-width:0;align-content:start;gap:5px;padding:9px 10px;border:1px solid var(--border-muted);border-radius:var(--radius-control);background:var(--surface-raised)}.template-database-fact>span{color:var(--text-secondary);font-size:10px}.template-database-fact>strong{overflow:hidden;color:var(--text-primary);font-size:12px;text-overflow:ellipsis;white-space:nowrap}.template-database-password-value{display:flex;min-width:0;align-items:center;justify-content:space-between;gap:6px}.template-database-password-value>code,.template-database-password-value>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary);font:12px/1.5 var(--font-mono)}.template-password-actions{display:flex;flex:none;gap:2px}.template-password-actions .icon-button{width:26px;height:26px;background:transparent;border-color:transparent}
-@media(max-width:760px){.template-database-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:480px){.template-database-facts{grid-template-columns:minmax(0,1fr)}}
+.template-database-facts { display: grid; }
+.template-database-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; align-items: center; gap: var(--space-8); padding: var(--space-12) 0; border-bottom: 1px solid var(--border-muted); font-size: 12px; }
+.template-database-identity, .template-database-scope { display: grid; min-width: 0; gap: 3px; }
+.template-database-row span, .template-database-row code { overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.template-database-actions, .template-database-password-value { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
+.template-database-password-value { grid-column: 1 / -1; }
+@media(max-width:760px) { .template-database-row { grid-template-columns: repeat(2, minmax(0,1fr)); } .template-database-actions { grid-column: 1 / -1; } }
+
 .application-setting-group{padding:var(--space-16) 0}
 .application-setting-group:first-child{padding-top:0}
 .application-setting-group + .application-setting-group{border-top:1px solid var(--border-muted)}

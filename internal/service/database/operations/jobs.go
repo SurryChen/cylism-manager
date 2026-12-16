@@ -71,6 +71,9 @@ func (s *Service) executePhase(ctx context.Context, task *model.DatabaseOperatio
 		return ready, "等待新的 MySQL Pod 就绪；资源不足时请检查节点和 Pod 事件", err
 	}
 	if task.Kind == "provision" && task.Phase > 0 {
+		if req.CheckOnly {
+			return true, "正在保存连接检查结果", nil
+		}
 		return true, "业务数据库和账号已就绪，正在写入上线模板", nil
 	}
 
@@ -254,15 +257,20 @@ func (s *Service) ensureInputs(ctx context.Context, client *k8s.Client, task *mo
 		}
 	} else if err != nil {
 		return err
-	} else if !owned(secret.Labels, task.ID) || !bytes.Equal(secret.Data["job.py"], []byte(jobScript)) {
-		return fmt.Errorf("任务 Secret 已变化，拒绝覆盖")
-	} else if !bytes.Equal(secret.Data["input.json"], []byte(plain)) {
-		if task.Kind != "provision" || !s.provisionRetryEnabled(task) {
+	} else if !owned(secret.Labels, task.ID) {
+		return fmt.Errorf("任务 Secret 归属不匹配")
+	} else {
+		inputChanged := !bytes.Equal(secret.Data["input.json"], []byte(plain))
+		if inputChanged && (task.Kind != "provision" || !s.provisionRetryEnabled(task)) {
 			return fmt.Errorf("任务 Secret 已变化，拒绝覆盖")
 		}
-		secret.Data["input.json"] = []byte(plain)
-		if _, err = secrets.Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("更新应用数据库重试参数失败")
+		if inputChanged || !bytes.Equal(secret.Data["job.py"], []byte(jobScript)) {
+			// A missing phase Job may be created after a Manager upgrade.
+			secret.Data["input.json"] = []byte(plain)
+			secret.Data["job.py"] = []byte(jobScript)
+			if _, err = secrets.Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+				return fmt.Errorf("更新数据库任务 Secret 失败")
+			}
 		}
 	}
 	if task.Kind != "migrate" && task.Kind != "replicate" {
@@ -377,6 +385,15 @@ func errorMessage(code string) string {
 	if code == "provision_target_read_only" {
 		return provisionReadOnlyMessage
 	}
+	if code == "provision_privileges_too_broad" {
+		return "已有账号在所选范围外也拥有读写权限，请先收敛数据库授权，或改用 Manager 创建的专用账号"
+	}
+	if code == "provision_table_missing" {
+		return "授权列表中包含目标数据库不存在的数据表"
+	}
+	if code == "provision_account_host_mismatch" {
+		return "当前登录匹配到另一条同名 MySQL 账号记录，请核对账号主机范围后重新绑定"
+	}
 	if code == "provision_unverified_roles" {
 		return "无法读取应用账号当前启用的角色权限，请核对数据库角色配置"
 	}
@@ -405,6 +422,7 @@ func errorMessage(code string) string {
 			"provision_verify_account": "验证已有应用账号", "provision_grant": "授权应用账号",
 			"provision_check_writable": "检查目标实例只读状态", "provision_check_privileges": "读取应用账号权限",
 			"provision_select_database": "验证应用账号能使用指定数据库",
+			"provision_check_tables":    "检查目标数据库表",
 		}
 		step := steps[stage]
 		if step == "" {
