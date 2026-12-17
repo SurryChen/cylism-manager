@@ -560,6 +560,8 @@ describe('ApplicationDetails view', () => {
       expect(wrapper.find('.template-database-facts').text()).toContain('account_db')
       expect(wrapper.find('.template-database-facts').text()).toContain('account_app')
       expect(wrapper.find('.template-database-facts').text()).not.toContain('account-password')
+      await wrapper.get('[aria-label="发布前执行数据库迁移"]').setValue(true)
+      expect(wrapper.find('.template-database-facts').text()).not.toContain('沿用原账号')
       await wrapper.get('[aria-label="查看数据库账号密码"]').trigger('click')
       await flushPromises()
       expect(api.post).toHaveBeenCalledWith('/applications/1/deployment-templates/4/secrets/inspect', { key: 'DATABASE_PASSWORD', revision: 2 }, { cache: 'no-store' })

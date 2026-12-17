@@ -239,13 +239,29 @@ func (s *Service) provisionCredentials(tx *gorm.DB, req *Request, appName string
 	sameRuntime := existing.InstanceID == instanceID && existing.DatabaseName == p.DatabaseName && existing.Username == p.Username
 	if !req.CheckOnly {
 		var count int64
-		err := tx.Model(&model.DatabaseBinding{}).Where("instance_id = ? AND id <> ? AND ((application_id <> ? AND database_name = ?) OR username = ? OR migration_username = ?)",
-			instanceID, existing.ID, req.ApplicationID, p.DatabaseName, p.Username, p.Username).Count(&count).Error
+		otherBindings := tx.Model(&model.DatabaseBinding{}).Where("instance_id = ? AND id <> ?", instanceID, existing.ID)
+		err := otherBindings.Session(&gorm.Session{}).
+			Where("(username = ? OR migration_username = ?)", p.Username, p.Username).Count(&count).Error
 		if err != nil {
 			return nil, err
 		}
 		if count != 0 {
-			return nil, fmt.Errorf("该实例的库或账号已用于其他连接，请检查环境隔离并使用独立账号")
+			return nil, fmt.Errorf("该账号已用于同一实例上的其他连接，请使用独立账号")
+		}
+		if !p.UseExistingDatabase || p.BindingRole == model.DatabaseBindingPrimary {
+			databaseBindings := otherBindings.Where("application_id <> ? AND database_name = ?", req.ApplicationID, p.DatabaseName)
+			if p.UseExistingDatabase {
+				databaseBindings = databaseBindings.Where("role <> ?", model.DatabaseBindingAdditional)
+			}
+			if err := databaseBindings.Count(&count).Error; err != nil {
+				return nil, err
+			}
+			if count != 0 {
+				if !p.UseExistingDatabase {
+					return nil, fmt.Errorf("该库已绑定其他应用，请选择使用已有库或填写其他库名")
+				}
+				return nil, fmt.Errorf("该库已用作其他应用的主数据库，可作为附加数据库接入")
+			}
 		}
 		if !req.UseExistingAccount && sameRuntime && p.AccessMode != "" &&
 			(existing.AccessMode != p.AccessMode || existing.AllowDelete != p.AllowDelete || !slices.Equal(existing.Tables, p.Tables)) {

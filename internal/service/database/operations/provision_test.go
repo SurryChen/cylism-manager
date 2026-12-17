@@ -324,6 +324,43 @@ func TestQueueProvisionCanCreateAnAccountOnAReplicationSource(t *testing.T) {
 	}
 }
 
+func TestAdditionalBindingCanShareAnotherApplicationsDatabase(t *testing.T) {
+	service, _ := testService(t)
+	mustCreate(t, service, &model.DatabaseBinding{
+		InstanceID: 1, ApplicationID: 2, TemplateID: 3, Prefix: "DATABASE", Role: model.DatabaseBindingPrimary,
+		DatabaseName: "game_db", Username: "game_app", MigrationUsername: "game_migration",
+	})
+	for _, tc := range []struct {
+		name, role, user, wantError string
+		useExistingDatabase         bool
+	}{
+		{name: "independent reader", role: model.DatabaseBindingAdditional, user: "game_reader", useExistingDatabase: true},
+		{name: "runtime account reused", role: model.DatabaseBindingAdditional, user: "game_app", useExistingDatabase: true, wantError: "请使用独立账号"},
+		{name: "migration account reused", role: model.DatabaseBindingAdditional, user: "game_migration", useExistingDatabase: true, wantError: "请使用独立账号"},
+		{name: "second application primary", role: model.DatabaseBindingPrimary, user: "game_reader", useExistingDatabase: true, wantError: "其他应用的主数据库"},
+		{name: "attempt to initialize existing schema", role: model.DatabaseBindingAdditional, user: "game_reader", wantError: "请选择使用已有库"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{
+				ApplicationID: 4, TemplateID: 5, BindingRole: tc.role, Prefix: "GAME_DB",
+				DatabaseName: "game_db", DatabaseUser: tc.user, AccessMode: "read_only",
+				UseExistingDatabase: tc.useExistingDatabase, UseExistingAccount: tc.useExistingDatabase,
+			}
+			if req.UseExistingAccount {
+				req.DatabasePassword = "reader-password"
+			}
+			_, err := service.provisionCredentials(service.store.DB(), &req, "game-admin", model.ApplicationDeploymentTemplate{ID: 5}, model.DatabaseBinding{}, 1)
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("got %v, want %q", err, tc.wantError)
+			}
+		})
+	}
+}
+
 func TestFinalizeProvisionEncryptsPasswordAndWritesStandardVariables(t *testing.T) {
 	service, _ := testService(t)
 	cluster := model.Cluster{Name: "apps", Status: "ready", Distribution: "k3s"}

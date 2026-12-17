@@ -367,7 +367,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
               </div>
               <div class="template-database-scope">
                 <span v-if="group.role === 'additional'">{{ binding.access_mode === 'read_only' ? '只读' : binding.access_mode === 'read_write' ? '运行读写' : '沿用现有权限' }} · {{ binding.tables?.length ? binding.tables.join('、') : '整库' }}<template v-if="binding.allow_delete"> · 可删除</template></span>
-                <span v-if="group.role === 'primary' && (binding.migration_username || templateForm.migration.enabled)">结构变更 · {{ binding.migration_username || '沿用原账号' }}</span>
+                <span v-if="group.role === 'primary' && binding.migration_username">独立迁移账号 · {{ binding.migration_username }}</span>
                 <span v-if="binding.checked_at" :title="binding.check_result">{{ formatTime(binding.checked_at) }} · {{ binding.check_result }}</span>
               </div>
               <div class="template-database-actions">
