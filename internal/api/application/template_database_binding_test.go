@@ -54,8 +54,8 @@ func TestValidateBoundDatabaseTemplate(t *testing.T) {
 func TestTemplateMigrationUsesOnlyTheStructureBinding(t *testing.T) {
 	current := &model.ApplicationDeploymentTemplate{Spec: `{}`}
 	bindings := []model.DatabaseBinding{
-		{ID: 1, Prefix: "GAME_DB_READ", AccessMode: "read_only"},
-		{ID: 2, Prefix: "DATABASE", AccessMode: "read_write", MigrationUsername: "app_schema"},
+		{ID: 1, Prefix: "GAME_DB_READ", Role: model.DatabaseBindingAdditional, AccessMode: "read_only"},
+		{ID: 2, Prefix: "DATABASE", Role: model.DatabaseBindingPrimary, AccessMode: "read_write", MigrationUsername: "app_schema"},
 	}
 	spec := applicationservice.ReleaseSpec{
 		Secrets:   map[string]string{"DATABASE_PASSWORD": "", "GAME_DB_READ_PASSWORD": ""},
@@ -71,8 +71,10 @@ func TestTemplateMigrationUsesOnlyTheStructureBinding(t *testing.T) {
 	if err := validateBoundDatabaseTemplates(current, spec, bindings); err == nil {
 		t.Fatal("a runtime-only binding was accepted for schema changes")
 	}
-	bindings[0].MigrationUsername = "another_schema"
-	if err := validateBoundDatabaseTemplates(current, spec, bindings); err == nil {
-		t.Fatal("multiple structure bindings were accepted")
+	bindings[1].MigrationUsername = ""
+	bindings[1].AccessMode = "legacy"
+	spec.Migration.DatabasePrefix = ""
+	if err := validateBoundDatabaseTemplates(current, spec, bindings); err != nil {
+		t.Fatalf("original primary account cannot be used: %v", err)
 	}
 }

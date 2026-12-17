@@ -456,20 +456,20 @@ func TestRejectsSecondStructureBindingBeforeIssuingCredentials(t *testing.T) {
 	service, _ := testService(t)
 	template := model.ApplicationDeploymentTemplate{ApplicationID: 1, Spec: `{}`}
 	mustCreate(t, service, &template)
-	designated := model.DatabaseBinding{TemplateID: template.ID, ApplicationID: 1, InstanceID: 1, Prefix: "DATABASE", MigrationUsername: "schema_editor"}
+	designated := model.DatabaseBinding{TemplateID: template.ID, ApplicationID: 1, InstanceID: 1, Prefix: "DATABASE", Role: model.DatabaseBindingPrimary, MigrationUsername: "schema_editor"}
 	mustCreate(t, service, &designated)
 	tx := service.store.DB()
-	if err := validateMigrationBindingChange(tx, template, model.DatabaseBinding{}, "GAME_DB_READ", "game_schema"); err == nil {
+	if _, err := resolveBindingRole(tx, template.ID, model.DatabaseBinding{}, model.DatabaseBindingPrimary, true); err == nil {
 		t.Fatal("a second migration account was accepted")
 	}
-	if err := validateMigrationBindingChange(tx, template, model.DatabaseBinding{}, "GAME_DB_READ", ""); err != nil {
+	if _, err := resolveBindingRole(tx, template.ID, model.DatabaseBinding{}, model.DatabaseBindingAdditional, false); err != nil {
 		t.Fatalf("runtime-only binding was rejected: %v", err)
 	}
-	if err := validateMigrationBindingChange(tx, template, designated, designated.Prefix, "new_editor"); err != nil {
+	if err := validateMigrationBindingChange(template, designated, designated.Prefix, "new_editor"); err != nil {
 		t.Fatalf("replacing the designated migration account failed: %v", err)
 	}
 	template.Spec = `{"migration":{"enabled":true,"database_prefix":"DATABASE"}}`
-	if err := validateMigrationBindingChange(tx, template, designated, designated.Prefix, ""); err == nil {
+	if err := validateMigrationBindingChange(template, designated, designated.Prefix, ""); err == nil {
 		t.Fatal("an active structure binding lost its migration credentials")
 	}
 }

@@ -263,7 +263,7 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					if e = tx.First(&binding, conn.BindingID).Error; e != nil {
 						return fmt.Errorf("应用绑定不存在")
 					}
-					if binding.MigrationUsername != "" || binding.AccessMode != "" && binding.AccessMode != "legacy" {
+					if binding.Role == model.DatabaseBindingAdditional || binding.MigrationUsername != "" || binding.AccessMode != "" && binding.AccessMode != "legacy" {
 						return fmt.Errorf("请通过上线模板编辑 %s，以校验目标连接的权限和迁移账号", binding.Prefix)
 					}
 					if e = tx.First(&template, binding.TemplateID).Error; e != nil {

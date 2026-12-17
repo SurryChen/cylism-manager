@@ -60,9 +60,35 @@ func migrationUsesProvisionAccount(templateSpec, prefix string) (bool, error) {
 	return spec.Migration != nil && spec.Migration.Enabled && spec.Migration.DatabasePrefix == prefix, nil
 }
 
-// Dedicated migration credentials reserve the only structure-changing
-// connection. An enabled historical migration can keep its original target.
-func validateMigrationBindingChange(tx *gorm.DB, template model.ApplicationDeploymentTemplate, existing model.DatabaseBinding, prefix, migrationUsername string) error {
+func resolveBindingRole(tx *gorm.DB, templateID uint, existing model.DatabaseBinding, requested string, needsPrimary bool) (string, error) {
+	var otherPrimary int64
+	if err := tx.Model(&model.DatabaseBinding{}).Where("template_id = ? AND id <> ? AND role = ?", templateID, existing.ID, model.DatabaseBindingPrimary).Count(&otherPrimary).Error; err != nil {
+		return "", err
+	}
+	role := requested
+	if role == "" {
+		role = existing.Role
+		if role == "" {
+			role = model.DatabaseBindingAdditional
+			if otherPrimary == 0 {
+				role = model.DatabaseBindingPrimary
+			}
+		}
+	}
+	if existing.Role != "" && existing.Role != role {
+		return "", fmt.Errorf("数据库连接角色已固定，请在对应分区重新绑定")
+	}
+	if role == model.DatabaseBindingPrimary && otherPrimary != 0 {
+		return "", fmt.Errorf("上线模板已有主数据库，请在原绑定上更换")
+	}
+	if needsPrimary && role != model.DatabaseBindingPrimary {
+		return "", fmt.Errorf("只有主数据库可以配置发布前迁移和独立迁移账号")
+	}
+	return role, nil
+}
+
+// Keep the existing migration account and destination usable across edits to the primary binding.
+func validateMigrationBindingChange(template model.ApplicationDeploymentTemplate, existing model.DatabaseBinding, prefix, migrationUsername string) error {
 	if migrationUsername == "" {
 		if existing.MigrationUsername != "" {
 			inUse, err := migrationUsesProvisionAccount(template.Spec, prefix)
@@ -82,15 +108,7 @@ func validateMigrationBindingChange(tx *gorm.DB, template model.ApplicationDeplo
 	if spec.Migration != nil && spec.Migration.Enabled && spec.Migration.DatabasePrefix != prefix {
 		return fmt.Errorf("发布前迁移正在使用 %s，请先关闭该迁移配置", spec.Migration.DatabasePrefix)
 	}
-	var other model.DatabaseBinding
-	err := tx.Where("template_id = ? AND id <> ? AND migration_username <> ''", template.ID, existing.ID).First(&other).Error
-	if err == gorm.ErrRecordNotFound {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("上线模板的结构变更连接已设为 %s，请先移除该连接的独立迁移账号", other.Prefix)
+	return nil
 }
 
 func (s *Service) finalizeProvision(tx *gorm.DB, task *model.DatabaseOperation, input jobInput) error {
@@ -128,7 +146,11 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 		return tx.Model(&model.DatabaseBinding{}).Where("id = ? AND template_id = ?", provision.BindingID, template.ID).
 			Updates(map[string]any{"checked_at": now, "check_result": "连接与权限检查通过"}).Error
 	}
-	if err := validateMigrationBindingChange(tx, template, existing, provision.Prefix, provision.MigrationUsername); err != nil {
+	role, err := resolveBindingRole(tx, template.ID, existing, provision.BindingRole, provision.MigrationUsername != "")
+	if err != nil {
+		return err
+	}
+	if err := validateMigrationBindingChange(template, existing, provision.Prefix, provision.MigrationUsername); err != nil {
 		return err
 	}
 	if err := validateBindingVariables(template.Spec, provision.Prefix, existing, provision.TLS); err != nil {
@@ -193,7 +215,7 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 	if err = tx.Save(&template).Error; err != nil {
 		return err
 	}
-	binding := model.DatabaseBinding{ID: existing.ID, InstanceID: taskTargetID(task), TemplateID: template.ID, ApplicationID: provision.ApplicationID, DatabaseName: provision.DatabaseName, Username: provision.Username, Prefix: provision.Prefix, AccessMode: provision.AccessMode, Tables: provision.Tables, AllowDelete: provision.AllowDelete, TLS: provision.TLS, Name: provision.Name, MigrationUsername: provision.MigrationUsername, CheckedAt: &now, CheckResult: "连接与权限检查通过", CreatedAt: existing.CreatedAt}
+	binding := model.DatabaseBinding{Role: role, ID: existing.ID, InstanceID: taskTargetID(task), TemplateID: template.ID, ApplicationID: provision.ApplicationID, DatabaseName: provision.DatabaseName, Username: provision.Username, Prefix: provision.Prefix, AccessMode: provision.AccessMode, Tables: provision.Tables, AllowDelete: provision.AllowDelete, TLS: provision.TLS, Name: provision.Name, MigrationUsername: provision.MigrationUsername, CheckedAt: &now, CheckResult: "连接与权限检查通过", CreatedAt: existing.CreatedAt}
 	if provision.MigrationPassword != "" {
 		binding.EncryptedMigrationPassword, err = security.Encrypt(s.key, provision.MigrationPassword)
 		if err != nil {
@@ -262,7 +284,7 @@ func RecordBindingAudit(tx *gorm.DB, action string, actorID, environmentID uint,
 	}
 	details, err := json.Marshal(map[string]any{
 		"environment_id": environmentID, "template_id": binding.TemplateID, "binding_id": binding.ID,
-		"instance_id": binding.InstanceID, "database_name": binding.DatabaseName, "prefix": binding.Prefix,
+		"role": binding.Role, "instance_id": binding.InstanceID, "database_name": binding.DatabaseName, "prefix": binding.Prefix,
 		"username": binding.Username, "access_mode": binding.AccessMode, "tables": binding.Tables,
 		"allow_delete": binding.AllowDelete, "tls": binding.TLS, "migration_username": binding.MigrationUsername,
 	})
@@ -280,7 +302,7 @@ func (req Request) recordProvisionAudit(tx *gorm.DB, outcome, summary string) er
 	if req.ActorID == 0 {
 		return nil
 	}
-	binding := model.DatabaseBinding{ID: req.BindingID, TemplateID: req.TemplateID, ApplicationID: req.ApplicationID,
+	binding := model.DatabaseBinding{Role: req.BindingRole, ID: req.BindingID, TemplateID: req.TemplateID, ApplicationID: req.ApplicationID,
 		InstanceID: req.DatabaseInstanceID, Prefix: req.Prefix, DatabaseName: req.DatabaseName, Username: req.DatabaseUser,
 		AccessMode: req.AccessMode, Tables: req.Tables, AllowDelete: req.AllowDelete, TLS: req.TLS, MigrationUsername: req.MigrationUsername}
 	action := "bind"

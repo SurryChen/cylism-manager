@@ -1,5 +1,5 @@
 <template>
-  <BaseModal :open="open" title="接入数据库" size="medium" teleport @close="close">
+  <BaseModal :open="open" :title="isPrimary ? (binding ? '更换主数据库' : '绑定主数据库') : (binding ? '编辑附加数据库' : '新增附加数据库')" size="medium" teleport @close="close">
     <div class="database-provision-form">
       <p class="form-hint">{{ application?.name }} · {{ template?.name }}<template v-if="binding"> · 编辑 {{ binding.prefix }}</template></p>
       <template v-if="pendingTaskID">
@@ -8,15 +8,15 @@
       <EmptyState v-else-if="loading" variant="loading" message="正在读取数据库实例与执行节点..." />
       <template v-else-if="selectedInstance">
         <div class="provision-credentials">
-          <label class="form-group"><span class="form-label">连接名称</span><input v-model.trim="name" class="form-input" maxlength="128" placeholder="例如 游戏数据查询" /></label>
-          <label class="form-group"><span class="form-label">变量前缀</span><input v-model.trim="prefix" class="form-input" maxlength="26" :readonly="Boolean(binding)" placeholder="例如 GAME_DB_READ" /></label>
+          <label class="form-group"><span class="form-label">连接名称</span><input v-model.trim="name" class="form-input" maxlength="128" :placeholder="isPrimary ? '例如 应用自有库' : '例如 游戏数据查询'" /></label>
+          <label class="form-group"><span class="form-label">变量前缀</span><input v-model.trim="prefix" class="form-input" maxlength="26" :readonly="Boolean(binding)" :placeholder="isPrimary ? '例如 DATABASE' : '例如 GAME_DB_READ'" /></label>
         </div>
         <p v-if="prefix" class="form-hint">应用读取 {{ normalizedPrefix }}_HOST、{{ normalizedPrefix }}_PORT、{{ normalizedPrefix }}_NAME、{{ normalizedPrefix }}_USER 和 {{ normalizedPrefix }}_PASSWORD。</p>
         <div class="form-group">
           <label class="form-label" :for="`${formId}-instance`">数据库实例</label>
           <SelectMenu :id="`${formId}-instance`" v-model.number="databaseInstanceID" aria-label="目标数据库实例" :options="instanceOptions" :disabled="submitting" />
           <p v-if="existingCredentialsHint" class="form-hint">{{ existingCredentialsHint }}</p>
-          <p v-if="selectedInstance.metadata?.read_only" class="form-hint">最近检查显示该实例为只读，可验证已有只读账号。</p>
+          <p v-if="selectedInstance.metadata?.read_only" class="form-hint">{{ isPrimary ? '最近检查显示该实例为只读，请选择可写实例。' : '最近检查显示该实例为只读，可验证已有只读账号。' }}</p>
         </div>
 
         <fieldset class="provision-group" :disabled="submitting">
@@ -31,10 +31,10 @@
           </label>
         </fieldset>
 
-        <fieldset class="provision-group" :disabled="submitting">
+        <fieldset v-if="!isPrimary" class="provision-group" :disabled="submitting">
           <legend class="form-label">运行权限</legend>
-          <SelectMenu v-model="accessMode" aria-label="运行账号权限"><option v-if="legacyBinding" value="legacy">沿用旧授权</option><option value="read_only">只读</option><option value="read_write">运行读写</option></SelectMenu>
-          <label v-if="useExistingDatabase && accessMode !== 'legacy'" class="form-group"><span class="form-label">授权数据表</span><input v-model.trim="tablesText" class="form-input" placeholder="留空授权整个数据库，或填写逗号分隔表名" /></label>
+          <SelectMenu v-model="accessMode" aria-label="运行账号权限"><option value="read_only">只读</option><option value="read_write">运行读写</option></SelectMenu>
+          <label v-if="useExistingDatabase" class="form-group"><span class="form-label">授权数据表</span><input v-model.trim="tablesText" class="form-input" placeholder="留空授权整个数据库，或填写逗号分隔表名" /></label>
           <label v-if="accessMode === 'read_write'" class="check-row"><input v-model="allowDelete" type="checkbox" />允许删除记录</label>
           <p v-if="accessMode === 'read_write'" class="form-hint">运行读写包含查询、新增和更新，可单独开启删除权限。</p>
         </fieldset>
@@ -55,9 +55,9 @@
           <label v-else class="form-group"><span class="form-label">新账号名称</span><input v-model.trim="databaseUsername" class="form-input" maxlength="32" autocomplete="off" placeholder="留空由 Manager 生成" /></label>
         </fieldset>
 
-        <fieldset v-if="canConfigureStructure" class="provision-group" :disabled="submitting">
+        <fieldset v-if="isPrimary" class="provision-group" :disabled="submitting">
           <legend class="form-label">数据库结构</legend>
-          <label class="check-row"><input v-model="hasMigrationAccount" type="checkbox" /> 将此连接用于结构变更</label>
+          <label class="check-row"><input v-model="hasMigrationAccount" type="checkbox" /> 配置独立迁移账号</label>
           <template v-if="hasMigrationAccount">
             <div v-if="useExistingDatabase" class="provision-options">
               <label><input v-model="useExistingMigrationAccount" type="radio" :name="`${formId}-migration`" :value="true" />使用已有账号</label>
@@ -71,7 +71,7 @@
         </fieldset>
 
         <label class="check-row"><input v-model="enableTLS" type="checkbox" /> 注入 TLS 连接配置</label>
-        <p class="form-hint provision-footer-note">绑定成功后，发布模板才会生效。</p>
+        <p class="form-hint provision-footer-note">绑定成功后，发布或滚动重启应用即可加载连接配置。</p>
       </template>
       <p v-else-if="!loading" class="form-hint">没有可用于应用的数据库实例。请先登记或部署 MySQL；由 Manager 创建账号时还需配置实例管理凭据。</p>
     </div>
@@ -92,7 +92,7 @@ import EmptyState from '../../components/EmptyState.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 
-const props = defineProps({ open: Boolean, application: { type: Object, default: null }, template: { type: Object, default: null }, binding: { type: Object, default: null }, structureBindingPrefix: { type: String, default: '' }, pendingTaskID: { type: Number, default: null } })
+const props = defineProps({ open: Boolean, application: { type: Object, default: null }, template: { type: Object, default: null }, binding: { type: Object, default: null }, bindingRole: { type: String, default: 'additional' }, pendingTaskID: { type: Number, default: null } })
 const emit = defineEmits(['close', 'created', 'view-task'])
 const formId = useId()
 const environmentBinding = ref(null)
@@ -121,10 +121,8 @@ const error = ref('')
 let requestID = 0
 
 const normalizedPrefix = computed(() => prefix.value.toUpperCase())
-const canConfigureStructure = computed(() => Boolean(props.binding?.migration_username) ||
-  (accessMode.value !== 'legacy' && (!props.structureBindingPrefix || props.binding?.prefix === props.structureBindingPrefix)))
+const isPrimary = computed(() => props.bindingRole === 'primary')
 const environmentClusterID = computed(() => Number(props.application?.environment?.cluster_id) || 0)
-const legacyBinding = computed(() => props.binding && (!props.binding.access_mode || props.binding.access_mode === 'legacy'))
 const sameDatabase = computed(() => Number(props.binding?.instance_id) === databaseInstanceID.value && props.binding?.database_name === databaseName.value)
 const reuseRuntimePassword = computed(() => sameDatabase.value && props.binding.username === databaseUsername.value)
 const reuseMigrationPassword = computed(() => sameDatabase.value && props.binding.migration_username === migrationUsername.value)
@@ -139,7 +137,7 @@ const availableInstances = computed(() => instances.value.filter(item => {
   return true
 }))
 const selectedInstance = computed(() => availableInstances.value.find(item => Number(item.id) === databaseInstanceID.value) || null)
-const canGrantMissing = computed(() => accessMode.value !== 'legacy' &&
+const canGrantMissing = computed(() => !isPrimary.value &&
   (selectedInstance.value?.mode === 'managed' || Boolean(selectedInstance.value?.admin_username)))
 const existingCredentialsHint = computed(() => {
   if (selectedInstance.value?.mode === 'external' && !selectedInstance.value.admin_username) {
@@ -161,7 +159,7 @@ function reset() {
   executionNode.value = ''
   name.value = binding?.name || binding?.prefix || ''
   prefix.value = binding?.prefix || ''
-  accessMode.value = legacyBinding.value ? 'legacy' : binding?.access_mode || 'read_write'
+  accessMode.value = binding?.access_mode === 'read_only' ? 'read_only' : 'read_write'
   tablesText.value = (binding?.tables || []).join(', ')
   allowDelete.value = Boolean(binding?.allow_delete)
   databaseName.value = binding?.database_name || ''
@@ -171,7 +169,7 @@ function reset() {
   useExistingDatabase.value = Boolean(binding)
   useExistingAccount.value = Boolean(binding)
   enableTLS.value = Boolean(binding?.tls)
-  hasMigrationAccount.value = Boolean(binding?.migration_username)
+  hasMigrationAccount.value = isPrimary.value && Boolean(binding?.migration_username)
   useExistingMigrationAccount.value = hasMigrationAccount.value
   migrationUsername.value = binding?.migration_username || ''
   migrationPassword.value = ''
@@ -239,7 +237,7 @@ async function submit() {
     error.value = '请填写已有数据库账号和密码'
     return
   }
-  const configureStructure = canConfigureStructure.value && hasMigrationAccount.value
+  const configureStructure = isPrimary.value && hasMigrationAccount.value
   if (configureStructure && (!migrationUsername.value || (useExistingMigrationAccount.value && !migrationPassword.value && !reuseMigrationPassword.value))) {
     error.value = '请填写独立迁移账号及所需的密码'
     return
@@ -258,9 +256,10 @@ async function submit() {
       ...(props.binding?.id ? { binding_id: props.binding.id } : {}),
       name: name.value,
       prefix: normalizedPrefix.value,
-      access_mode: accessMode.value === 'legacy' ? '' : accessMode.value,
-      tables: useExistingDatabase.value && accessMode.value !== 'legacy' ? tablesText.value.split(/[,，\s]+/).filter(Boolean) : [],
-      allow_delete: accessMode.value === 'read_write' && allowDelete.value,
+      binding_role: props.bindingRole,
+      ...(isPrimary.value ? {} : { access_mode: accessMode.value }),
+      tables: !isPrimary.value && useExistingDatabase.value ? tablesText.value.split(/[,，\s]+/).filter(Boolean) : [],
+      allow_delete: !isPrimary.value && accessMode.value === 'read_write' && allowDelete.value,
       tls: enableTLS.value,
       database_user: databaseUsername.value,
       use_existing_database: useExistingDatabase.value,

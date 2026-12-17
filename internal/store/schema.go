@@ -41,6 +41,9 @@ func migrateSchema(db *gorm.DB) error {
 			return err
 		}
 	}
+	if err := migrateDatabaseBindingRoles(db); err != nil {
+		return err
+	}
 	if err := removeLegacyWeChatCredentials(db); err != nil {
 		return err
 	}
@@ -65,4 +68,37 @@ func migrateSchema(db *gorm.DB) error {
 		return db.Model(&model.ApplicationCatalogItem{}).Where("1 = 1").Update("enabled", true).Error
 	}
 	return nil
+}
+
+// The partial index allows any number of additional connections. Existing
+// templates keep their migration destination or their original single binding.
+func migrateDatabaseBindingRoles(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_database_bindings_primary ON database_bindings(template_id) WHERE role = 'primary'").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`
+   WITH candidates AS (
+    SELECT b.id, b.template_id,
+     CASE
+      WHEN json_extract(CASE WHEN json_valid(t.spec) THEN t.spec ELSE '{}' END, '$.migration.enabled') = 1
+       AND json_extract(CASE WHEN json_valid(t.spec) THEN t.spec ELSE '{}' END, '$.migration.database_prefix') = b.prefix THEN 1
+      WHEN coalesce(b.migration_username, '') <> '' THEN 2
+      WHEN coalesce(b.access_mode, '') IN ('', 'legacy') THEN 3
+     END AS priority
+    FROM database_bindings b LEFT JOIN application_deployment_templates t ON t.id = b.template_id
+    WHERE b.role = '' AND NOT EXISTS (
+     SELECT 1 FROM database_bindings primary_binding
+     WHERE primary_binding.template_id = b.template_id AND primary_binding.role = 'primary'
+    )
+   ), ranked AS (
+    SELECT id, row_number() OVER (PARTITION BY template_id ORDER BY priority, id) AS position
+    FROM candidates WHERE priority IS NOT NULL
+   )
+   UPDATE database_bindings SET role = 'primary' WHERE id IN (SELECT id FROM ranked WHERE position = 1)
+  `).Error; err != nil {
+			return err
+		}
+		return tx.Exec("UPDATE database_bindings SET role = 'additional' WHERE role = ''").Error
+	})
 }

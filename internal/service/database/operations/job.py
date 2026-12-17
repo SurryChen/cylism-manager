@@ -279,8 +279,8 @@ def grant_provision_account(admin, target, value, migration=False):
         privileges = RUNTIME_PRIVILEGES + MIGRATION_PRIVILEGES + ('CREATE TEMPORARY TABLES', 'LOCK TABLES', 'EXECUTE', 'CREATE VIEW', 'SHOW VIEW', 'TRIGGER', 'EVENT', 'CREATE ROUTINE', 'ALTER ROUTINE')
     tables = [] if migration else value.get('tables') or []
     grant_scopes(admin, database, account, dict.fromkeys(tables or ['*'], privileges),
-                 exact=bool(migration or value.get('access_mode')))
-    if migration or value.get('access_mode'):
+                 exact=bool(migration or value.get('access_mode') or value.get('binding_role') == 'primary'))
+    if migration or value.get('access_mode') or value.get('binding_role') == 'primary':
         verify_provision_account(target, value, migration=migration)
 
 def grant_scopes(admin, database, account, grants, exact=True):
@@ -325,7 +325,7 @@ def provision_database(target, value):
         if tables:
             stage = 'provision_check_tables@' + app_id
             validate_provision_tables(admin, database, tables)
-        if value.get('access_mode') or has_migration:
+        if value.get('access_mode') or has_migration or value.get('binding_role') == 'primary':
             admin.run_sql("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'")
         if not schema_exists:
             stage = 'provision_create_database@' + app_id

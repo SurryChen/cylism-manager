@@ -40,20 +40,14 @@ func validateMigrationSpec(m *MigrationSpec) []ValidationIssue {
 	return issues
 }
 
-// DedicatedMigrationBinding returns the template's only binding with SQL
-// structure credentials, regardless of whether this release runs migrations.
-func DedicatedMigrationBinding(bindings []model.DatabaseBinding) (*model.DatabaseBinding, error) {
-	var selected *model.DatabaseBinding
+// PrimaryDatabaseBinding is the only binding eligible to run schema changes.
+func PrimaryDatabaseBinding(bindings []model.DatabaseBinding) *model.DatabaseBinding {
 	for i := range bindings {
-		if bindings[i].MigrationUsername == "" {
-			continue
+		if bindings[i].Role == model.DatabaseBindingPrimary {
+			return &bindings[i]
 		}
-		if selected != nil {
-			return nil, fmt.Errorf("上线模板只能有一条可修改结构的数据库连接，请先移除多余的迁移账号")
-		}
-		selected = &bindings[i]
 	}
-	return selected, nil
+	return nil
 }
 
 func bindMigrationRequest(spec *ReleaseSpec, requests ...*MigrationRequest) error {

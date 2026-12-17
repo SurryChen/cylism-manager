@@ -47,7 +47,13 @@ type DatabaseMetadata struct {
 	CheckedAt  time.Time `json:"checked_at"`
 }
 
+const (
+	DatabaseBindingPrimary    = "primary"
+	DatabaseBindingAdditional = "additional"
+)
+
 type DatabaseBinding struct {
+	Role                       string     `gorm:"size:16;not null;default:''" json:"role"`
 	ID                         uint       `gorm:"primaryKey" json:"id"`
 	InstanceID                 uint       `gorm:"index;not null" json:"instance_id"`
 	TemplateID                 uint       `gorm:"uniqueIndex:idx_database_bindings_template_prefix;not null" json:"template_id"`

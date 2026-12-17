@@ -353,28 +353,28 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
       </section>
       <section id="template-migration" v-show="activeTemplateSection === 'migration'" class="editor-section">
         <div class="editor-section-heading"><h3>数据库连接与迁移</h3></div>
-        <div class="template-field-group">
+        <div v-for="group in templateDatabaseGroups" :key="group.role" class="template-field-group">
           <div class="template-group-heading">
-            <h4>应用数据库</h4>
-            <button type="button" class="btn btn-sm" :disabled="saving" @click="saveTemplateAndOpenDatabaseBinding()">{{ saving ? '保存中...' : templateDatabaseBindings.length ? '新增绑定' : '绑定数据库' }}</button>
+            <h4>{{ group.label }}</h4>
+            <button type="button" class="btn btn-sm" :disabled="saving" @click="saveTemplateAndOpenDatabaseBinding(group.role, group.role === 'primary' ? primaryDatabaseBinding : null)">{{ group.action }}</button>
           </div>
-          <div v-if="templateDatabaseBindings.length" class="template-database-facts">
-            <div v-for="binding in templateDatabaseBindings" :key="binding.id || binding.prefix" class="template-database-row">
+          <div v-if="group.bindings.length" class="template-database-facts">
+            <div v-for="binding in group.bindings" :key="binding.id || binding.prefix" class="template-database-row">
               <div class="template-database-identity">
                 <strong>{{ binding.name || binding.prefix }}</strong>
                 <code v-if="binding.name && binding.name !== binding.prefix">{{ binding.prefix }}</code>
                 <span>{{ binding.instance_name || `实例 ${binding.instance_id}` }} · {{ binding.database_name }} · {{ binding.username }}</span>
               </div>
               <div class="template-database-scope">
-                <span>{{ binding.access_mode === 'read_only' ? '只读' : binding.access_mode === 'read_write' ? '运行读写' : '旧授权' }} · {{ binding.tables?.length ? binding.tables.join('、') : '整库' }}<template v-if="binding.allow_delete"> · 可删除</template></span>
-                <span v-if="binding.migration_username || (templateForm.migration.enabled && migrationDatabasePrefix === binding.prefix)">结构变更 · {{ binding.migration_username || '沿用原账号' }}</span>
+                <span v-if="group.role === 'additional'">{{ binding.access_mode === 'read_only' ? '只读' : binding.access_mode === 'read_write' ? '运行读写' : '沿用现有权限' }} · {{ binding.tables?.length ? binding.tables.join('、') : '整库' }}<template v-if="binding.allow_delete"> · 可删除</template></span>
+                <span v-if="group.role === 'primary' && (binding.migration_username || templateForm.migration.enabled)">结构变更 · {{ binding.migration_username || '沿用原账号' }}</span>
                 <span v-if="binding.checked_at" :title="binding.check_result">{{ formatTime(binding.checked_at) }} · {{ binding.check_result }}</span>
               </div>
               <div class="template-database-actions">
                 <button type="button" class="icon-button" :disabled="databasePasswordLoading" :title="revealedDatabasePrefix === binding.prefix ? '隐藏数据库账号密码' : '查看数据库账号密码'" :aria-label="revealedDatabasePrefix === binding.prefix ? '隐藏数据库账号密码' : '查看数据库账号密码'" @click="toggleDatabasePassword(binding)">
                   <EyeOff v-if="revealedDatabasePrefix === binding.prefix" :size="14" /><Eye v-else :size="14" />
                 </button>
-                <button type="button" class="btn btn-sm" :disabled="saving || checkingDatabase" @click="saveTemplateAndOpenDatabaseBinding(binding)">编辑</button>
+                <button v-if="group.role === 'additional'" type="button" class="btn btn-sm" :disabled="saving || checkingDatabase" @click="saveTemplateAndOpenDatabaseBinding(group.role, binding)">编辑</button>
                 <button type="button" class="btn btn-sm" :disabled="!binding.id || saving || checkingDatabase" @click="checkDatabaseBinding(binding)">检查</button>
                 <button type="button" class="btn btn-sm" :disabled="!binding.id || saving || checkingDatabase" @click="pendingDatabaseUnbind = binding">解绑</button>
               </div>
@@ -385,10 +385,8 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
               </div>
             </div>
           </div>
-          <p v-else class="form-hint">尚未绑定数据库</p>
-        </div>
-        <div v-if="migrationDatabasePrefix" class="template-field-group">
-          <MigrationConfigurationEditor :form="templateForm.migration" :database-prefix="migrationDatabasePrefix" />
+          <p v-else class="form-hint">{{ group.empty }}</p>
+          <MigrationConfigurationEditor v-if="group.role === 'primary' && migrationDatabasePrefix" :form="templateForm.migration" :database-prefix="migrationDatabasePrefix" />
         </div>
       </section>
       <section id="template-network" v-show="activeTemplateSection === 'network'" class="editor-section">
@@ -458,7 +456,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
       </section>
     </form></div><div class="modal-actions editor-actions"><span class="editor-save-hint">保存后需发布或滚动重启以生效</span><button type="button" class="btn" :disabled="saving" @click="closeTemplateEditor">取消</button><button form="template-editor-form" class="btn btn-primary" :disabled="saving">{{ saving ? '保存中...' : '保存模板' }}</button></div></div></div></Teleport>
     <!-- These overlays share the template editor's z-index and must follow it in the teleport target. -->
-    <ApplicationDatabaseProvisionDialog :open="Boolean(databaseProvisionTemplate) && !databaseProvisionTaskID" :application="application" :template="databaseProvisionTemplate" :binding="databaseProvisionBinding" :structure-binding-prefix="migrationDatabasePrefix" :pendingTaskID="databaseProvisionTemplate && Number(databaseProvisionTemplate.id) === databaseProvisionPendingTemplateID ? databaseProvisionPendingTaskID : null" @close="closeDatabaseProvisionDialog" @created="databaseProvisionCreated" @view-task="openDatabaseProvisionTask" />
+    <ApplicationDatabaseProvisionDialog :open="Boolean(databaseProvisionTemplate) && !databaseProvisionTaskID" :application="application" :template="databaseProvisionTemplate" :binding="databaseProvisionBinding" :binding-role="databaseProvisionRole" :pendingTaskID="databaseProvisionTemplate && Number(databaseProvisionTemplate.id) === databaseProvisionPendingTemplateID ? databaseProvisionPendingTaskID : null" @close="closeDatabaseProvisionDialog" @created="databaseProvisionCreated" @view-task="openDatabaseProvisionTask" />
     <DatabaseTaskDialog :open="Boolean(databaseProvisionTaskID)" :taskID="databaseProvisionTaskID" :return-to-provision="Boolean(databaseProvisionTemplate)" :return-to-bindings="!databaseProvisionTemplate" :resources="[]" :clusters="[]" @close="closeDatabaseProvisionTask" />
     <BaseModal :open="Boolean(pendingDatabaseUnbind)" title="解绑数据库连接" size="small" teleport @close="!saving && (pendingDatabaseUnbind = null)">
       <p>解除 {{ pendingDatabaseUnbind?.name || pendingDatabaseUnbind?.prefix }} 的模板关联。数据库、账号及数据会保留，下次发布或滚动重启后移除连接变量。</p>
@@ -634,6 +632,7 @@ const templateEditorFormElement = ref(null)
 const editingTemplate = ref(null)
 const databaseProvisionTemplate = ref(null)
 const databaseProvisionBinding = ref(null)
+const databaseProvisionRole = ref('primary')
 const pendingDatabaseUnbind = ref(null)
 const checkingDatabase = ref(false)
 const revealedDatabasePrefix = ref('')
@@ -695,10 +694,17 @@ const templateDependencies = computed(() => templates.value.flatMap(template => 
   return { id: `${template.id}-${index}`, template: template.name, type: mount.source_type === 'secret' ? 'Secret' : 'ConfigMap', name: mount.source_name, key: mount.key, path: mount.mount_path, ready: !!resource && (resource.keys || []).includes(mount.key) }
 })))
 const templateDatabaseBindings = computed(() => editingTemplate.value?.database_bindings || (editingTemplate.value?.database_binding ? [{ ...editingTemplate.value.database_binding, instance_name: editingTemplate.value.database_instance_name }] : []))
+const primaryDatabaseBinding = computed(() => {
+  const bindings = templateDatabaseBindings.value
+  return bindings.find(binding => binding.role === 'primary') || bindings.find(binding => !binding.role && bindings.length === 1) || null
+})
+const templateDatabaseGroups = computed(() => [
+  { role: 'primary', label: '主数据库', bindings: primaryDatabaseBinding.value ? [primaryDatabaseBinding.value] : [], action: primaryDatabaseBinding.value ? '更换主数据库' : '绑定主数据库', empty: '尚未绑定主数据库' },
+  { role: 'additional', label: '附加数据库', bindings: templateDatabaseBindings.value.filter(binding => binding !== primaryDatabaseBinding.value), action: '新增附加数据库', empty: '尚未绑定附加数据库' },
+])
 const migrationDatabasePrefix = computed(() => {
-  const dedicated = templateDatabaseBindings.value.find(binding => binding.migration_username)
   const saved = editingTemplate.value?.spec?.migration
-  return dedicated?.prefix || (saved?.enabled ? saved.database_prefix : '')
+  return primaryDatabaseBinding.value?.prefix || (saved?.enabled ? saved.database_prefix : '')
 })
 const healthProbes = [
   { key: 'readiness', label: '就绪检查' },
@@ -1050,7 +1056,7 @@ async function confirmDatabaseUnbind() {
   } finally { saving.value = false }
 }
 
-async function saveTemplateAndOpenDatabaseBinding(binding = null) {
+async function saveTemplateAndOpenDatabaseBinding(role, binding = null) {
   if (saving.value) return
   if (editingTemplate.value?.id && Number(editingTemplate.value.id) === databaseProvisionPendingTemplateID.value) {
     databaseProvisionTemplate.value = editingTemplate.value
@@ -1076,6 +1082,7 @@ async function saveTemplateAndOpenDatabaseBinding(binding = null) {
     templateForm.value = formFromTemplate(template)
     activeTemplateSection.value = 'migration'
     databaseProvisionBinding.value = binding
+    databaseProvisionRole.value = role
     databaseProvisionTemplate.value = template
   } catch (error) {
     mutationError.value = error.message || '保存模板或打开数据库绑定失败'

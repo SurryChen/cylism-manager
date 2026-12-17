@@ -74,10 +74,24 @@ describe('application database provisioning', () => {
   })
 
   it('omits the structure operation for an additional runtime connection', async () => {
-    const wrapper = render({ structureBindingPrefix: 'DATABASE' })
+    const wrapper = render({ bindingRole: 'additional' })
     await flushPromises()
-    expect(wrapper.text()).not.toContain('将此连接用于结构变更')
+    expect(wrapper.text()).not.toContain('配置独立迁移账号')
     expect(wrapper.get('select[aria-label="运行账号权限"]').findAll('option').map(option => option.element.value)).toEqual(['read_only', 'read_write'])
+  })
+
+  it('uses the primary database path without an additional database permission selector', async () => {
+    const wrapper = render({ bindingRole: 'primary' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('配置独立迁移账号')
+    expect(wrapper.find('select[aria-label="运行账号权限"]').exists()).toBe(false)
+    await wrapper.get('[placeholder="例如 应用自有库"]').setValue('应用库')
+    await wrapper.get('[placeholder="例如 DATABASE"]').setValue('APP_MAIN')
+    await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
+    await flushPromises()
+    const [payload] = api.createDatabaseOperation.mock.calls[0]
+    expect(payload).toMatchObject({ binding_role: 'primary', prefix: 'APP_MAIN' })
+    expect(payload).not.toHaveProperty('access_mode')
   })
 
   it('uses an existing migrated schema without renaming or dropping its data', async () => {

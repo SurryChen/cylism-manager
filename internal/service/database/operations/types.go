@@ -30,6 +30,7 @@ type SwitchConnection struct {
 }
 
 type Request struct {
+	BindingRole                 string             `json:"binding_role,omitempty"`
 	GrantMissingPrivileges      bool               `json:"grant_missing_privileges,omitempty"`
 	BindingID                   uint               `json:"binding_id,omitempty"`
 	Name                        string             `json:"name,omitempty"`
@@ -91,6 +92,7 @@ type jobInput struct {
 }
 
 type provisionInput struct {
+	BindingRole                 string   `json:"binding_role,omitempty"`
 	GrantMissingPrivileges      bool     `json:"grant_missing_privileges,omitempty"`
 	BindingID                   uint     `json:"binding_id,omitempty"`
 	Name                        string   `json:"name,omitempty"`

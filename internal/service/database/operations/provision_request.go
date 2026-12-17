@@ -11,6 +11,7 @@ import (
 
 	"github.com/cylism/cylism-manager/internal/model"
 	"github.com/cylism/cylism-manager/internal/security"
+	application "github.com/cylism/cylism-manager/internal/service/application"
 	"gorm.io/gorm"
 )
 
@@ -24,10 +25,22 @@ func validateProvisionRequest(req *Request) error {
 		}
 		return nil
 	}
+	if req.BindingRole != "" && req.BindingRole != model.DatabaseBindingPrimary && req.BindingRole != model.DatabaseBindingAdditional {
+		return fmt.Errorf("请选择主数据库或附加数据库")
+	}
 	req.Name = strings.TrimSpace(req.Name)
+	if req.BindingRole != "" && (req.Name == "" || len([]rune(req.Name)) > 128) {
+		return fmt.Errorf("请填写连接名称，最多 128 个字符")
+	}
+	if req.BindingRole == model.DatabaseBindingPrimary && req.AccessMode != "" {
+		return fmt.Errorf("主数据库权限由已有账号或新建主库账号决定")
+	}
+	if req.BindingRole == model.DatabaseBindingAdditional && (req.AccessMode == "" || req.MigrationUsername != "") {
+		return fmt.Errorf("附加数据库只支持只读或运行读写权限")
+	}
 	req.Prefix = strings.ToUpper(strings.TrimSpace(req.Prefix))
 	if req.AccessMode == "" {
-		if req.Prefix == "" {
+		if req.Prefix == "" && req.BindingRole != model.DatabaseBindingAdditional {
 			req.Prefix = "DATABASE"
 		}
 		if len(req.Tables) != 0 || req.AllowDelete {
@@ -103,7 +116,7 @@ func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Reques
 			return nil, nil, 0, 0, fmt.Errorf("连接的变量前缀已固定，请使用新增绑定")
 		}
 	} else if err := query.Where("prefix = ?", req.Prefix).First(&existing).Error; err == nil {
-		if req.AccessMode != "" {
+		if req.BindingRole != "" || req.AccessMode != "" {
 			return nil, nil, 0, 0, fmt.Errorf("变量前缀 %s 已绑定", req.Prefix)
 		}
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -115,32 +128,41 @@ func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Reques
 	if req.CheckOnly {
 		req.Prefix = existing.Prefix
 	}
-	useForMigration, err := migrationUsesProvisionAccount(template.Spec, req.Prefix)
-	if err != nil {
-		return nil, nil, 0, 0, err
+	var spec application.ReleaseSpec
+	if err := json.Unmarshal([]byte(template.Spec), &spec); err != nil {
+		return nil, nil, 0, 0, fmt.Errorf("读取上线模板配置失败")
 	}
+	migrationEnabled := spec.Migration != nil && spec.Migration.Enabled
+	useForMigration := migrationEnabled && spec.Migration.DatabasePrefix == req.Prefix
 	if !req.CheckOnly && req.TemplateRevision != 0 && template.Revision != req.TemplateRevision {
 		return nil, nil, 0, 0, fmt.Errorf("上线模板已更新，请重新打开后再保存数据库连接")
 	}
+	role, err := resolveBindingRole(tx, template.ID, existing, req.BindingRole, req.MigrationUsername != "" || useForMigration)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+	req.BindingRole = role
 	if !req.CheckOnly {
-		if req.AccessMode == "" {
-			modernBinding := existing.ID != 0 && existing.AccessMode != "" && existing.AccessMode != "legacy"
-			if modernBinding || req.MigrationUsername != "" {
-				return nil, nil, 0, 0, fmt.Errorf("请明确选择此连接的只读或运行读写权限")
-			}
-			sameLegacyAccount := existing.ID != 0 && req.UseExistingAccount && existing.InstanceID == target.ID &&
-				req.DatabaseName == existing.DatabaseName && req.DatabaseUser == existing.Username
-			if !useForMigration && !sameLegacyAccount {
-				if existing.ID != 0 && req.Name != "" {
-					return nil, nil, 0, 0, fmt.Errorf("更换连接时请选择只读或运行读写权限")
-				}
-				req.AccessMode = "read_write"
-				if req.DatabaseUser == "" {
-					_, req.DatabaseUser, _ = databaseNamesForFlow(app.Name)
-				}
-			}
+		if role == model.DatabaseBindingPrimary && migrationEnabled && !useForMigration {
+			return nil, nil, 0, 0, fmt.Errorf("当前发布前迁移使用 %s，请使用同一前缀绑定主数据库，或先关闭这项迁移", spec.Migration.DatabasePrefix)
 		}
-		if err := validateMigrationBindingChange(tx, template, existing, req.Prefix, req.MigrationUsername); err != nil {
+		if role == model.DatabaseBindingPrimary && req.AccessMode == "" && existing.ID != 0 &&
+			existing.AccessMode != "" && existing.AccessMode != "legacy" && req.UseExistingAccount &&
+			req.DatabaseName == existing.DatabaseName && req.DatabaseUser == existing.Username && target.ID == existing.InstanceID {
+			req.AccessMode, req.Tables, req.AllowDelete = existing.AccessMode, existing.Tables, existing.AllowDelete
+		}
+		if role == model.DatabaseBindingPrimary && req.AccessMode == "" && req.MigrationUsername != "" &&
+			!(existing.ID != 0 && req.UseExistingAccount && req.DatabaseName == existing.DatabaseName &&
+				req.DatabaseUser == existing.Username && target.ID == existing.InstanceID) {
+			req.AccessMode, req.AllowDelete = "read_write", true
+		}
+		if role == model.DatabaseBindingAdditional && req.AccessMode == "" {
+			if req.Name != "" {
+				return nil, nil, 0, 0, fmt.Errorf("请选择附加数据库的只读或运行读写权限")
+			}
+			req.AccessMode = "read_write"
+		}
+		if err := validateMigrationBindingChange(template, existing, req.Prefix, req.MigrationUsername); err != nil {
 			return nil, nil, 0, 0, err
 		}
 		if err := validateBindingVariables(template.Spec, req.Prefix, existing, req.TLS); err != nil {
@@ -156,7 +178,10 @@ func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Reques
 		return nil, nil, 0, 0, err
 	}
 	provision.AppHost, provision.AppPort = host, port
-	provision.CheckMigrationPrivileges = useForMigration && provision.AccessMode == "" && provision.MigrationUsername == ""
+	provision.CheckMigrationPrivileges = role == model.DatabaseBindingPrimary && provision.AccessMode == "" && provision.MigrationUsername == "" && (useForMigration || existing.ID == 0 || existing.InstanceID != target.ID || existing.DatabaseName != provision.DatabaseName || existing.Username != provision.Username)
+	if useForMigration && role != model.DatabaseBindingPrimary {
+		return nil, nil, 0, 0, fmt.Errorf("发布前迁移只能使用主数据库")
+	}
 	if useForMigration && provision.AccessMode != "" && provision.MigrationUsername == "" {
 		return nil, nil, 0, 0, fmt.Errorf("此连接用于发布迁移，请配置独立迁移账号")
 	}
@@ -172,7 +197,7 @@ func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Reques
 }
 
 func (s *Service) provisionCredentials(tx *gorm.DB, req *Request, appName string, template model.ApplicationDeploymentTemplate, existing model.DatabaseBinding, instanceID uint) (*provisionInput, error) {
-	p := &provisionInput{BindingID: existing.ID, ApplicationID: req.ApplicationID, TemplateID: template.ID, Prefix: req.Prefix, Name: req.Name, AccessMode: req.AccessMode,
+	p := &provisionInput{BindingRole: req.BindingRole, BindingID: existing.ID, ApplicationID: req.ApplicationID, TemplateID: template.ID, Prefix: req.Prefix, Name: req.Name, AccessMode: req.AccessMode,
 		Tables: req.Tables, AllowDelete: req.AllowDelete, TLS: req.TLS, DatabaseName: req.DatabaseName, Username: req.DatabaseUser, Password: req.DatabasePassword,
 		UseExistingDatabase: req.UseExistingDatabase, RequireExistingDatabase: req.UseExistingDatabase, UseExistingAccount: req.UseExistingAccount, GrantMissingPrivileges: req.GrantMissingPrivileges,
 		MigrationUsername: req.MigrationUsername, MigrationPassword: req.MigrationPassword, UseExistingMigrationAccount: req.UseExistingMigrationAccount, CheckOnly: req.CheckOnly}
@@ -183,7 +208,9 @@ func (s *Service) provisionCredentials(tx *gorm.DB, req *Request, appName string
 		}
 		p.GrantMissingPrivileges = false
 		p.DatabaseName, p.Username, p.Password, p.UseExistingAccount = existing.DatabaseName, existing.Username, "", true
-		p.MigrationUsername, p.MigrationPassword, p.UseExistingMigrationAccount = existing.MigrationUsername, "", true
+		if p.BindingRole == model.DatabaseBindingPrimary {
+			p.MigrationUsername, p.MigrationPassword, p.UseExistingMigrationAccount = existing.MigrationUsername, "", true
+		}
 	}
 	if p.DatabaseName == "" || p.Username == "" {
 		name, username, err := databaseNamesForFlow(appName)

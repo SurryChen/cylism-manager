@@ -410,13 +410,13 @@ func (s *Store) GetApplicationDeploymentTemplate(applicationID, templateID uint)
 
 func (s *Store) GetDatabaseBindingForTemplate(templateID uint) (*model.DatabaseBinding, error) {
 	var binding model.DatabaseBinding
-	err := s.db.Where("template_id = ?", templateID).Order("CASE WHEN prefix = 'DATABASE' THEN 0 ELSE 1 END, id").First(&binding).Error
+	err := s.db.Where("template_id = ?", templateID).Order("CASE WHEN role = 'primary' THEN 0 WHEN prefix = 'DATABASE' THEN 1 ELSE 2 END, id").First(&binding).Error
 	return &binding, err
 }
 
 func (s *Store) ListDatabaseBindingsForTemplate(templateID uint) ([]model.DatabaseBinding, error) {
 	var bindings []model.DatabaseBinding
-	err := s.db.Where("template_id = ?", templateID).Order("CASE WHEN prefix = 'DATABASE' THEN 0 ELSE 1 END, prefix").Find(&bindings).Error
+	err := s.db.Where("template_id = ?", templateID).Order("CASE WHEN role = 'primary' THEN 0 WHEN prefix = 'DATABASE' THEN 1 ELSE 2 END, prefix").Find(&bindings).Error
 	return bindings, err
 }
 

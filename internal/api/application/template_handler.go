@@ -91,7 +91,7 @@ func (h *ApplicationHandler) loadTemplateDatabaseBindings(info *deploymentTempla
 		return err
 	}
 	for _, binding := range bindings {
-		entry := databaseBindingInfo{DatabaseBinding: binding, UsedForMigration: info.Spec.Migration != nil && info.Spec.Migration.Enabled && info.Spec.Migration.DatabasePrefix == binding.Prefix}
+		entry := databaseBindingInfo{DatabaseBinding: binding, UsedForMigration: binding.Role == model.DatabaseBindingPrimary && info.Spec.Migration != nil && info.Spec.Migration.Enabled && info.Spec.Migration.DatabasePrefix == binding.Prefix}
 		instance, err := h.applications.GetDatabaseInstance(binding.InstanceID)
 		if err == nil {
 			entry.InstanceName = instance.Name
@@ -99,7 +99,7 @@ func (h *ApplicationHandler) loadTemplateDatabaseBindings(info *deploymentTempla
 			return err
 		}
 		info.DatabaseBindings = append(info.DatabaseBindings, entry)
-		if info.DatabaseBinding == nil || binding.Prefix == "DATABASE" {
+		if info.DatabaseBinding == nil || binding.Role == model.DatabaseBindingPrimary {
 			info.DatabaseBinding = &entry.DatabaseBinding
 			info.DatabaseInstanceName = entry.InstanceName
 		}
@@ -349,41 +349,36 @@ func validateBoundDatabaseTemplates(current *model.ApplicationDeploymentTemplate
 		return nil
 	}
 	next.Migration.DatabaseBindingID = 0
-	dedicated, err := applicationservice.DedicatedMigrationBinding(bindings)
-	if err != nil {
-		return err
-	}
-	if dedicated != nil {
-		if next.Migration.DatabasePrefix != "" && next.Migration.DatabasePrefix != dedicated.Prefix {
-			return fmt.Errorf("发布前迁移只能使用结构变更连接 %s", dedicated.Prefix)
+	primary := applicationservice.PrimaryDatabaseBinding(bindings)
+	if primary != nil {
+		if next.Migration.DatabasePrefix != "" && next.Migration.DatabasePrefix != primary.Prefix {
+			return fmt.Errorf("发布前迁移只能使用主数据库 %s", primary.Prefix)
 		}
-		next.Migration.DatabasePrefix = dedicated.Prefix
-		next.Migration.DatabaseBindingID = dedicated.ID
+		if primary.MigrationUsername == "" && primary.AccessMode != "" && primary.AccessMode != "legacy" {
+			return fmt.Errorf("请先为主数据库 %s 配置独立迁移账号", primary.Prefix)
+		}
+		next.Migration.DatabasePrefix = primary.Prefix
+		next.Migration.DatabaseBindingID = primary.ID
 		return nil
 	}
 	var previous applicationservice.ReleaseSpec
 	if err := json.Unmarshal([]byte(current.Spec), &previous); err != nil {
 		return err
 	}
-	if previous.Migration != nil && previous.Migration.Enabled {
+	if previous.Migration != nil && previous.Migration.Enabled && previous.Migration.DatabaseBindingID == 0 {
 		if len(bindings) == 0 {
 			return nil
 		}
 		if previous.Migration.DatabasePrefix == next.Migration.DatabasePrefix {
 			for _, binding := range bindings {
-				if binding.Prefix != next.Migration.DatabasePrefix {
-					continue
+				if binding.Prefix == next.Migration.DatabasePrefix {
+					return fmt.Errorf("发布前迁移只能使用主数据库")
 				}
-				if binding.AccessMode != "" && binding.AccessMode != "legacy" {
-					return fmt.Errorf("请先为迁移连接 %s 配置独立迁移账号", binding.Prefix)
-				}
-				next.Migration.DatabaseBindingID = binding.ID
-				break
 			}
 			return nil
 		}
 	}
-	return fmt.Errorf("请先为一条数据库连接配置独立迁移账号")
+	return fmt.Errorf("请先绑定主数据库")
 }
 
 func containsString(values []string, target string) bool {

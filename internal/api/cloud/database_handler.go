@@ -534,7 +534,7 @@ func (h *DatabaseHandler) ListBindings(c *gin.Context) {
 		var template model.ApplicationDeploymentTemplate
 		_ = h.store.DB().First(&app, binding.ApplicationID).Error
 		_ = h.store.DB().First(&template, binding.TemplateID).Error
-		views = append(views, gin.H{"id": binding.ID, "instance_id": binding.InstanceID, "application_id": binding.ApplicationID, "application_name": app.Name, "template_id": binding.TemplateID, "template_name": template.Name, "prefix": binding.Prefix, "database_name": binding.DatabaseName, "username": binding.Username, "access_mode": binding.AccessMode, "tables": binding.Tables, "allow_delete": binding.AllowDelete, "migration_username": binding.MigrationUsername})
+		views = append(views, gin.H{"role": binding.Role, "id": binding.ID, "instance_id": binding.InstanceID, "application_id": binding.ApplicationID, "application_name": app.Name, "template_id": binding.TemplateID, "template_name": template.Name, "prefix": binding.Prefix, "database_name": binding.DatabaseName, "username": binding.Username, "access_mode": binding.AccessMode, "tables": binding.Tables, "allow_delete": binding.AllowDelete, "migration_username": binding.MigrationUsername})
 	}
 	apiShared.Success(c, views)
 }
@@ -603,7 +603,7 @@ func (h *DatabaseHandler) Bind(c *gin.Context) {
 				return fmt.Errorf("请在上线模板中新增连接并选择只读或运行读写权限")
 			}
 		}
-		if existing.ID != 0 && (existing.InstanceID != current.ID || existing.MigrationUsername != "" || existing.AccessMode != "" && existing.AccessMode != "legacy") {
+		if existing.ID != 0 && (existing.Role == model.DatabaseBindingAdditional || existing.InstanceID != current.ID || existing.MigrationUsername != "" || existing.AccessMode != "" && existing.AccessMode != "legacy") {
 			return fmt.Errorf("前缀 %s 已绑定，请在上线模板中编辑该连接", req.Prefix)
 		}
 		var spec applicationservice.ReleaseSpec
@@ -664,7 +664,7 @@ func (h *DatabaseHandler) Bind(c *gin.Context) {
 		if err := tx.Save(&template).Error; err != nil {
 			return err
 		}
-		binding := model.DatabaseBinding{ID: existing.ID, InstanceID: item.ID, TemplateID: template.ID, ApplicationID: app.ID, Prefix: req.Prefix, DatabaseName: current.DatabaseName, Username: current.Username}
+		binding := model.DatabaseBinding{Role: model.DatabaseBindingPrimary, ID: existing.ID, InstanceID: item.ID, TemplateID: template.ID, ApplicationID: app.ID, Prefix: req.Prefix, DatabaseName: current.DatabaseName, Username: current.Username}
 		if existing.ID != 0 {
 			binding.CreatedAt = existing.CreatedAt
 		}

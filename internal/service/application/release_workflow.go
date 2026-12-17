@@ -120,41 +120,40 @@ func (w *ReleaseWorkflow) prepareMigrationBinding(templateID uint, spec *Release
 	if err != nil {
 		return fmt.Errorf("读取迁移数据库绑定失败: %w", err)
 	}
-	dedicated, err := DedicatedMigrationBinding(bindings)
-	if err != nil {
-		return err
-	}
+	primary := PrimaryDatabaseBinding(bindings)
 	prefix := spec.Migration.DatabasePrefix
-	if dedicated != nil && (dedicated.Prefix != prefix || (spec.Migration.DatabaseBindingID != 0 && spec.Migration.DatabaseBindingID != dedicated.ID)) {
-		return fmt.Errorf("迁移只能使用结构变更连接 %s，请核对上线模板后重新发布", dedicated.Prefix)
-	}
-	for _, binding := range bindings {
-		if binding.Prefix != prefix || (spec.Migration.DatabaseBindingID != 0 && spec.Migration.DatabaseBindingID != binding.ID) {
-			continue
-		}
-		if binding.EncryptedMigrationPassword == "" {
-			if binding.MigrationUsername != "" || binding.AccessMode != "" && binding.AccessMode != "legacy" {
-				return fmt.Errorf("迁移连接 %s 缺少独立迁移账号", prefix)
+	if primary == nil {
+		// Preserve historical manually configured migration connections.
+		if spec.Migration.DatabaseBindingID == 0 {
+			for _, binding := range bindings {
+				if binding.Prefix == prefix {
+					return fmt.Errorf("发布前迁移只能使用主数据库")
+				}
 			}
 			return nil
 		}
-		if spec.Config[prefix+"_NAME"] != binding.DatabaseName || spec.Config[prefix+"_USER"] != binding.Username {
-			return fmt.Errorf("迁移连接 %s 已变更，请从当前上线模板重新发布", prefix)
+		return fmt.Errorf("发布前迁移需要绑定主数据库")
+	}
+	if prefix != primary.Prefix || (spec.Migration.DatabaseBindingID != 0 && spec.Migration.DatabaseBindingID != primary.ID) {
+		return fmt.Errorf("发布前迁移只能使用主数据库 %s", primary.Prefix)
+	}
+	if primary.EncryptedMigrationPassword == "" {
+		if primary.MigrationUsername != "" || primary.AccessMode != "" && primary.AccessMode != "legacy" {
+			return fmt.Errorf("主数据库 %s 缺少独立迁移账号", prefix)
 		}
-		password, err := security.Decrypt(w.encKey, binding.EncryptedMigrationPassword)
-		if err != nil || password == "" || binding.MigrationUsername == "" {
-			return fmt.Errorf("读取独立迁移账号凭据失败")
-		}
-		migration := *spec.Migration
-		migration.DatabaseBindingID = binding.ID
-		spec.Migration = &migration
-		spec.MigrationCredentials = &migrationCredentials{username: binding.MigrationUsername, password: password}
 		return nil
 	}
-	if spec.Migration.DatabaseBindingID != 0 {
-		return fmt.Errorf("迁移连接 %s 尚未绑定数据库", prefix)
+	if spec.Config[prefix+"_NAME"] != primary.DatabaseName || spec.Config[prefix+"_USER"] != primary.Username {
+		return fmt.Errorf("主数据库 %s 已变更，请从当前上线模板重新发布", prefix)
 	}
-	// Previously saved templates can use manually supplied connection variables.
+	password, err := security.Decrypt(w.encKey, primary.EncryptedMigrationPassword)
+	if err != nil || password == "" || primary.MigrationUsername == "" {
+		return fmt.Errorf("读取独立迁移账号凭据失败")
+	}
+	migration := *spec.Migration
+	migration.DatabaseBindingID = primary.ID
+	spec.Migration = &migration
+	spec.MigrationCredentials = &migrationCredentials{username: primary.MigrationUsername, password: password}
 	return nil
 }
 

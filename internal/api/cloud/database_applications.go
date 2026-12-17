@@ -24,6 +24,7 @@ type databaseApplicationView struct {
 	TemplateName    string   `json:"template_name"`
 	DatabaseName    string   `json:"database_name"`
 	Username        string   `json:"username"`
+	Role            string   `json:"role,omitempty"`
 	Prefix          string   `json:"prefix"`
 	AccessMode      string   `json:"access_mode,omitempty"`
 	Tables          []string `json:"tables,omitempty"`
@@ -121,7 +122,7 @@ func (h *DatabaseHandler) ListApplications(c *gin.Context) {
 		for _, binding := range byTemplate[template.ID] {
 			key := binding.DatabaseName + "\x00" + binding.Username
 			rows[key] = len(items)
-			items = append(items, databaseApplicationView{ApplicationID: app.ID, ApplicationName: app.Name, TemplateID: template.ID, TemplateName: template.Name, DatabaseName: binding.DatabaseName, Username: binding.Username, Prefix: binding.Prefix, AccessMode: binding.AccessMode, Tables: binding.Tables, AllowDelete: binding.AllowDelete, BindingID: binding.ID, Sources: []string{"平台绑定"}})
+			items = append(items, databaseApplicationView{ApplicationID: app.ID, ApplicationName: app.Name, TemplateID: template.ID, TemplateName: template.Name, DatabaseName: binding.DatabaseName, Username: binding.Username, Role: binding.Role, Prefix: binding.Prefix, AccessMode: binding.AccessMode, Tables: binding.Tables, AllowDelete: binding.AllowDelete, BindingID: binding.ID, Sources: []string{"平台绑定"}})
 		}
 		var spec application.ReleaseSpec
 		if json.Unmarshal([]byte(template.Spec), &spec) != nil {
