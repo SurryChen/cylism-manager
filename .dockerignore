@@ -1,7 +1,18 @@
 # Local source-control and air-gap delivery artifacts are not application inputs.
 .git/
+.github/
+.venv-docs/
 .k3s-offline/
 v1.36.3+k3s1.zip
+docs/
+previews/
+openspec/
+charts/
+k8s/
+scripts/
+Makefile
+AGENTS.md
+*.md
 
 # Generated and local runtime files.
 bin/
