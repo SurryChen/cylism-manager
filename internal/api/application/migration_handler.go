@@ -78,6 +78,8 @@ type migrationView struct {
 	Preflight           *model.MigrationPreflight         `json:"preflight,omitempty"`
 	SourceResources     []model.MigrationResourceIdentity `json:"source_resources"`
 	Actions             []string                          `json:"actions"`
+	Logs                []model.ApplicationMigrationEvent `json:"logs"`
+	TargetReady         bool                              `json:"target_ready"`
 }
 
 type migrationPlanContext struct {
@@ -170,7 +172,7 @@ func (h *ApplicationHandler) ApplicationMigrationOptions(c *gin.Context) {
 	}
 	views := make([]migrationView, 0, len(history))
 	for i := range history {
-		views = append(views, migrationViewFromModel(&history[i]))
+		views = append(views, h.loadMigrationView(&history[i]))
 	}
 	source := gin.H{
 		"application_id": app.ID, "application_name": app.Name, "workload_kind": app.WorkloadKind,
@@ -184,7 +186,10 @@ func (h *ApplicationHandler) ApplicationMigrationOptions(c *gin.Context) {
 	}
 	var activeView interface{}
 	if active != nil {
-		view := migrationViewFromModel(active)
+		view := h.loadMigrationView(active)
+		if active.Status == model.MigrationStatusActive && active.Phase == model.NamespaceMoveStarting {
+			view.TargetReady, _ = h.probeMigrationTargetReady(c.Request.Context(), active)
+		}
 		activeView = &view
 	}
 	apiShared.Success(c, gin.H{
@@ -273,7 +278,7 @@ func (h *ApplicationHandler) CreateApplicationMigration(c *gin.Context) {
 		h.writeMigrationError(c, err)
 		return
 	}
-	view := migrationViewFromModel(task)
+	view := h.loadMigrationView(task)
 	apiShared.Success(c, view)
 }
 
@@ -289,7 +294,7 @@ func (h *ApplicationHandler) ListApplicationMigrations(c *gin.Context) {
 	}
 	views := make([]migrationView, 0, len(migrations))
 	for i := range migrations {
-		views = append(views, migrationViewFromModel(&migrations[i]))
+		views = append(views, h.loadMigrationView(&migrations[i]))
 	}
 	apiShared.Success(c, views)
 }
@@ -303,7 +308,11 @@ func (h *ApplicationHandler) GetApplicationMigration(c *gin.Context) {
 	if !ok {
 		return
 	}
-	apiShared.Success(c, migrationViewFromModel(task))
+	view := h.loadMigrationView(task)
+	if task.Status == model.MigrationStatusActive && task.Phase == model.NamespaceMoveStarting && !view.Running {
+		view.TargetReady, _ = h.probeMigrationTargetReady(c.Request.Context(), task)
+	}
+	apiShared.Success(c, view)
 }
 
 func (h *ApplicationHandler) PrepareApplicationMigration(c *gin.Context) {
@@ -316,7 +325,7 @@ func (h *ApplicationHandler) PrepareApplicationMigration(c *gin.Context) {
 		return
 	}
 	if task.Phase == model.NamespaceMovePrepared {
-		apiShared.Success(c, migrationViewFromModel(task))
+		apiShared.Success(c, h.loadMigrationView(task))
 		return
 	}
 	if task.Phase != model.NamespaceMovePreparing {
@@ -345,6 +354,7 @@ func (h *ApplicationHandler) PrepareApplicationMigration(c *gin.Context) {
 	}
 	workerTask := *task
 	ctx := context.WithoutCancel(c.Request.Context())
+	_ = h.applications.AddApplicationMigrationEvent(task.ID, model.NamespaceMovePreparing, "info", "开始预配目标环境：复制配置与密钥、准备证书并创建目标工作负载")
 	if !launchMigrationWorker(app.ID, func() {
 		runCtx, cancel := context.WithTimeout(ctx, 35*time.Minute)
 		defer cancel()
@@ -362,7 +372,7 @@ func (h *ApplicationHandler) PrepareApplicationMigration(c *gin.Context) {
 		apiShared.Conflict(c, "迁移操作正在执行")
 		return
 	}
-	view := migrationViewFromModel(task)
+	view := h.loadMigrationView(task)
 	view.Running = true
 	apiShared.Success(c, view)
 }
@@ -414,7 +424,7 @@ func (h *ApplicationHandler) StartApplicationMigration(c *gin.Context) {
 		apiShared.Conflict(c, "迁移操作正在执行")
 		return
 	}
-	view := migrationViewFromModel(task)
+	view := h.loadMigrationView(task)
 	view.Running = true
 	apiShared.Success(c, view)
 }
@@ -536,7 +546,7 @@ func (h *ApplicationHandler) SwitchApplicationMigration(c *gin.Context) {
 		apiShared.Conflict(c, "迁移操作正在执行")
 		return
 	}
-	view := migrationViewFromModel(task)
+	view := h.loadMigrationView(task)
 	view.Running = true
 	apiShared.Success(c, view)
 }
@@ -606,7 +616,7 @@ func (h *ApplicationHandler) AdoptApplicationMigration(c *gin.Context) {
 		h.writeMigrationError(c, err)
 		return
 	}
-	view := migrationViewFromModel(updated)
+	view := h.loadMigrationView(updated)
 	apiShared.Success(c, gin.H{
 		"adopted": true, "project_id": updated.TargetProjectID, "environment_id": updated.TargetEnvironmentID,
 		"migration": view,
@@ -664,7 +674,7 @@ func (h *ApplicationHandler) RestoreApplicationMigration(c *gin.Context) {
 		apiShared.Conflict(c, "迁移操作正在执行")
 		return
 	}
-	view := migrationViewFromModel(task)
+	view := h.loadMigrationView(task)
 	view.Running = true
 	apiShared.Success(c, view)
 }
@@ -722,7 +732,7 @@ func (h *ApplicationHandler) CancelApplicationMigration(c *gin.Context) {
 		apiShared.Conflict(c, "迁移操作正在执行")
 		return
 	}
-	view := migrationViewFromModel(task)
+	view := h.loadMigrationView(task)
 	view.Running = true
 	apiShared.Success(c, view)
 }
@@ -832,7 +842,7 @@ func (h *ApplicationHandler) CleanupApplicationMigration(c *gin.Context) {
 		h.writeMigrationError(c, err)
 		return
 	}
-	view := migrationViewFromModel(task)
+	view := h.loadMigrationView(task)
 	apiShared.Success(c, gin.H{"items": results, "migration": view, "cleanup_status": status, "deletable": deleted})
 }
 
@@ -946,6 +956,33 @@ func (h *ApplicationHandler) loadMigrationRuntime(app *model.Application, task *
 		runtime.CertificatesBySecret[secret] = certificate
 	}
 	return &plan, runtime, certificates, nil
+}
+
+// probeMigrationTargetReady reports whether the target workload and Service
+// are ready for route switching. It is read-only and used when rendering a
+// migration stuck in the starting phase.
+func (h *ApplicationHandler) probeMigrationTargetReady(ctx context.Context, task *model.ApplicationMigration) (bool, error) {
+	app, err := h.queries.GetApplication(task.ApplicationID)
+	if err != nil {
+		return false, err
+	}
+	plan, runtime, _, err := h.loadMigrationRuntime(app, task)
+	if err != nil {
+		return false, err
+	}
+	scoped, err := h.forCluster(ctx, task.TargetClusterID)
+	if err != nil {
+		return false, err
+	}
+	if scoped.kubernetes == nil || !scoped.kubernetes.KubernetesAvailable() {
+		return false, fmt.Errorf("目标集群未连接")
+	}
+	mover, ok := migrationMoverFrom(scoped.kubernetes)
+	if !ok {
+		return false, fmt.Errorf("当前集群不支持运行迁移")
+	}
+	marker := strconv.FormatUint(uint64(task.ID), 10)
+	return mover.CheckApplicationNamespaceTargetReady(ctx, runtime, plan, marker)
 }
 
 func (h *ApplicationHandler) migrationCertificates(app *model.Application) (map[string]string, error) {
@@ -1260,7 +1297,13 @@ func migrationPreflightToken(app *model.Application, target *model.Environment, 
 	return hex.EncodeToString(sum[:])
 }
 
-func migrationViewFromModel(task *model.ApplicationMigration) migrationView {
+func (h *ApplicationHandler) loadMigrationView(task *model.ApplicationMigration) migrationView {
+	events, _ := h.applications.ListApplicationMigrationEvents(task.ID)
+	view := migrationViewFromModel(task, events)
+	return view
+}
+
+func migrationViewFromModel(task *model.ApplicationMigration, events []model.ApplicationMigrationEvent) migrationView {
 	view := migrationView{
 		ID: task.ID, ApplicationID: task.ApplicationID, Mode: task.Mode, Phase: task.Phase, Status: task.Status,
 		Revision: task.Revision, Running: migrationRunning(task.ApplicationID),
@@ -1270,7 +1313,10 @@ func migrationViewFromModel(task *model.ApplicationMigration) migrationView {
 		StartedAt: task.StartedAt, CompletedAt: task.CompletedAt, CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt,
 		CleanupStatus: task.CleanupStatus, CleanupDetail: task.CleanupDetail,
 		ConfigMaps: []string{}, Secrets: []string{}, Claims: []string{}, Routes: []string{},
-		SourceResources: []model.MigrationResourceIdentity{}, Actions: []string{},
+		SourceResources: []model.MigrationResourceIdentity{}, Actions: []string{}, Logs: []model.ApplicationMigrationEvent{},
+	}
+	if events != nil {
+		view.Logs = events
 	}
 	if task.Preflight != "" {
 		var preflight model.MigrationPreflight

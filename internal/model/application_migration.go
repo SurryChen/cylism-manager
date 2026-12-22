@@ -104,6 +104,38 @@ type MigrationCleanupPreview struct {
 	Skipped     int                    `json:"skipped"`
 }
 
+type ApplicationMigrationEvent struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	MigrationID uint      `gorm:"index;not null" json:"migration_id"`
+	Phase       string    `gorm:"size:32" json:"phase,omitempty"`
+	Level       string    `gorm:"size:16;not null;default:info" json:"level"`
+	Message     string    `gorm:"type:text;not null" json:"message"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func MigrationPhaseLabel(phase string) string {
+	switch phase {
+	case NamespaceMovePreparing:
+		return "预配目标环境"
+	case NamespaceMovePrepared:
+		return "目标环境已预配"
+	case NamespaceMoveStopping:
+		return "停止源实例"
+	case NamespaceMoveStarting:
+		return "启动目标实例"
+	case NamespaceMoveSwitching:
+		return "切换入口"
+	case NamespaceMoveRouted:
+		return "入口已切换，等待接管"
+	case NamespaceMoveRestoring:
+		return "恢复源实例"
+	case NamespaceMoveCanceling:
+		return "取消并清理目标资源"
+	default:
+		return phase
+	}
+}
+
 // ApplicationMigrationCreate is the validated input for starting a migration.
 type ApplicationMigrationCreate struct {
 	ApplicationID       uint

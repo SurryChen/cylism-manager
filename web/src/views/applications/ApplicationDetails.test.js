@@ -47,7 +47,7 @@ describe('ApplicationDetails view', () => {
     }
   })
 
-  it('shows the runtime location and opens the unified migration dialog', async () => {
+  it('opens the unified migration dialog', async () => {
     const { api } = await import('../../api/index.js')
     const originalGet = api.get.getMockImplementation()
     api.get.mockImplementation(async (path, options) => {
@@ -65,14 +65,14 @@ describe('ApplicationDetails view', () => {
     })
     try {
       await flushPromises()
-      expect(wrapper.text()).toContain('运行位置：commerce / production / commerce-prod')
+      expect(wrapper.text()).not.toContain('运行位置：')
       expect(wrapper.findAll('button').some(button => button.text() === '迁移到其他项目')).toBe(false)
       expect(wrapper.findAll('button').filter(button => button.text() === '迁移应用')).toHaveLength(1)
       await wrapper.findAll('button').find(button => button.text() === '迁移应用').trigger('click')
       await flushPromises()
       expect(api.get.mock.calls.some(call => call[0] === '/applications/1/migration-options')).toBe(true)
       expect(wrapper.text()).toContain('迁移应用')
-      expect(wrapper.text()).toContain('当前运行位置')
+      expect(wrapper.text()).toContain('选择目标项目与环境')
     } finally {
       wrapper.unmount()
       api.get.mockImplementation(originalGet)

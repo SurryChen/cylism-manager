@@ -131,6 +131,9 @@ func TestApplicationMigrationPreflightCreatesCrossProjectTask(t *testing.T) {
 	if created.Data.ID == 0 || created.Data.Status != model.MigrationStatusActive || created.Data.Phase != model.NamespaceMovePreparing || created.Data.TargetProjectID == 0 {
 		t.Fatalf("created migration view: %+v", created.Data)
 	}
+	if len(created.Data.Logs) == 0 || !strings.Contains(created.Data.Logs[0].Message, "已创建迁移任务") {
+		t.Fatalf("created migration should expose an initial log: %+v", created.Data.Logs)
+	}
 	active, err := s.GetActiveApplicationMigration(app.ID)
 	if err != nil || active == nil || active.ID != created.Data.ID {
 		t.Fatalf("active migration not persisted: %+v, %v", active, err)

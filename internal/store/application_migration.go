@@ -32,6 +32,26 @@ func (s *Store) ListApplicationMigrations(applicationID uint) ([]model.Applicati
 	return migrations, err
 }
 
+func (s *Store) AddApplicationMigrationEvent(migrationID uint, phase, level, message string) error {
+	if migrationID == 0 || message == "" {
+		return nil
+	}
+	if level == "" {
+		level = "info"
+	}
+	return s.db.Create(&model.ApplicationMigrationEvent{MigrationID: migrationID, Phase: phase, Level: level, Message: message}).Error
+}
+
+func (s *Store) ListApplicationMigrationEvents(migrationID uint) ([]model.ApplicationMigrationEvent, error) {
+	var events []model.ApplicationMigrationEvent
+	err := s.db.Where("migration_id = ?", migrationID).Order("id ASC").Find(&events).Error
+	return events, err
+}
+
+func recordMigrationEvent(tx *gorm.DB, migrationID uint, phase, level, message string) {
+	_ = tx.Create(&model.ApplicationMigrationEvent{MigrationID: migrationID, Phase: phase, Level: level, Message: message}).Error
+}
+
 func (s *Store) CreateApplicationMigration(input model.ApplicationMigrationCreate) (*model.ApplicationMigration, error) {
 	mode := input.Mode
 	if mode == "" {
@@ -83,7 +103,11 @@ func (s *Store) CreateApplicationMigration(input model.ApplicationMigrationCreat
 			Plan: input.Plan, Preflight: input.Preflight, SourceResources: input.SourceResources,
 			OwnerID: input.OwnerID, StartedAt: &now,
 		}
-		return tx.Create(task).Error
+		if err := tx.Create(task).Error; err != nil {
+			return err
+		}
+		recordMigrationEvent(tx, task.ID, task.Phase, "info", fmt.Sprintf("已创建迁移任务：%s → %s（%s）", task.SourceNamespace, task.TargetNamespace, migrationModeLabel(task.Mode)))
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -94,6 +118,7 @@ func (s *Store) CreateApplicationMigration(input model.ApplicationMigrationCreat
 // UpdateApplicationMigration advances the checkpoint or records an error while
 // keeping the task active for retry. Revision CAS serializes all writers.
 func (s *Store) UpdateApplicationMigration(task *model.ApplicationMigration, phase, detail string) error {
+	previousPhase, previousDetail := task.Phase, task.Detail
 	result := s.db.Model(&model.ApplicationMigration{}).
 		Where("id = ? AND status = ? AND revision = ?", task.ID, model.MigrationStatusActive, task.Revision).
 		Updates(map[string]interface{}{"phase": phase, "detail": detail, "revision": task.Revision + 1})
@@ -104,6 +129,19 @@ func (s *Store) UpdateApplicationMigration(task *model.ApplicationMigration, pha
 		return model.ErrApplicationMigrationConflict
 	}
 	task.Phase, task.Detail, task.Revision = phase, detail, task.Revision+1
+	if phase != previousPhase {
+		message := fmt.Sprintf("%s → %s", model.MigrationPhaseLabel(previousPhase), model.MigrationPhaseLabel(phase))
+		if detail != "" {
+			message += "：" + detail
+		}
+		level := "info"
+		if detail != "" && (phase == model.NamespaceMoveRestoring || phase == model.NamespaceMoveCanceling) {
+			level = "error"
+		}
+		_ = s.AddApplicationMigrationEvent(task.ID, phase, level, message)
+	} else if detail != "" && detail != previousDetail {
+		_ = s.AddApplicationMigrationEvent(task.ID, phase, "error", detail)
+	}
 	return nil
 }
 
@@ -121,6 +159,9 @@ func (s *Store) CompleteApplicationMigration(task *model.ApplicationMigration, s
 		return model.ErrApplicationMigrationConflict
 	}
 	task.Status, task.ActiveApplicationID, task.Detail, task.CompletedAt, task.Revision = status, nil, detail, &now, task.Revision+1
+	if status == model.MigrationStatusCanceled {
+		_ = s.AddApplicationMigrationEvent(task.ID, model.NamespaceMoveCanceling, "info", "迁移已取消：目标命名空间中的预配资源已清理")
+	}
 	return nil
 }
 
@@ -204,12 +245,21 @@ func (s *Store) AdoptApplicationMigration(migrationID, ownerID, expectedRevision
 		}
 		result.Status, result.ActiveApplicationID, result.Detail, result.CompletedAt, result.Revision =
 			model.MigrationStatusCompleted, nil, "", &now, result.Revision+1
+		recordMigrationEvent(tx, result.ID, model.NamespaceMoveRouted, "success",
+			fmt.Sprintf("已确认接管：应用归属切换到目标项目 #%d / 环境 #%d，运行命名空间为 %s", result.TargetProjectID, result.TargetEnvironmentID, result.TargetNamespace))
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &result, nil
+}
+
+func migrationModeLabel(mode string) string {
+	if mode == model.MigrationModeParallel {
+		return "并行验证"
+	}
+	return "维护窗口"
 }
 
 func (s *Store) CancelApplicationMigration(task *model.ApplicationMigration) error {

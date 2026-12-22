@@ -1,12 +1,11 @@
 <template>
   <div :class="{ 'workspace-application-details': embeddedInWorkspace }">
     <SectionTabsHeader v-if="!embeddedInWorkspace" class="page-header detail-tabs-header" :title="application?.name || '应用详情'" :tabs="detailTabs" :active-tab="activeTab" @select="standaloneTab = $event">
-      <template #title><div class="detail-heading"><div class="detail-context"><PageBackLink :to="backPath">{{ backPath.startsWith('/projects/') ? '返回项目' : '返回工作台' }}</PageBackLink></div><h1 v-if="application || readError" class="page-title">{{ application?.name || '应用详情' }}</h1><div v-else class="detail-title-placeholder" aria-hidden="true"></div><p v-if="runtimeLocation" class="detail-runtime-location">运行位置：{{ runtimeLocation }}</p></div></template>
+      <template #title><div class="detail-heading"><div class="detail-context"><PageBackLink :to="backPath">{{ backPath.startsWith('/projects/') ? '返回项目' : '返回工作台' }}</PageBackLink></div><h1 v-if="application || readError" class="page-title">{{ application?.name || '应用详情' }}</h1><div v-else class="detail-title-placeholder" aria-hidden="true"></div></div></template>
       <template #actions><div v-if="application" class="detail-heading-actions"><button class="btn btn-sm" :disabled="!application.environment?.cluster_id" @click="openApplicationMigration">迁移应用</button><button class="btn btn-sm" aria-label="应用设置" @click="openApplicationSettings"><Settings :size="14" />应用设置</button></div></template>
     </SectionTabsHeader>
     <div v-if="readError" data-testid="application-detail-read-error" class="k8s-banner k8s-banner-warn section-gap">{{ readError }}</div>
     <EmptyState v-else-if="embeddedInWorkspace && !application" variant="loading" message="正在读取应用..." />
-    <p v-if="embeddedInWorkspace && runtimeLocation" class="detail-runtime-location detail-runtime-location--embedded">运行位置：{{ runtimeLocation }}</p>
     <p v-if="activeMigrationLabel" class="detail-runtime-location detail-runtime-location--embedded" role="status">{{ activeMigrationLabel }}</p>
 
     <ApplicationRuntime v-if="application && activeTab === 'runtime' && application.environment?.cluster_id" :application-id="applicationID" :cluster-id="application.environment.cluster_id" :releases="runtimeReleases" :embedded="embeddedInWorkspace">
@@ -554,11 +553,6 @@ const sourcePath = computed(() => deploymentReturnPath(route?.query?.return_to))
 const backPath = computed(() => {
   if (sourcePath.value.startsWith('/projects/') || sourcePath.value.split(/[?#]/, 1)[0] === '/applications') return sourcePath.value
   return '/applications'
-})
-const runtimeLocation = computed(() => {
-  const app = application.value
-  if (!app?.environment) return ''
-  return [app.project?.name || (app.project_id ? `项目 #${app.project_id}` : ''), app.environment.name || (app.environment_id ? `环境 #${app.environment_id}` : ''), app.environment.namespace].filter(Boolean).join(' / ')
 })
 const showApplicationMigration = ref(false)
 const activeMigration = ref(null)

@@ -69,6 +69,8 @@ type ApplicationManagementRepository interface {
 	CompleteApplicationMigration(*model.ApplicationMigration, string, string) error
 	UpdateApplicationMigrationCleanup(*model.ApplicationMigration, string, string) error
 	AdoptApplicationMigration(uint, uint, uint) (*model.ApplicationMigration, error)
+	AddApplicationMigrationEvent(uint, string, string, string) error
+	ListApplicationMigrationEvents(uint) ([]model.ApplicationMigrationEvent, error)
 	DeleteUnreleasedApplication(uint) error
 	UpdateApplication(*model.Application) error
 	ReplaceApplicationCapabilities(uint, []string) (*model.Application, error)
