@@ -71,8 +71,8 @@ func (s *Store) CreateRelease(release *model.Release) error {
 			JOIN projects owner_project ON owner_project.id = a.project_id
 			WHERE pv.id = ? AND pv.name = ? AND p.owner_id = owner_project.owner_id
 			AND (
-				p.project_id = COALESCE(NULLIF(a.management_project_id, 0), a.project_id)
-				OR EXISTS (SELECT 1 FROM product_projects pp WHERE pp.product_id = p.id AND pp.project_id = COALESCE(NULLIF(a.management_project_id, 0), a.project_id))
+				p.project_id = a.project_id
+				OR EXISTS (SELECT 1 FROM product_projects pp WHERE pp.product_id = p.id AND pp.project_id = a.project_id)
 				OR EXISTS (SELECT 1 FROM product_applications pa WHERE pa.product_id = p.id AND pa.application_id = a.id)
 			)`, release.ApplicationID, release.ProductVersionID, release.Version).Scan(&count).Error; err != nil {
 			return err
@@ -91,7 +91,7 @@ func (s *Store) UpdateApplication(application *model.Application) error {
 	if err := application.SetCapabilities(application.Capabilities); err != nil {
 		return err
 	}
-	return s.db.Omit("ManagementProjectID", "ProjectID", "EnvironmentID", "IngressEnvironmentID", "IngressNamespace").Save(application).Error
+	return s.db.Omit("ProjectID", "EnvironmentID", "IngressEnvironmentID", "IngressNamespace").Save(application).Error
 }
 
 func (s *Store) CreateApplicationManagedFile(file *model.ApplicationManagedFile) error {

@@ -16,7 +16,7 @@ func migrateSchema(db *gorm.DB) error {
 		&model.SystemConfig{}, &model.RuntimeInstance{}, &model.AgentCapabilityGrant{},
 		&model.AgentOperation{}, &model.AlertEvent{}, &model.AlertHistory{}, &model.AlertSuppressionRule{}, &model.AlertAutomationPolicy{},
 		&model.PlatformRelease{}, &model.PlatformWebhookNonce{}, &model.PlatformEndpoint{},
-		&model.Project{}, &model.Environment{}, &model.Application{}, &model.ApplicationNamespaceMaintenance{},
+		&model.Project{}, &model.Environment{}, &model.Application{}, &model.ApplicationMigration{},
 		&model.IntegrationSession{}, &model.ApplicationEndpoint{}, &model.ApplicationDeployWebhook{}, &model.ApplicationDeployWebhookNonce{},
 		&model.ApplicationDeploymentTemplate{}, &model.ApplicationCatalogItem{}, &model.ApplicationCatalogInstallation{}, &model.ApplicationCatalogInstallationComponent{}, &model.ApplicationManagedFile{},
 		&model.ImageRegistry{}, &model.NodeRegistryMirror{}, &model.NodeRegistryMirrorNode{},
@@ -48,6 +48,9 @@ func migrateSchema(db *gorm.DB) error {
 		return err
 	}
 	if err := db.Exec("DROP INDEX IF EXISTS idx_product_version_name").Error; err != nil {
+		return err
+	}
+	if err := migrateLegacyApplicationState(db); err != nil {
 		return err
 	}
 	if legacyRemoval {

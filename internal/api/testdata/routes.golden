@@ -106,11 +106,12 @@ GET /api/applications/:id/deployment-templates
 GET /api/applications/:id/deployment-templates/:templateID
 GET /api/applications/:id/endpoints
 GET /api/applications/:id/managed-files
-GET /api/applications/:id/namespace-move
+GET /api/applications/:id/migration-options
+GET /api/applications/:id/migrations
+GET /api/applications/:id/migrations/:migrationID
 GET /api/applications/:id/pods
 GET /api/applications/:id/pods/:pod/logs
 GET /api/applications/:id/product-versions
-GET /api/applications/:id/project-transfer
 GET /api/applications/:id/releases
 GET /api/applications/:id/releases/:releaseID
 GET /api/applications/:id/runtime
@@ -137,7 +138,6 @@ GET /api/cloud/connections/:id/object-storage/containers/:container/objects
 GET /api/cloud/connections/:id/object-storage/containers/:container/public-access
 GET /api/cloud/connections/:id/permissions
 GET /api/cloud/databases
-GET /api/cloud/databases/environments/:environmentID/binding
 GET /api/cloud/databases/:id
 GET /api/cloud/databases/:id/applications
 GET /api/cloud/databases/:id/bindings
@@ -146,6 +146,7 @@ GET /api/cloud/databases/:id/gateway/tasks/:taskID/logs
 GET /api/cloud/databases/:id/metadata
 GET /api/cloud/databases/:id/metrics
 GET /api/cloud/databases/:id/sessions/:sessionID/terminal
+GET /api/cloud/databases/environments/:environmentID/binding
 GET /api/cloud/databases/execution-nodes
 GET /api/cloud/databases/operations
 GET /api/cloud/databases/operations/:taskID
@@ -390,7 +391,6 @@ POST /api/application-catalog
 POST /api/application-catalog/from-environment
 POST /api/application-catalog/import
 POST /api/applications
-POST /api/applications/:id/copy
 POST /api/applications/:id/delegations
 POST /api/applications/:id/deploy-webhook/secret
 POST /api/applications/:id/deployment-templates
@@ -401,6 +401,16 @@ POST /api/applications/:id/deployments
 POST /api/applications/:id/domain-transfer
 POST /api/applications/:id/endpoints
 POST /api/applications/:id/integration-handoffs
+POST /api/applications/:id/migrations
+POST /api/applications/:id/migrations/:migrationID/adopt
+POST /api/applications/:id/migrations/:migrationID/cancel
+POST /api/applications/:id/migrations/:migrationID/cleanup
+POST /api/applications/:id/migrations/:migrationID/cleanup/preview
+POST /api/applications/:id/migrations/:migrationID/prepare
+POST /api/applications/:id/migrations/:migrationID/restore
+POST /api/applications/:id/migrations/:migrationID/start
+POST /api/applications/:id/migrations/:migrationID/switch
+POST /api/applications/:id/migrations/preflight
 POST /api/applications/:id/releases
 POST /api/applications/:id/releases/:releaseID/retry
 POST /api/applications/:id/releases/:releaseID/rollback
@@ -558,7 +568,6 @@ POST /api/products/clear
 POST /api/products/website-icon
 POST /api/projects
 POST /api/projects/:projectID/environments
-POST /api/projects/:projectID/environments/:environmentID/copy
 POST /api/projects/:projectID/environments/:environmentID/sync-namespace
 POST /api/registry-proxies
 POST /api/registry-proxies/:id/cleanup
@@ -609,8 +618,6 @@ PUT /api/application-catalog/:catalogID
 PUT /api/applications/:id/capabilities
 PUT /api/applications/:id/deployment-templates/:templateID
 PUT /api/applications/:id/endpoints/:endpointID
-PUT /api/applications/:id/namespace-move
-PUT /api/applications/:id/project-transfer
 PUT /api/applications/:id/workload-kind
 PUT /api/certs/dns-credentials/:id
 PUT /api/certs/issuers/:kind/:namespace/:name

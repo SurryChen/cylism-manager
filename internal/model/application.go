@@ -79,10 +79,8 @@ func (e *TemplateRevisionConflictError) Error() string {
 
 // Application is a platform-managed stateless service.
 type Application struct {
-	ID        uint `gorm:"primaryKey" json:"id"`
-	ProjectID uint `gorm:"index;not null" json:"project_id"`
-	// ManagementProjectID changes project workspace ownership without changing the deployment project.
-	ManagementProjectID         *uint                 `gorm:"index" json:"management_project_id,omitempty"`
+	ID                          uint                  `gorm:"primaryKey" json:"id"`
+	ProjectID                   uint                  `gorm:"index;not null" json:"project_id"`
 	EnvironmentID               uint                  `gorm:"uniqueIndex:idx_environment_application;not null" json:"environment_id"`
 	IngressEnvironmentID        uint                  `gorm:"index;not null;default:0" json:"ingress_environment_id,omitempty"`
 	IngressNamespace            string                `gorm:"not null;default:''" json:"-"`
@@ -106,37 +104,15 @@ func (a Application) EndpointEnvironmentID() uint {
 	return a.EnvironmentID
 }
 
-func (a Application) OwningProjectID() uint {
-	if a.ManagementProjectID != nil {
-		return *a.ManagementProjectID
-	}
-	return a.ProjectID
-}
-
-type ApplicationProjectTransfer struct {
-	ApplicationID uint
-	FromProjectID uint
-	ToProjectID   uint
-	OwnerID       uint
-}
-
-var ErrApplicationProjectChanged = errors.New("应用所属项目已变更，请重新打开迁移窗口")
-var ErrApplicationTransferBusy = errors.New("应用有正在进行的发布，请在发布完成后重试")
-var ErrApplicationTransferTarget = errors.New("请选择有权限的当前项目")
-
 type ApplicationNamespaceMove struct {
 	ApplicationID       uint
 	SourceEnvironmentID uint
 	TargetEnvironmentID uint
 	ReleaseID           uint
+	Mode                string
 	OwnerID             uint
 	DomainIDs           []uint
-	MaintenanceID       uint
-	Parallel            bool
-	KeepIngress         bool
 }
-
-var ErrApplicationNamespaceMoveChanged = errors.New("应用、环境或正在运行的版本已变更，请重新检查迁移")
 
 const (
 	ApplicationEndpointAccessPublic           = "public"

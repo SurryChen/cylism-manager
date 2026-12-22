@@ -124,7 +124,7 @@ func (s *Service) executeRelease(ctx context.Context, releaseID uint, applicatio
 		return err
 	}
 	if release.AIOperationKey != nil &&
-		(current.ProjectID != application.ProjectID || current.OwningProjectID() != application.OwningProjectID() ||
+		(current.ProjectID != application.ProjectID ||
 			current.Name != application.Name || current.WorkloadKind != application.WorkloadKind ||
 			current.Environment.ClusterID != application.Environment.ClusterID ||
 			current.Environment.Namespace != application.Environment.Namespace) {

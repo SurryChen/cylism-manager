@@ -702,7 +702,7 @@ func (s *Store) ListProductDistributionEvents(ownerID, productID, distributionID
 
 func (s *Store) productDeployments(ownerID, productID, versionID uint) *gorm.DB {
 	scope := s.db.Where("EXISTS (SELECT 1 FROM product_applications WHERE product_applications.product_id = ? AND product_applications.application_id = applications.id)", productID).
-		Or("EXISTS (SELECT 1 FROM product_projects WHERE product_projects.product_id = ? AND product_projects.project_id = "+applicationOwningProject+")", productID)
+		Or("EXISTS (SELECT 1 FROM product_projects WHERE product_projects.product_id = ? AND product_projects.project_id = applications.project_id)", productID)
 	if versionID != 0 {
 		// Preserve existing version links even after an application's project changes.
 		scope = scope.Or("EXISTS (SELECT 1 FROM product_version_deployments pvd JOIN product_versions pv ON pv.id = pvd.version_id WHERE pv.product_id = ? AND pvd.version_id = ? AND pvd.release_id = releases.id)", productID, versionID)
@@ -778,8 +778,8 @@ func (s *Store) ListApplicationProductVersions(ownerID, applicationID uint) ([]m
 	JOIN projects owner_project ON owner_project.id = a.project_id
 	WHERE p.owner_id = owner_project.owner_id AND pv.released_on <> ''
 	  AND (
-		p.project_id = COALESCE(NULLIF(a.management_project_id, 0), a.project_id)
-		OR EXISTS (SELECT 1 FROM product_projects pp WHERE pp.product_id = p.id AND pp.project_id = COALESCE(NULLIF(a.management_project_id, 0), a.project_id))
+		p.project_id = a.project_id
+		OR EXISTS (SELECT 1 FROM product_projects pp WHERE pp.product_id = p.id AND pp.project_id = a.project_id)
 		OR EXISTS (SELECT 1 FROM product_applications pa WHERE pa.product_id = p.id AND pa.application_id = a.id)
 	  )
 	ORDER BY p.name, ru.name, pv.released_on DESC, pv.id DESC`, applicationID).Scan(&rows).Error

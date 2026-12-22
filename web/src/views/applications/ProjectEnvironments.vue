@@ -9,7 +9,6 @@
     <SurfaceCard as="div" class="product-table-card" padding="none">
       <div class="product-toolbar">
         <div class="environment-toolbar-actions">
-          <router-link v-if="project?.transferred_environments?.length" class="btn" :to="workspaceLink(props.projectID, project.transferred_environments[0].id)">查看迁入应用</router-link>
           <button class="icon-button" title="部署设置" aria-label="部署设置" :disabled="!project" @click="openProjectSettings"><Settings :size="16" aria-hidden="true" /></button>
           <button class="btn btn-primary" :disabled="!project" @click="openCreateEnvironment">新建环境</button>
         </div>
@@ -75,23 +74,6 @@
       <ResourcePagination :resource="listPage" label="项目环境分页" :hide-single-page="environmentCountOnly" />
     </SurfaceCard>
 
-    <SurfaceCard v-if="transferredApplications.length && !project?.transferred_environments?.length" padding="none" class="product-table-card section-gap">
-      <div class="product-toolbar"><h2 class="product-section-title">迁入的应用</h2></div>
-      <div class="table-wrap">
-        <DataTable>
-          <thead><tr><th>应用</th><th>运行环境</th><th>运行版本</th><TableActionCell header /></tr></thead>
-          <tbody>
-            <tr v-for="app in transferredApplications" :key="app.id">
-              <td class="cell-primary">{{ app.name }}</td>
-              <td><router-link :to="workspaceLink(app.deployment_project_id, app.environment_id)">{{ app.deployment_project }} / {{ app.environment }}</router-link><div class="cell-secondary">{{ app.namespace }}</div></td>
-              <td><router-link v-if="app.active_release_id" :to="{ path: `/applications/${app.id}/releases/${app.active_release_id}`, query: returnQuery }">{{ app.active_version || `#${app.active_release_id}` }}</router-link><span v-else>—</span></td>
-              <TableActionCell><router-link class="btn btn-sm" :to="{ path: `/applications/${app.id}`, query: returnQuery }">查看运行</router-link></TableActionCell>
-            </tr>
-          </tbody>
-        </DataTable>
-      </div>
-    </SurfaceCard>
-
     <BaseModal teleport :open="showEnvironmentModal" :title="editingEnvironment ? '编辑环境' : '新建环境'" @close="closeEnvironmentModal"><form id="project-environment-form" @submit.prevent="saveEnvironment">
       <div class="form-group"><label class="form-label">环境分类</label><SelectMenu v-model="environmentForm.kind" aria-label="环境分类" :options="environmentKindOptions" /></div>
       <div class="form-group"><label class="form-label">所属集群</label><SelectMenu v-model.number="environmentForm.cluster_id" class="form-select" :disabled="!!editingEnvironment?.cluster_id"><option :value="0" disabled>选择集群</option><option v-for="cluster in clusters" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option></SelectMenu></div>
@@ -130,7 +112,7 @@ import SurfaceCard from '../../components/SurfaceCard.vue'
 import ErrorNoticeModal from '../../components/ErrorNoticeModal.vue'
 import SelectMenu from '../../components/SelectMenu.vue'
 
-const props = defineProps({ embedded: Boolean, projectID: { type: String, required: true }, transferredApplications: { type: Array, default: () => [] }, returnTo: String })
+const props = defineProps({ embedded: Boolean, projectID: { type: String, required: true }, returnTo: String })
 const returnQuery = computed(() => props.returnTo ? { return_to: props.returnTo } : {})
 function workspaceLink(projectID, environmentID) {
   return { path: '/applications', query: { project_id: projectID, environment_id: environmentID, ...returnQuery.value } }
@@ -158,7 +140,7 @@ const showEnvironmentList = computed(() => loadedProjectID.value === props.proje
 const namespacePreview = computed(() => editingEnvironment.value
   ? editingEnvironment.value.namespace
   : project.value?.slug ? `project-${project.value.slug}-${environmentForm.value.kind}` : '')
-function environmentApplicationCount(environmentID) { return applications.value.filter(application => application.environment_id === environmentID && (!application.management_project_id || String(application.management_project_id) === props.projectID)).length }
+function environmentApplicationCount(environmentID) { return applications.value.filter(application => application.environment_id === environmentID && (application.project_id == null || Number(application.project_id) === Number(props.projectID))).length }
 function environmentIngressCount(environmentID) { return applications.value.filter(application => application.ingress_environment_id === environmentID).length }
 function clusterName(clusterID) { return clusters.value.find(cluster => cluster.id === Number(clusterID))?.name || (clusterID ? `集群 #${clusterID}` : '未绑定') }
 

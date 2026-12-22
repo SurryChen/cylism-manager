@@ -231,17 +231,16 @@ func RuntimesDTO(items []model.RuntimeInstance) []RuntimeView {
 }
 
 type ProjectView struct {
-	ID                      uint               `json:"id"`
-	Name                    string             `json:"name"`
-	Slug                    string             `json:"slug"`
-	Description             string             `json:"description"`
-	DefaultImageRegistryID  *uint              `json:"default_image_registry_id,omitempty"`
-	OwnerID                 uint               `json:"owner_id"`
-	CreatedAt               time.Time          `json:"created_at"`
-	UpdatedAt               time.Time          `json:"updated_at"`
-	Environments            []EnvironmentView  `json:"environments,omitempty"`
-	TransferredEnvironments []EnvironmentView  `json:"transferred_environments,omitempty"`
-	DefaultImageRegistry    *ImageRegistryView `json:"default_image_registry,omitempty"`
+	ID                     uint               `json:"id"`
+	Name                   string             `json:"name"`
+	Slug                   string             `json:"slug"`
+	Description            string             `json:"description"`
+	DefaultImageRegistryID *uint              `json:"default_image_registry_id,omitempty"`
+	OwnerID                uint               `json:"owner_id"`
+	CreatedAt              time.Time          `json:"created_at"`
+	UpdatedAt              time.Time          `json:"updated_at"`
+	Environments           []EnvironmentView  `json:"environments,omitempty"`
+	DefaultImageRegistry   *ImageRegistryView `json:"default_image_registry,omitempty"`
 }
 type EnvironmentView struct {
 	Kind              string    `json:"kind"`
@@ -275,7 +274,6 @@ type ApplicationEndpointView struct {
 type ApplicationView struct {
 	ID                          uint                      `json:"id"`
 	ProjectID                   uint                      `json:"project_id"`
-	ManagementProjectID         *uint                     `json:"management_project_id,omitempty"`
 	EnvironmentID               uint                      `json:"environment_id"`
 	IngressEnvironmentID        uint                      `json:"ingress_environment_id,omitempty"`
 	IngressNamespace            string                    `json:"ingress_namespace,omitempty"`
@@ -329,7 +327,7 @@ func ApplicationDTO(a *model.Application) *ApplicationView {
 	if a == nil {
 		return nil
 	}
-	v := &ApplicationView{ID: a.ID, ProjectID: a.ProjectID, ManagementProjectID: a.ManagementProjectID, EnvironmentID: a.EnvironmentID, IngressEnvironmentID: a.IngressEnvironmentID, IngressNamespace: a.IngressNamespace, Name: a.Name, WorkloadKind: a.WorkloadKind, Capabilities: a.Capabilities, DefaultDeploymentTemplateID: a.DefaultDeploymentTemplateID, CreatedBy: a.CreatedBy, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
+	v := &ApplicationView{ID: a.ID, ProjectID: a.ProjectID, EnvironmentID: a.EnvironmentID, IngressEnvironmentID: a.IngressEnvironmentID, IngressNamespace: a.IngressNamespace, Name: a.Name, WorkloadKind: a.WorkloadKind, Capabilities: a.Capabilities, DefaultDeploymentTemplateID: a.DefaultDeploymentTemplateID, CreatedBy: a.CreatedBy, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
 	if a.Project.ID != 0 {
 		v.Project = ProjectDTO(&a.Project)
 	}

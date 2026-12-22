@@ -52,8 +52,7 @@
                 <summary class="btn btn-sm">应用操作 <ChevronDown :size="14" aria-hidden="true" /></summary>
                 <div class="application-actions-list">
                   <button type="button" :disabled="!applicationDetails?.ready" @click="applicationDetails.openApplicationSettings(); closeApplicationActions()">应用设置</button>
-                  <button type="button" :disabled="!applicationDetails?.ready" @click="applicationDetails.openProjectTransfer(); closeApplicationActions()">迁移到其他项目</button>
-                  <button v-if="workspaceEnvironment?.cluster_id" type="button" :disabled="!applicationDetails?.ready" @click="applicationDetails.openNamespaceMove(); closeApplicationActions()">迁移运行环境</button>
+                  <button type="button" :disabled="!applicationDetails?.ready || !workspaceEnvironment?.cluster_id" @click="applicationDetails.openApplicationMigration(); closeApplicationActions()">迁移应用</button>
                 </div>
               </details>
             </template>
@@ -63,7 +62,6 @@
               <span v-if="workspaceReady && workspaceOverview" class="workspace-count">{{ workspaceCount }} 条记录</span>
               <template v-if="activeWorkspaceTab === 'runtime'">
                 <button class="btn btn-sm btn-primary" @click="showCreateMenu = true">新建应用</button>
-                <button v-if="canCreateInWorkspace && copySourceEnvironments.length" type="button" class="btn btn-sm" @click="showApplicationCopy = true">从其他环境复制应用</button>
               </template>
             </template>
           </div>
@@ -89,9 +87,6 @@
               </tbody></DataTable></div>
             </div>
             <EmptyState v-else-if="applicationsLoaded" message="当前项目与环境下还没有部署组件">
-              <template v-if="transferredEnvironments.length && !workspaceUsesTransferredEnvironment" #action>
-                <button class="btn btn-sm" @click="selectWorkspaceEnvironment(transferredEnvironments[0].id)">查看项目在其他环境运行的应用</button>
-              </template>
             </EmptyState>
           </template>
         <template v-else-if="activeWorkspaceTab === 'releases'">
@@ -142,7 +137,6 @@
       </SurfaceCard>
     </template>
 
-    <ApplicationCopyDialog v-if="showApplicationCopy && workspaceEnvironment" :key="workspaceEnvironmentID" :project-id="workspaceProjectID" :target="workspaceEnvironment" :environments="copySourceEnvironments" @close="showApplicationCopy = false" @copied="onApplicationCopied" />
     <BaseModal teleport :open="showCreateMenu" title="新建应用" @close="showCreateMenu = false">
       <p v-if="!canCreateInWorkspace" class="form-hint">选择该项目下已绑定集群的环境后，即可创建或导入应用。</p>
       <template #actions>
@@ -280,7 +274,6 @@ import SectionTabsHeader from '../../components/SectionTabsHeader.vue'
 import SurfaceCard from '../../components/SurfaceCard.vue'
 import BaseModal from '../../components/BaseModal.vue'
 import ImageRegistries from './ImageRegistries.vue'
-import ApplicationCopyDialog from './ApplicationCopyDialog.vue'
 import ApplicationDetails from './ApplicationDetails.vue'
 import { ChevronDown } from 'lucide-vue-next'
 
@@ -305,7 +298,6 @@ const mutationError = ref('')
 const submitting = ref(false)
 const showCreate = ref(false)
 const showCreateMenu = ref(false)
-const showApplicationCopy = ref(false)
 const showProjectModal = ref(false)
 const editingProject = ref(null)
 const projectDeleteTarget = ref(null)
@@ -366,23 +358,15 @@ const workspaceReturnPath = computed(() => {
   return `/applications?${query}`
 })
 const workspaceProject = computed(() => projects.value.find(item => item.id === workspaceProjectID.value) || null)
-const transferredEnvironments = computed(() => workspaceProject.value?.transferred_environments || [])
-const workspaceUsesTransferredEnvironment = computed(() => transferredEnvironments.value.some(item => item.id === workspaceEnvironmentID.value))
-const availableWorkspaceEnvironments = computed(() => [...(workspaceProject.value?.environments || []), ...transferredEnvironments.value])
+const availableWorkspaceEnvironments = computed(() => workspaceProject.value?.environments || [])
 const workspaceEnvironment = computed(() => availableWorkspaceEnvironments.value.find(item => item.id === workspaceEnvironmentID.value) || null)
-const copySourceEnvironments = computed(() => workspaceEnvironment.value?.cluster_id ? (workspaceProject.value?.environments || []).filter(item => (
-  item.id !== workspaceEnvironmentID.value && (item.cluster_id !== workspaceEnvironment.value.cluster_id || item.namespace !== workspaceEnvironment.value.namespace)
-)) : [])
 const workspaceProjectOptions = computed(() => projects.value.map(project => ({ value: project.id, label: project.name, description: project.description || '未设置项目说明' })))
 const workspaceEnvironmentOptions = computed(() => availableWorkspaceEnvironments.value.map(environment => {
-  const origin = environment.project_id && environment.project_id !== workspaceProjectID.value
-    ? projects.value.find(project => project.id === environment.project_id)?.name
-    : null
-  const label = origin ? `${origin} / ${environment.name}` : environment.name
+  const label = environment.name
   return { value: environment.id, label, triggerLabel: `${label} · ${clusterName(environment.cluster_id)}`, description: `${clusterName(environment.cluster_id)} · ${environment.namespace}` }
 }))
 const workspaceReady = computed(() => !!workspaceProject.value && !!workspaceEnvironment.value)
-const canCreateInWorkspace = computed(() => Boolean(workspaceOverview.value) && !workspaceUsesTransferredEnvironment.value)
+const canCreateInWorkspace = computed(() => Boolean(workspaceOverview.value))
 const workspaceEmptyMessage = computed(() => {
   if (!workspaceProject.value) return '请先选择项目与环境'
   if (!workspaceEnvironmentOptions.value.length) return '当前项目暂无部署环境'
@@ -454,7 +438,7 @@ async function loadApplicationsInScope() {
   const environmentID = workspaceEnvironmentID.value
   const result = await applicationsInScopeResource.refresh(environmentID)
   if (showRegistries.value || projectID !== workspaceProjectID.value || environmentID !== workspaceEnvironmentID.value) return
-  if (result !== undefined) applicationsInScope.value = (result || []).filter(item => Number(item.management_project_id || item.project_id) === projectID)
+  if (result !== undefined) applicationsInScope.value = (result || []).filter(item => item.project_id == null || Number(item.project_id) === projectID)
   else if (applicationsInScopeResource.error.value) readError.value = applicationsInScopeResource.error.value.message || '读取应用列表失败'
   applicationsInScopeLoaded.value = true
   if (!route.query.application_id && focusedApplication.value) {
@@ -537,7 +521,7 @@ async function loadSection(section) {
     const oldSource = deploymentReturnPath(route.query.return_to)
     const projectSource = oldSource.startsWith('/projects/') ? oldSource : deploymentReturnPath(new URLSearchParams(oldSource.split('?')[1]).get('return_to'))
     await router.replace({ path: '/applications', query: {
-      project_id: String(app.management_project_id || app.project_id),
+      project_id: String(app.project_id),
       environment_id: String(app.environment_id),
       application_id: String(app.id),
       tab: activeWorkspaceTab.value || 'runtime',
@@ -564,7 +548,7 @@ async function loadSection(section) {
   if (!workspaceProjectID.value) {
     const saved = JSON.parse(localStorage.getItem('cylism.application-workspace') || '{}')
     const savedProject = projects.value.find(project => project.id === Number(saved.project_id))
-    const savedEnvironment = [...(savedProject?.environments || []), ...(savedProject?.transferred_environments || [])].find(environment => environment.id === Number(saved.environment_id))
+    const savedEnvironment = (savedProject?.environments || []).find(environment => environment.id === Number(saved.environment_id))
     if (savedProject && savedEnvironment) {
       await updateWorkspace(savedProject.id, savedEnvironment.id)
       return
@@ -586,11 +570,6 @@ async function openCreateApplication() {
   if (!canCreateInWorkspace.value || !workspaceReady.value || workspaceEnvironment.value?.cluster_id === 0) { mutationError.value = '请选择该项目下已绑定集群的环境'; return }
   createForm.value = { projectID: workspaceProjectID.value, environmentID: workspaceEnvironmentID.value, applicationName: '' }
   showCreate.value = true
-}
-async function onApplicationCopied() {
-  showApplicationCopy.value = false
-  await loadApplicationsInScope()
-  await fetchWorkspace({ firstPage: true })
 }
 async function openCatalogImport() {
   if (!canCreateInWorkspace.value || !workspaceReady.value || !workspaceEnvironment.value?.cluster_id) return
@@ -644,7 +623,7 @@ async function updateWorkspace(projectID, environmentID) { const query = {}; if 
 async function selectWorkspaceProject(value) {
   const projectID = Number(value) || 0
   const project = projects.value.find(item => item.id === projectID)
-  const environments = [...(project?.environments || []), ...(project?.transferred_environments || [])]
+  const environments = project?.environments || []
   await updateWorkspace(projectID, environments.length === 1 ? environments[0].id : 0)
 }
 async function selectWorkspaceEnvironment(value) { await updateWorkspace(workspaceProjectID.value, Number(value) || 0) }
@@ -739,7 +718,6 @@ watch([() => props.section, () => props.legacyApplicationID, workspaceProjectID,
   workspaceReleaseResource.reset()
   showCatalogImport.value = false
   showCreateMenu.value = false
-  showApplicationCopy.value = false
   workspaceTemplateLoadID++
   workspaceTemplates.value = {}
   workspaceTemplatesLoading.value = false

@@ -40,35 +40,6 @@ function workspacePage(path, data) {
 }
 
 describe('Applications view', () => {
-  it('copies an application into the selected environment and refreshes the runtime overview', async () => {
-    const { api } = await import('../../api/index.js')
-    const environments = [{ id: 2, name: 'production', cluster_id: 7, namespace: 'commerce-prod' }, { id: 3, name: 'testing', cluster_id: 7, namespace: 'commerce-test' }]
-    const copied = { id: 20, environment_id: 2, name: 'order-api', runtime: { status: 'not_released' } }
-    api.get.mockImplementation(path => {
-      if (path === '/projects') return Promise.resolve([{ id: 1, name: 'commerce', environments }])
-      if (path.startsWith('/workspace/overview')) return Promise.resolve(workspacePage(path, { applications: api.post.mock.calls.length ? [copied] : [] }))
-      if (path === '/applications?project_id=1&environment_id=3') return Promise.resolve([{ id: 12, environment_id: 3, name: 'order-api' }])
-      return Promise.resolve([])
-    })
-    api.post.mockResolvedValue(copied)
-    const wrapper = mount(Applications, { global: { stubs: { Teleport: true } } })
-    await flushPromises()
-    await wrapper.findAll('button').find(button => button.text() === '从其他环境复制应用').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('#copy-application-form').text()).toContain('production')
-    await wrapper.get('#copy-source-application').trigger('click')
-    await wrapper.get('[role="option"]').trigger('click')
-    expect(wrapper.get('#copy-application-form input[type="checkbox"]').element.checked).toBe(false)
-    await wrapper.get('#copy-application-form').trigger('submit')
-    await flushPromises()
-    expect(api.post).toHaveBeenCalledWith('/applications/12/copy', {
-      source_environment_id: 3, target_environment_id: 2, confirmed: true, include_secrets: false,
-    })
-    expect(wrapper.find('#copy-application-form').exists()).toBe(false)
-    expect(wrapper.get('.workspace-applications-table').text()).toContain('order-api')
-    wrapper.unmount()
-  })
-
   it('switches workspace tabs across runtime, releases, configuration, and access', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation(path => {
@@ -120,7 +91,7 @@ describe('Applications view', () => {
     const apps = single ? [order] : [order, { ...order, id: 4, name: 'billing-api' }]
     api.get.mockImplementation(async path => {
       if (path === '/projects') return [{ id: 1, name: 'commerce', environments: [environment] }]
-      if (path === '/applications?environment_id=2') return [...apps, { ...order, id: 5, name: 'other-project-app', management_project_id: 8 }]
+      if (path === '/applications?environment_id=2') return [...apps, { ...order, id: 5, name: 'other-project-app', project_id: 8 }]
       if (path.startsWith('/workspace/overview')) return workspacePage(path, { applications: apps })
       if (path === '/applications/3?releases=false') return { application: order }
       if (path === '/applications/3/deployment-templates') return [{ id: 4, name: '订单上线模板', spec: { image: 'orders' } }]
@@ -190,13 +161,13 @@ describe('Applications view', () => {
     const { api } = await import('../../api/index.js')
     route.query = { tab: 'access', return_to: '/applications?project_id=1&environment_id=2&return_to=%2Fprojects%2F8%3Ftab%3Denvironments' }
     api.get.mockImplementation(async path => path === '/applications/3?releases=false'
-      ? { application: { id: 3, project_id: 1, management_project_id: 8, environment_id: 5 } }
+      ? { application: { id: 3, project_id: 1, environment_id: 5 } }
       : [])
     const wrapper = mount(Applications, { props: { legacyApplicationID: '3' }, global: { stubs: { RouterLink: true } } })
     try {
       await flushPromises()
       expect(replace).toHaveBeenCalledWith({ path: '/applications', query: {
-        project_id: '8', environment_id: '5', application_id: '3', tab: 'access', return_to: '/projects/8?tab=environments',
+        project_id: '1', environment_id: '5', application_id: '3', tab: 'access', return_to: '/projects/8?tab=environments',
       } })
     } finally {
       wrapper.unmount()
@@ -314,35 +285,6 @@ describe('Applications view', () => {
     expect(wrapper.get('[data-testid="workspace-list"] .empty-state').text()).toContain('请先选择项目与环境')
     expect(wrapper.get('[data-testid="workspace-list"] a[href="/projects"]').text()).toBe('打开项目中心')
     wrapper.unmount()
-  })
-
-  it('shows transferred applications in the target project using the original environment', async () => {
-    const { api } = await import('../../api/index.js')
-    const environment = { id: 2, project_id: 1, name: 'app', cluster_id: 7, namespace: 'project-self-app' }
-    route.query.project_id = '4'
-    api.get.mockImplementation(path => {
-      if (path === '/projects') return Promise.resolve([
-        { id: 1, name: '自用', environments: [environment] },
-        { id: 4, name: '用户中心', transferred_environments: [environment] },
-      ])
-      if (path.startsWith('/workspace/overview?project_id=4&environment_id=2&')) {
-        return Promise.resolve(workspacePage(path, { applications: [{ id: 13, name: 'cylism-account', active_release: { version: '1.4.2' } }] }))
-      }
-      return Promise.resolve([])
-    })
-    const wrapper = mount(Applications)
-    try {
-      await flushPromises()
-      expect(wrapper.text()).toContain('自用 / app')
-      expect(wrapper.text()).toContain('cylism-account')
-      expect(wrapper.text()).toContain('1.4.2')
-      await wrapper.findAll('button').find(button => button.text() === '新建应用').trigger('click')
-      const actions = [...document.body.querySelectorAll('.base-modal-actions button')]
-      expect(actions.find(button => button.textContent === '从模板导入').disabled).toBe(true)
-      expect(actions.find(button => button.textContent === '手动创建').disabled).toBe(true)
-    } finally {
-      wrapper.unmount()
-    }
   })
 
   it('imports enabled catalog applications into the selected workspace environment', async () => {

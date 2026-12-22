@@ -107,6 +107,10 @@ func (h *ApplicationHandler) CreateRelease(c *gin.Context) {
 	workflow := h.releaseWorkflow()
 	prepared, err := workflow.CreateFromProductVersionWithOptions(c.Request.Context(), app, template, version, apiShared.UserID(c), req.ProductVersionID, req.Migration, applicationservice.TemplateReleaseOptions{ForceImagePull: req.ForceImagePull})
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
+			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
 		if errors.Is(err, applicationservice.ErrReleaseTemplateRead) {
 			apiShared.DBError(c, "读取应用上线模板失败")
 			return
@@ -151,6 +155,10 @@ func (h *ApplicationHandler) RestartApplication(c *gin.Context) {
 	workflow := h.releaseWorkflow()
 	prepared, err := workflow.Restart(c.Request.Context(), app, apiShared.UserID(c))
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
+			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
 		apiShared.ValidationError(c, err.Error())
 		return
 	}
@@ -181,6 +189,10 @@ func (h *ApplicationHandler) RetryRelease(c *gin.Context) {
 	workflow := h.releaseWorkflow()
 	prepared, err := workflow.Retry(c.Request.Context(), releaseID, apiShared.UserID(c))
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
+			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
 		apiShared.BadRequest(c, "无法重试该发布")
 		return
 	}
@@ -216,6 +228,10 @@ func (h *ApplicationHandler) RollbackRelease(c *gin.Context) {
 	workflow := h.releaseWorkflow()
 	prepared, err := workflow.Rollback(c.Request.Context(), releaseID, apiShared.UserID(c))
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
+			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
 		apiShared.BadRequest(c, "无法回滚该发布")
 		return
 	}

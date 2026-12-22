@@ -159,7 +159,7 @@ func NewKubernetesAdapter(client *k8sclient.Client) KubernetesAdapter {
 	}
 }
 
-func (d *kubernetesDependencies) namespaceMaintenance() namespaceMaintenanceMover {
+func (d *kubernetesDependencies) migrationMover() migrationMover {
 	return d.namespaceMover
 }
 

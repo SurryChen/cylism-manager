@@ -96,7 +96,7 @@ function canTransfer(domain) {
     (!domain.adoption_status || domain.adoption_status === 'active')
 }
 function openTransferredEndpoint(application) {
-  const targetProjectID = transferProject.value?.id || application.management_project_id || application.project_id
+  const targetProjectID = transferProject.value?.id || application.project_id
   transferDomain.value = null
   router.push({ path: '/applications', query: {
     project_id: targetProjectID,

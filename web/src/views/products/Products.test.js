@@ -587,7 +587,6 @@ describe('project workspace workflows', () => {
       id: 7, name: '代理管理', stage: 'operating',
       links: [{ kind: 'repository', label: '管理台源码', url: 'https://example.com/repo' }],
       related_applications: [{ id: 18, project_id: 12, environment: { id: 11, name: 'testing', cluster_id: 3 } }],
-      transferred_applications: [{ id: 19, environment_id: 9, environment: 'legacy' }],
     })
     mocks.githubBindings.mockResolvedValue([{ id: 7, release_unit_id: 0, component: '管理台', repository: 'SurryChen/cylism-account' }])
     mocks.lifecyclePage.mockImplementation(async (_, kind) => kind === 'versions'
@@ -608,7 +607,6 @@ describe('project workspace workflows', () => {
     expect(environmentOverview.text()).toContain('v1.13.18')
     expect(environmentOverview.text()).not.toContain('产品版本 v1.0.0-rc.1')
     expect(environmentOverview.text()).not.toContain('VLESS Reality · v1.14.4')
-    expect(environmentOverview.text()).toContain('legacy-app')
     expect(page.findAllComponents({ name: 'RouterLink' }).find(link => link.text() === 'testing').props('to')).toEqual({
       path: '/applications', query: { project_id: 12, environment_id: 11, return_to: '/projects/12?tab=overview' },
     })

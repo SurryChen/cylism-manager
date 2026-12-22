@@ -25,12 +25,12 @@ func ApprovalDigest(raw string) string {
 // RestartBinding identifies the state Manager presented for human approval.
 func RestartBinding(app *Application, template *ApplicationDeploymentTemplate, active *Release, settingsDigest string) string {
 	snapshot, _ := json.Marshal(struct {
-		ApplicationID, ProjectID, OwningProjectID, EnvironmentID, ClusterID uint
-		Application, Environment, Namespace, WorkloadKind                   string
-		TemplateID, TemplateRevision, ReleaseID                             uint
-		TemplateDigest, Image, Version, SettingsDigest                      string
+		ApplicationID, ProjectID, EnvironmentID, ClusterID uint
+		Application, Environment, Namespace, WorkloadKind  string
+		TemplateID, TemplateRevision, ReleaseID            uint
+		TemplateDigest, Image, Version, SettingsDigest     string
 	}{
-		app.ID, app.ProjectID, app.OwningProjectID(), app.EnvironmentID, app.Environment.ClusterID,
+		app.ID, app.ProjectID, app.EnvironmentID, app.Environment.ClusterID,
 		app.Name, app.Environment.Name, app.Environment.Namespace, app.WorkloadKind,
 		template.ID, template.Revision, active.ID,
 		ApprovalDigest(template.Spec + "\x00" + template.EncryptedSecrets), active.Image, active.Version, settingsDigest,

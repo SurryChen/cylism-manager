@@ -42,7 +42,6 @@ type ApplicationManagementRepository interface {
 	ApplicationWebhookRepository
 
 	ListProjects() ([]model.Project, error)
-	ListTransferredEnvironments(uint) (map[uint][]model.Environment, error)
 	CreateProject(*model.Project) error
 	UpdateProject(*model.Project) error
 	DeleteProject(uint) error
@@ -50,6 +49,7 @@ type ApplicationManagementRepository interface {
 	CountProjectApplications(uint) (int64, error)
 
 	ListEnvironments(uint) ([]model.Environment, error)
+	GetEnvironmentByID(uint) (*model.Environment, error)
 	CreateEnvironment(*model.Environment) error
 	UpdateEnvironment(*model.Environment) error
 	DeleteEnvironment(uint) error
@@ -59,16 +59,16 @@ type ApplicationManagementRepository interface {
 	CountEnvironmentApplications(uint) (int64, error)
 
 	CreateApplication(*model.Application) error
-	CopyApplication(model.ApplicationCopy, auditservice.AuditEventInput) (*model.Application, error)
-	ListApplicationTransferProjects(uint) ([]model.Project, error)
-	TransferApplicationProject(model.ApplicationProjectTransfer) error
 	CheckApplicationNamespaceMove(model.ApplicationNamespaceMove) error
 	PlanApplicationNamespaceMoveDomains(model.ApplicationNamespaceMove) ([]uint, error)
-	AdoptApplicationNamespace(model.ApplicationNamespaceMove) error
-	GetApplicationNamespaceMaintenance(uint) (*model.ApplicationNamespaceMaintenance, error)
-	BeginApplicationNamespaceMaintenance(model.ApplicationNamespaceMove, string) (*model.ApplicationNamespaceMaintenance, error)
-	UpdateApplicationNamespaceMaintenance(*model.ApplicationNamespaceMaintenance, string, string) error
-	CancelApplicationNamespaceMaintenance(*model.ApplicationNamespaceMaintenance) error
+	GetApplicationMigration(uint) (*model.ApplicationMigration, error)
+	GetActiveApplicationMigration(uint) (*model.ApplicationMigration, error)
+	ListApplicationMigrations(uint) ([]model.ApplicationMigration, error)
+	CreateApplicationMigration(model.ApplicationMigrationCreate) (*model.ApplicationMigration, error)
+	UpdateApplicationMigration(*model.ApplicationMigration, string, string) error
+	CompleteApplicationMigration(*model.ApplicationMigration, string, string) error
+	UpdateApplicationMigrationCleanup(*model.ApplicationMigration, string, string) error
+	AdoptApplicationMigration(uint, uint, uint) (*model.ApplicationMigration, error)
 	DeleteUnreleasedApplication(uint) error
 	UpdateApplication(*model.Application) error
 	ReplaceApplicationCapabilities(uint, []string) (*model.Application, error)

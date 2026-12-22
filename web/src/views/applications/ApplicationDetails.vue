@@ -1,11 +1,13 @@
 <template>
   <div :class="{ 'workspace-application-details': embeddedInWorkspace }">
     <SectionTabsHeader v-if="!embeddedInWorkspace" class="page-header detail-tabs-header" :title="application?.name || '应用详情'" :tabs="detailTabs" :active-tab="activeTab" @select="standaloneTab = $event">
-      <template #title><div class="detail-heading"><div class="detail-context"><PageBackLink :to="backPath">{{ backPath.startsWith('/projects/') ? '返回项目' : '返回工作台' }}</PageBackLink></div><h1 v-if="application || readError" class="page-title">{{ application?.name || '应用详情' }}</h1><div v-else class="detail-title-placeholder" aria-hidden="true"></div></div></template>
-      <template #actions><div v-if="application" class="detail-heading-actions"><button class="btn btn-sm" @click="openProjectTransfer">迁移到其他项目</button><button v-if="application.environment?.cluster_id" class="btn btn-sm" @click="openNamespaceMove">迁移运行环境</button><button class="btn btn-sm" aria-label="应用设置" @click="openApplicationSettings"><Settings :size="14" />应用设置</button></div></template>
+      <template #title><div class="detail-heading"><div class="detail-context"><PageBackLink :to="backPath">{{ backPath.startsWith('/projects/') ? '返回项目' : '返回工作台' }}</PageBackLink></div><h1 v-if="application || readError" class="page-title">{{ application?.name || '应用详情' }}</h1><div v-else class="detail-title-placeholder" aria-hidden="true"></div><p v-if="runtimeLocation" class="detail-runtime-location">运行位置：{{ runtimeLocation }}</p></div></template>
+      <template #actions><div v-if="application" class="detail-heading-actions"><button class="btn btn-sm" :disabled="!application.environment?.cluster_id" @click="openApplicationMigration">迁移应用</button><button class="btn btn-sm" aria-label="应用设置" @click="openApplicationSettings"><Settings :size="14" />应用设置</button></div></template>
     </SectionTabsHeader>
     <div v-if="readError" data-testid="application-detail-read-error" class="k8s-banner k8s-banner-warn section-gap">{{ readError }}</div>
     <EmptyState v-else-if="embeddedInWorkspace && !application" variant="loading" message="正在读取应用..." />
+    <p v-if="embeddedInWorkspace && runtimeLocation" class="detail-runtime-location detail-runtime-location--embedded">运行位置：{{ runtimeLocation }}</p>
+    <p v-if="activeMigrationLabel" class="detail-runtime-location detail-runtime-location--embedded" role="status">{{ activeMigrationLabel }}</p>
 
     <ApplicationRuntime v-if="application && activeTab === 'runtime' && application.environment?.cluster_id" :application-id="applicationID" :cluster-id="application.environment.cluster_id" :releases="runtimeReleases" :embedded="embeddedInWorkspace">
       <template #actions><button class="btn btn-sm" :disabled="restarting || !releasesTotal" @click="openRestartConfirmation"><RefreshCw :size="14" :class="{ 'is-spinning': restarting }" />{{ restarting ? '重启中...' : '重启应用' }}</button></template>
@@ -81,27 +83,7 @@
     <PaginationControls :page="releasesPage" :page-size="releasesPageSize" :total="releasesTotal" :loading="releasesLoading" @page-change="changeReleasesPage" @page-size-change="changeReleasesPageSize" />
     </component>
 
-    <ApplicationNamespaceMoveDialog v-if="showNamespaceMove" :key="applicationID" :application-id="applicationID" @close="showNamespaceMove = false" @error="mutationError = $event" @adopted="finishNamespaceMove" />
-    <BaseModal teleport :open="showProjectTransfer" title="迁移到其他项目" :show-close="!transferringProject" :close-on-overlay="!transferringProject" :close-on-escape="!transferringProject" @close="closeProjectTransfer">
-      <EmptyState v-if="transferOptionsResource.loading.value" variant="loading" message="正在读取可迁移项目..." />
-      <template v-else-if="transferOptions">
-        <p>{{ application?.name }} · {{ transferOptions.current_project.name }}</p>
-        <p class="form-hint">继续在 {{ application?.environment?.namespace || application?.environment?.name }} 运行。保留发布历史和自动发布回调，迁移无需重启。</p>
-        <p v-if="activeRelease" class="form-hint">当前部署版本 {{ activeRelease.version || `#${activeRelease.sequence}` }}</p>
-        <div v-if="transferOptions.targets.length" class="form-group">
-          <label class="form-label">目标项目</label>
-          <SelectMenu v-model="transferTargetID" aria-label="目标项目" :disabled="transferringProject">
-            <option :value="0" disabled>选择目标项目</option>
-            <option v-for="project in transferOptions.targets" :key="project.id" :value="project.id">{{ project.name }}</option>
-          </SelectMenu>
-        </div>
-        <EmptyState v-else message="暂无其他可迁移的项目" />
-      </template>
-      <template #actions>
-        <button class="btn" :disabled="transferringProject" @click="closeProjectTransfer">取消</button>
-        <button class="btn btn-primary" :disabled="!transferTargetID || transferringProject" @click="submitProjectTransfer">{{ transferringProject ? '迁移中...' : '确认迁移' }}</button>
-      </template>
-    </BaseModal>
+    <ApplicationMigrationDialog v-if="showApplicationMigration" :key="applicationID" :application-id="applicationID" @close="showApplicationMigration = false" @error="mutationError = $event" @adopted="finishApplicationMigration" />
 
     <BaseModal :open="showApplicationSettings && !showWorkloadEditor" :teleport="embeddedInWorkspace" title="应用设置" dialog-class="application-settings-modal capability-section" :close-on-overlay="!savingCapabilities" :close-on-escape="!savingCapabilities" @close="closeApplicationSettings">
       <section class="application-setting-group">
@@ -499,8 +481,8 @@ import {
   deleteDeploymentTemplate,
   deleteEndpoint,
   getApplication,
-  getApplicationProjectTransferOptions,
   getApplicationDeployWebhook,
+  getApplicationMigrations,
   getApplicationConfigResources,
   getApplicationEndpoints,
   getApplicationSecretResources,
@@ -511,7 +493,6 @@ import {
   restartApplication as restartApplicationRequest,
   saveApplicationCapabilities,
   setDefaultDeploymentTemplate,
-  transferApplicationProject,
   updateDeploymentTemplate,
   updateEndpoint,
   updateWorkloadKind as updateWorkloadKindRequest,
@@ -532,7 +513,7 @@ import OverflowTooltip from '../../components/OverflowTooltip.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import SectionTabsHeader from '../../components/SectionTabsHeader.vue'
 import ApplicationRuntime from './ApplicationRuntime.vue'
-import ApplicationNamespaceMoveDialog from './ApplicationNamespaceMoveDialog.vue'
+import ApplicationMigrationDialog from './ApplicationMigrationDialog.vue'
 import ApplicationDatabaseProvisionDialog from './ApplicationDatabaseProvisionDialog.vue'
 import DatabaseTaskDialog from '../cloud/DatabaseTaskDialog.vue'
 import TemplateConfigurationEditor from './TemplateConfigurationEditor.vue'
@@ -567,20 +548,26 @@ const standaloneTab = ref(detailTabs.some(tab => tab.id === route?.query?.tab) ?
 const activeTab = computed(() => embeddedInWorkspace.value ? props.workspaceTab : standaloneTab.value)
 watch(() => route?.query?.tab, tab => { if (detailTabs.some(item => item.id === tab)) standaloneTab.value = tab })
 const application = ref(null)
-defineExpose({ ready: computed(() => Boolean(application.value)), openApplicationSettings, openProjectTransfer, openNamespaceMove })
+defineExpose({ ready: computed(() => Boolean(application.value)), openApplicationSettings, openApplicationMigration })
 const activeRelease = ref(null)
 const sourcePath = computed(() => deploymentReturnPath(route?.query?.return_to))
 const backPath = computed(() => {
   if (sourcePath.value.startsWith('/projects/') || sourcePath.value.split(/[?#]/, 1)[0] === '/applications') return sourcePath.value
-  const projectID = application.value?.management_project_id
-  return projectID ? `/projects/${projectID}?tab=environments` : '/applications'
+  return '/applications'
 })
-const transferOptionsResource = useAsyncResource(({ signal }, id) => getApplicationProjectTransferOptions(id, { signal }), null)
-const transferOptions = transferOptionsResource.data
-const showProjectTransfer = ref(false)
-const showNamespaceMove = ref(false)
-const transferTargetID = ref(0)
-const transferringProject = ref(false)
+const runtimeLocation = computed(() => {
+  const app = application.value
+  if (!app?.environment) return ''
+  return [app.project?.name || (app.project_id ? `项目 #${app.project_id}` : ''), app.environment.name || (app.environment_id ? `环境 #${app.environment_id}` : ''), app.environment.namespace].filter(Boolean).join(' / ')
+})
+const showApplicationMigration = ref(false)
+const activeMigration = ref(null)
+const activeMigrationLabel = computed(() => {
+  const migration = activeMigration.value
+  if (!migration) return ''
+  const phase = ({ preparing: '预配目标环境', prepared: '目标已预配', stopping: '停止源实例', starting: '启动目标实例', switching: '切换入口', routed: '入口已切换，等待接管', restoring: '恢复源实例', canceling: '取消并清理目标' })[migration.phase] || migration.phase
+  return `正在迁移应用：${migration.source_namespace} → ${migration.target_namespace} · ${phase}；发布与重启已暂停`
+})
 const runtimeReleases = computed(() => activeRelease.value ? [activeRelease.value] : [])
 const releaseHistoryResource = usePaginatedResource((query, options) => getApplicationReleasePage(query.applicationID, query, options), 'items')
 const { items: releases, total: releasesTotal, page: releasesPage, pageSize: releasesPageSize, loading: releasesLoading, changePage: changeReleasesPage, changePageSize: changeReleasesPageSize } = releaseHistoryResource
@@ -819,51 +806,14 @@ function templateRuntimeSummary(spec) {
 }
 
 let applicationLoadRequest = 0
-function openNamespaceMove() { showNamespaceMove.value = true }
-async function finishNamespaceMove(result) {
-  showNamespaceMove.value = false
+function openApplicationMigration() { showApplicationMigration.value = true }
+async function finishApplicationMigration(result) {
+  showApplicationMigration.value = false
   await router.push({ path: '/applications', query: {
     project_id: result.project_id,
     environment_id: result.environment_id,
     ...(embeddedInWorkspace.value ? { application_id: props.applicationID, tab: activeTab.value } : {}),
   } })
-}
-async function openProjectTransfer() {
-  transferTargetID.value = 0
-  showProjectTransfer.value = true
-  const result = await transferOptionsResource.refresh(props.applicationID)
-  const error = transferOptionsResource.error.value
-  if (showProjectTransfer.value && !result && error) {
-    closeProjectTransfer()
-    mutationError.value = error.message || '读取可迁移项目失败'
-  }
-}
-
-function closeProjectTransfer() {
-  if (transferringProject.value) return
-  showProjectTransfer.value = false
-  transferOptionsResource.cancel()
-  transferOptions.value = null
-}
-
-async function submitProjectTransfer() {
-  if (!transferOptions.value || !transferTargetID.value || transferringProject.value) return
-  transferringProject.value = true
-  const applicationID = props.applicationID
-  try {
-    const result = await transferApplicationProject(applicationID, transferOptions.value.current_project.id, transferTargetID.value)
-    if (applicationID !== props.applicationID) return
-    showProjectTransfer.value = false
-    application.value = { ...application.value, management_project_id: result.project_id === application.value.project_id ? null : result.project_id }
-    await router.push({ path: `/projects/${result.project_id}`, query: { tab: 'environments' } })
-  } catch (error) {
-    if (applicationID === props.applicationID) {
-      showProjectTransfer.value = false
-      mutationError.value = error.message || '迁移应用失败'
-    }
-  } finally {
-    transferringProject.value = false
-  }
 }
 
 async function loadApplication() {
@@ -875,7 +825,7 @@ async function loadApplication() {
   databaseProvisionTaskID.value = null
   databaseProvisionPendingTemplateID.value = null
   databaseProvisionPendingTaskID.value = null
-  closeProjectTransfer()
+  showApplicationMigration.value = false
   if (releaseHistoryResource.filters.value.applicationID !== applicationID) releaseHistoryResource.reset()
   closeTemplateEditor()
   releaseHistoryPolling.stop()
@@ -897,6 +847,10 @@ async function loadApplication() {
   const { result, loadedTemplates, loadedEndpoints, loadedDomains, loadedRegistries, configmaps, secrets, loadedRuntimeDomains } = loaded
   application.value = result.application
   activeRelease.value = result.active_release || null
+  activeMigration.value = null
+  void getApplicationMigrations(applicationID).then(list => {
+    if (request === applicationLoadRequest && applicationID === props.applicationID) activeMigration.value = (list || []).find(item => item.status === 'active') || null
+  }).catch(() => {})
   capabilityItems.value = (result.application.capabilities || []).map(value => ({ value }))
   workloadKind.value = result.application.workload_kind || 'deployment'
   await releaseHistoryResource.load({ applicationID })
@@ -1274,6 +1228,8 @@ watch(() => templateForm.value.volumes.map(volume => volume.claim_name).join(','
 .delegation-modal{width:min(620px,100%)}.delegation-token{min-height:118px;resize:vertical;font-family:var(--font-mono);font-size:11px;line-height:1.55;word-break:break-all}.copy-notice{margin:8px 0 0;color:var(--success);font-size:12px}.form-error{margin:8px 0 0;color:var(--danger);font-size:12px}
 .detail-heading{grid-column:1;grid-row:1;display:flex;min-width:0;flex-direction:column;justify-content:center;gap:8px}
 .detail-context{display:flex;min-height:26px;align-items:center;gap:16px;color:var(--text-secondary);font-size:12px}
+.detail-runtime-location{margin:0;color:var(--text-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.detail-runtime-location--embedded{margin:0 0 var(--space-12);}
 .detail-context .back-link{flex:none;margin-bottom:0}
 .detail-title-placeholder{width:min(280px,65%);height:30px;border-radius:var(--radius-control);background:var(--surface-hover)}
 .page-header.detail-tabs-header{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:minmax(76px,auto) 48px;column-gap:16px;row-gap:0;height:auto;min-height:124px;align-items:center}

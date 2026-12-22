@@ -31,6 +31,16 @@ func namespaceMoveReferences(pod corev1.PodSpec) (configs, secrets []string) {
 		if volume.Secret != nil {
 			secretNames[volume.Secret.SecretName] = true
 		}
+		if volume.Projected != nil {
+			for _, source := range volume.Projected.Sources {
+				if source.ConfigMap != nil {
+					configNames[source.ConfigMap.Name] = true
+				}
+				if source.Secret != nil {
+					secretNames[source.Secret.Name] = true
+				}
+			}
+		}
 	}
 	for _, container := range pod.Containers {
 		for _, field := range container.EnvFrom {

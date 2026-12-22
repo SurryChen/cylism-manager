@@ -37,20 +37,56 @@ export function getProjects(options) {
   return api.get('/projects', options)
 }
 
-export function getApplicationProjectTransferOptions(applicationID, options) {
-  return api.get(`/applications/${segment(applicationID)}/project-transfer`, options)
+export function getApplicationMigrationOptions(applicationID, options) {
+  return api.get(`/applications/${segment(applicationID)}/migration-options`, options)
 }
 
-export function transferApplicationProject(applicationID, fromProjectID, toProjectID) {
-  return putRequest(`/applications/${segment(applicationID)}/project-transfer`, { from_project_id: fromProjectID, to_project_id: toProjectID })
+export function preflightApplicationMigration(applicationID, payload, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations/preflight`, payload, options)
 }
 
-export function getApplicationNamespaceMoveOptions(applicationID, options) {
-  return api.get(`/applications/${segment(applicationID)}/namespace-move`, options)
+export function createApplicationMigration(applicationID, payload, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations`, payload, options)
 }
 
-export function moveApplicationNamespace(applicationID, payload) {
-  return putRequest(`/applications/${segment(applicationID)}/namespace-move`, payload)
+export function getApplicationMigrations(applicationID, options) {
+  return api.get(`/applications/${segment(applicationID)}/migrations`, options)
+}
+
+export function getApplicationMigration(applicationID, migrationID, options) {
+  return api.get(`/applications/${segment(applicationID)}/migrations/${segment(migrationID)}`, options)
+}
+
+export function prepareApplicationMigration(applicationID, migrationID, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations/${segment(migrationID)}/prepare`, undefined, options)
+}
+
+export function startApplicationMigration(applicationID, migrationID, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations/${segment(migrationID)}/start`, undefined, options)
+}
+
+export function switchApplicationMigration(applicationID, migrationID, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations/${segment(migrationID)}/switch`, undefined, options)
+}
+
+export function adoptApplicationMigration(applicationID, migrationID, payload, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations/${segment(migrationID)}/adopt`, payload, options)
+}
+
+export function restoreApplicationMigration(applicationID, migrationID, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations/${segment(migrationID)}/restore`, undefined, options)
+}
+
+export function cancelApplicationMigration(applicationID, migrationID, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations/${segment(migrationID)}/cancel`, undefined, options)
+}
+
+export function previewApplicationMigrationCleanup(applicationID, migrationID, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations/${segment(migrationID)}/cleanup/preview`, undefined, options)
+}
+
+export function cleanupApplicationMigration(applicationID, migrationID, payload, options) {
+  return postRequest(`/applications/${segment(applicationID)}/migrations/${segment(migrationID)}/cleanup`, payload, options)
 }
 
 export function getProjectEnvironments(projectID, options) {
@@ -122,7 +158,7 @@ export async function getApplicationProductVersions(applicationID, application, 
 		return await api.get(`/applications/${segment(applicationID)}/product-versions`, options)
 	} catch (error) {
 		if (!application?.project_id) throw error
-		const projectID = application.management_project_id || application.project_id
+		const projectID = application.project_id
 		const product = await getProjectWorkspace(projectID, options)
 		if (!product?.id) return []
 		const page = await getLifecyclePage(product.id, 'versions', { limit: 100, offset: 0 }, options)
@@ -194,10 +230,6 @@ export function createApplication({ projectID, environmentID, name }, options) {
   return postRequest('/applications', { project_id: projectID, environment_id: environmentID, name }, options)
 }
 
-export function copyApplication(applicationID, body) {
-  return postRequest(`/applications/${segment(applicationID)}/copy`, body)
-}
-
 export function deleteApplication(applicationID, options) {
   return deleteRequest(`/applications/${segment(applicationID)}`, options)
 }
@@ -228,10 +260,6 @@ export function deleteProjectEnvironment(projectID, environmentID, options) {
 
 export function syncProjectEnvironmentNamespace(projectID, environmentID, options) {
   return postRequest(`/projects/${segment(projectID)}/environments/${segment(environmentID)}/sync-namespace`, undefined, options)
-}
-
-export function copyProjectEnvironment(projectID, sourceID, body, options) {
-  return postRequest(`/projects/${segment(projectID)}/environments/${segment(sourceID)}/copy`, body, options)
 }
 
 export function createRelease(applicationID, payload, options) {

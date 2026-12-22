@@ -130,6 +130,15 @@ func (h *ApplicationHandler) DeployWebhook(c *gin.Context) {
 		apiShared.Error(c, http.StatusForbidden, apiShared.CodeForbidden, "当前应用的自动发布回调已关闭")
 		return
 	}
+	if active, activeErr := h.applications.GetActiveApplicationMigration(app.ID); activeErr != nil {
+		apiShared.DBError(c, "读取迁移状态失败")
+		return
+	} else if active != nil {
+		// Check before consuming the signed nonce so a fresh request can retry
+		// after migration completion.
+		apiShared.ApplicationMigrationActive(c, "")
+		return
+	}
 	var request struct {
 		Version   string                               `json:"version"`
 		Migration *applicationservice.MigrationRequest `json:"migration,omitempty"`
@@ -174,6 +183,10 @@ func (h *ApplicationHandler) DeployWebhook(c *gin.Context) {
 	}
 	prepared, err := workflow.CreateFromTemplate(c.Request.Context(), app, template, request.Version, 0, request.Migration)
 	if err != nil {
+		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
+			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
 		apiShared.ValidationError(c, err.Error())
 		return
 	}

@@ -118,12 +118,9 @@ const repositories = useAsyncResource(({ signal }, id) => getGitHubBindings(id, 
 const runtime = useAsyncResource(async ({ signal }, product) => {
   const environments = new Map()
   for (const app of product.related_applications || []) {
-    if ((app.management_project_id || app.project_id) === product.project_id && app.environment?.cluster_id) {
+    if (app.project_id === product.project_id && app.environment?.cluster_id) {
       environments.set(app.environment.id, app.environment.name)
     }
-  }
-  for (const app of product.transferred_applications || []) {
-    if (app.environment_id && !environments.has(app.environment_id)) environments.set(app.environment_id, app.environment)
   }
 
   const pages = await Promise.allSettled([...environments].map(async ([id, name]) => {
