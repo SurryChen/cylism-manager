@@ -91,6 +91,9 @@ func (s *Store) CreateEnvironment(environment *model.Environment) error {
 		return errors.New("environment is required")
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := ensureProjectNotArchived(tx, environment.ProjectID); err != nil {
+			return err
+		}
 		if err := ensureNamespaceAvailable(tx, environment.ClusterID, environment.Namespace, 0); err != nil {
 			return err
 		}
@@ -244,6 +247,9 @@ func (s *Store) CreateApplication(application *model.Application) error {
 		return err
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := ensureProjectNotArchived(tx, application.ProjectID); err != nil {
+			return err
+		}
 		if err := checkNamespaceMoveDestination(tx, application.EnvironmentID, application.Name, 0); err != nil {
 			return err
 		}

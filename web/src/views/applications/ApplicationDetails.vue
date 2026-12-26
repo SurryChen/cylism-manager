@@ -2,14 +2,14 @@
   <div :class="{ 'workspace-application-details': embeddedInWorkspace }">
     <SectionTabsHeader v-if="!embeddedInWorkspace" class="page-header detail-tabs-header" :title="application?.name || '应用详情'" :tabs="detailTabs" :active-tab="activeTab" @select="standaloneTab = $event">
       <template #title><div class="detail-heading"><div class="detail-context"><PageBackLink :to="backPath">{{ backPath.startsWith('/projects/') ? '返回项目' : '返回工作台' }}</PageBackLink></div><h1 v-if="application || readError" class="page-title">{{ application?.name || '应用详情' }}</h1><div v-else class="detail-title-placeholder" aria-hidden="true"></div></div></template>
-      <template #actions><div v-if="application" class="detail-heading-actions"><button class="btn btn-sm" :disabled="!application.environment?.cluster_id" @click="openApplicationMigration">迁移应用</button><button class="btn btn-sm" aria-label="应用设置" @click="openApplicationSettings"><Settings :size="14" />应用设置</button></div></template>
+      <template #actions><div v-if="application" class="detail-heading-actions"><span v-if="application.uninstalled_at" class="badge badge-offline">已卸载</span><button v-if="releasesTotal || application.uninstalled_at" class="btn btn-sm" type="button" @click="openApplicationUninstall">卸载应用</button><button class="btn btn-sm" :disabled="!application.environment?.cluster_id || Boolean(application.uninstalled_at)" @click="openApplicationMigration">迁移应用</button><button class="btn btn-sm" aria-label="应用设置" @click="openApplicationSettings"><Settings :size="14" />应用设置</button></div></template>
     </SectionTabsHeader>
     <div v-if="readError" data-testid="application-detail-read-error" class="k8s-banner k8s-banner-warn section-gap">{{ readError }}</div>
     <EmptyState v-else-if="embeddedInWorkspace && !application" variant="loading" message="正在读取应用..." />
     <p v-if="activeMigrationLabel" class="detail-runtime-location detail-runtime-location--embedded" role="status">{{ activeMigrationLabel }}</p>
 
     <ApplicationRuntime v-if="application && activeTab === 'runtime' && application.environment?.cluster_id" :application-id="applicationID" :cluster-id="application.environment.cluster_id" :releases="runtimeReleases" :embedded="embeddedInWorkspace">
-      <template #actions><button class="btn btn-sm" :disabled="restarting || !releasesTotal" @click="openRestartConfirmation"><RefreshCw :size="14" :class="{ 'is-spinning': restarting }" />{{ restarting ? '重启中...' : '重启应用' }}</button></template>
+      <template #actions><button class="btn btn-sm" :disabled="restarting || !releasesTotal || Boolean(application.uninstalled_at)" @click="openRestartConfirmation"><RefreshCw :size="14" :class="{ 'is-spinning': restarting }" />{{ restarting ? '重启中...' : '重启应用' }}</button></template>
     </ApplicationRuntime>
     <EmptyState v-else-if="application && activeTab === 'runtime'" message="当前环境尚未绑定集群" />
 
@@ -83,6 +83,7 @@
     </component>
 
     <ApplicationMigrationDialog v-if="showApplicationMigration" :key="applicationID" :application-id="applicationID" @close="showApplicationMigration = false" @error="mutationError = $event" @adopted="finishApplicationMigration" />
+    <ApplicationUninstallDialog :open="showApplicationUninstall" :application-id="applicationID" @close="showApplicationUninstall = false" @uninstalled="finishApplicationUninstall" />
 
     <BaseModal :open="showApplicationSettings && !showWorkloadEditor" :teleport="embeddedInWorkspace" title="应用设置" dialog-class="application-settings-modal capability-section" :close-on-overlay="!savingCapabilities" :close-on-escape="!savingCapabilities" @close="closeApplicationSettings">
       <section class="application-setting-group">
@@ -513,6 +514,7 @@ import EmptyState from '../../components/EmptyState.vue'
 import SectionTabsHeader from '../../components/SectionTabsHeader.vue'
 import ApplicationRuntime from './ApplicationRuntime.vue'
 import ApplicationMigrationDialog from './ApplicationMigrationDialog.vue'
+import ApplicationUninstallDialog from './ApplicationUninstallDialog.vue'
 import ApplicationDatabaseProvisionDialog from './ApplicationDatabaseProvisionDialog.vue'
 import DatabaseTaskDialog from '../cloud/DatabaseTaskDialog.vue'
 import TemplateConfigurationEditor from './TemplateConfigurationEditor.vue'
@@ -547,7 +549,7 @@ const standaloneTab = ref(detailTabs.some(tab => tab.id === route?.query?.tab) ?
 const activeTab = computed(() => embeddedInWorkspace.value ? props.workspaceTab : standaloneTab.value)
 watch(() => route?.query?.tab, tab => { if (detailTabs.some(item => item.id === tab)) standaloneTab.value = tab })
 const application = ref(null)
-defineExpose({ ready: computed(() => Boolean(application.value)), openApplicationSettings, openApplicationMigration })
+defineExpose({ ready: computed(() => Boolean(application.value)), openApplicationSettings, openApplicationMigration, openApplicationUninstall })
 const activeRelease = ref(null)
 const sourcePath = computed(() => deploymentReturnPath(route?.query?.return_to))
 const backPath = computed(() => {
@@ -555,6 +557,7 @@ const backPath = computed(() => {
   return '/applications'
 })
 const showApplicationMigration = ref(false)
+const showApplicationUninstall = ref(false)
 const activeMigration = ref(null)
 const activeMigrationLabel = computed(() => {
   const migration = activeMigration.value
@@ -801,8 +804,14 @@ function templateRuntimeSummary(spec) {
 
 let applicationLoadRequest = 0
 function openApplicationMigration() { showApplicationMigration.value = true }
+function openApplicationUninstall() { showApplicationUninstall.value = true }
+async function finishApplicationUninstall() {
+  showApplicationUninstall.value = false
+  await loadApplication()
+}
 async function finishApplicationMigration(result) {
   showApplicationMigration.value = false
+  showApplicationUninstall.value = false
   await router.push({ path: '/applications', query: {
     project_id: result.project_id,
     environment_id: result.environment_id,

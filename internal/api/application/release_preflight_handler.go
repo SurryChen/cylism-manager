@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	apiShared "github.com/cylism/cylism-manager/internal/api/shared"
+	"github.com/cylism/cylism-manager/internal/model"
 	applicationservice "github.com/cylism/cylism-manager/internal/service/application"
 	"github.com/gin-gonic/gin"
 )
@@ -34,6 +35,13 @@ func (h *ApplicationHandler) PreflightRelease(c *gin.Context) {
 	app, err := h.queries.GetApplication(applicationID)
 	if err != nil {
 		apiShared.NotFound(c, "应用不存在")
+		return
+	}
+	if archived, archivedErr := h.applications.IsProjectArchived(app.ProjectID); archivedErr != nil {
+		apiShared.DBError(c, "读取项目归档状态失败")
+		return
+	} else if archived {
+		apiShared.Conflict(c, model.ErrProjectArchived.Error())
 		return
 	}
 	version, err := h.selectedProductVersion(apiShared.UserID(c), applicationID, req.ProductVersionID, req.Version)

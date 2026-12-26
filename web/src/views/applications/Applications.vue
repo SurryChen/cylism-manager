@@ -53,6 +53,7 @@
                 <div class="application-actions-list">
                   <button type="button" :disabled="!applicationDetails?.ready" @click="applicationDetails.openApplicationSettings(); closeApplicationActions()">应用设置</button>
                   <button type="button" :disabled="!applicationDetails?.ready || !workspaceEnvironment?.cluster_id" @click="applicationDetails.openApplicationMigration(); closeApplicationActions()">迁移应用</button>
+                  <button type="button" :disabled="!applicationDetails?.ready || !workspaceEnvironment?.cluster_id" @click="applicationDetails.openApplicationUninstall(); closeApplicationActions()">卸载应用</button>
                 </div>
               </details>
             </template>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	apiShared "github.com/cylism/cylism-manager/internal/api/shared"
 	"github.com/cylism/cylism-manager/internal/k8s"
@@ -51,6 +52,9 @@ type applicationManagementRepository interface {
 	CreateProject(*model.Project) error
 	UpdateProject(*model.Project) error
 	DeleteProject(uint) error
+	GetProjectWorkspace(uint, uint) (*model.Product, error)
+	ArchiveProjectWorkspace(uint, uint) (*model.Product, error)
+	IsProjectArchived(uint) (bool, error)
 	CountProjectEnvironments(uint) (int64, error)
 	CountProjectApplications(uint) (int64, error)
 	ListEnvironments(uint) ([]model.Environment, error)
@@ -76,6 +80,8 @@ type applicationManagementRepository interface {
 	AddApplicationMigrationEvent(uint, string, string, string) error
 	ListApplicationMigrationEvents(uint) ([]model.ApplicationMigrationEvent, error)
 	DeleteUnreleasedApplication(uint) error
+	MarkApplicationUninstalled(uint, time.Time) error
+	HasPendingDatabaseOperationForApplication(uint) (bool, error)
 	UpdateApplication(*model.Application) error
 	ReplaceApplicationCapabilities(uint, []string) (*model.Application, error)
 	GetLatestSuccessfulRelease(uint) (*model.Release, error)
@@ -332,6 +338,10 @@ func (h *ApplicationHandler) CreateApplication(c *gin.Context) {
 	if err := h.applications.CreateApplication(app); err != nil {
 		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
 			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
+		if errors.Is(err, model.ErrProjectArchived) {
+			apiShared.Conflict(c, err.Error())
 			return
 		}
 		apiShared.Conflict(c, "该环境内应用名称已存在")

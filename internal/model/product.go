@@ -40,6 +40,7 @@ type Product struct {
 	IconURL             string                    `gorm:"size:1024" json:"icon_url"`
 	Identifier          string                    `gorm:"size:32" json:"identifier"`
 	Stage               string                    `gorm:"size:24;index;not null;default:idea" json:"stage"`
+	ArchivedAt          *time.Time                `json:"archived_at,omitempty"`
 	Links               []ProductLink             `gorm:"type:text;serializer:json" json:"links"`
 	NextAction          string                    `gorm:"size:512" json:"next_action"`
 	NextDueDate         *time.Time                `json:"next_due_date,omitempty"`

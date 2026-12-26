@@ -126,6 +126,13 @@ func (h *ApplicationHandler) DeployWebhook(c *gin.Context) {
 		apiShared.NotFound(c, "应用不存在")
 		return
 	}
+	if archived, archivedErr := h.applications.IsProjectArchived(app.ProjectID); archivedErr != nil {
+		apiShared.DBError(c, "读取项目归档状态失败")
+		return
+	} else if archived {
+		apiShared.Conflict(c, model.ErrProjectArchived.Error())
+		return
+	}
 	if !webhook.EnabledFor(app.Environment.Kind) {
 		apiShared.Error(c, http.StatusForbidden, apiShared.CodeForbidden, "当前应用的自动发布回调已关闭")
 		return
@@ -185,6 +192,10 @@ func (h *ApplicationHandler) DeployWebhook(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
 			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
+		if errors.Is(err, model.ErrProjectArchived) {
+			apiShared.Conflict(c, err.Error())
 			return
 		}
 		apiShared.ValidationError(c, err.Error())

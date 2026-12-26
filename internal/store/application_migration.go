@@ -71,6 +71,9 @@ func (s *Store) CreateApplicationMigration(input model.ApplicationMigrationCreat
 		if err != nil {
 			return err
 		}
+		if err := ensureProjectNotArchived(tx, app.ProjectID); err != nil {
+			return err
+		}
 		move.SourceEnvironmentID = app.EnvironmentID
 		_, target, err := store.checkApplicationNamespaceMove(move)
 		if err != nil {

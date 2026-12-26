@@ -124,6 +124,10 @@ func (h *ApplicationHandler) CreateEnvironment(c *gin.Context) {
 		if handleEnvironmentNamespaceError(c, err) {
 			return
 		}
+		if errors.Is(err, model.ErrProjectArchived) {
+			apiShared.Conflict(c, err.Error())
+			return
+		}
 		apiShared.Conflict(c, "环境名称已存在")
 		return
 	}

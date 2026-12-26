@@ -5,6 +5,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"strings"
+	"time"
 )
 
 var ErrProductResourceAccess = model.ErrProductResourceAccess
@@ -103,8 +104,8 @@ func (s *Store) SaveProduct(product *model.Product, projectIDs, applicationIDs [
 		if product.OwnerID == 0 {
 			return ErrProductResourceAccess
 		}
+		var current model.Product
 		if product.ID != 0 {
-			var current model.Product
 			if err := tx.Where("owner_id = ?", product.OwnerID).First(&current, product.ID).Error; err != nil {
 				return err
 			}
@@ -135,6 +136,22 @@ func (s *Store) SaveProduct(product *model.Product, projectIDs, applicationIDs [
 			return err
 		}
 		projectIDs = append(projectIDs, *product.ProjectID)
+		if product.Stage == model.ProductStageArchived {
+			if current.Stage != model.ProductStageArchived {
+				if err := ensureProjectCanArchive(tx, *product.ProjectID); err != nil {
+					return err
+				}
+				now := time.Now()
+				product.ArchivedAt = &now
+			} else if current.ArchivedAt != nil {
+				product.ArchivedAt = current.ArchivedAt
+			} else {
+				now := time.Now()
+				product.ArchivedAt = &now
+			}
+		} else {
+			product.ArchivedAt = nil
+		}
 		if err := tx.Omit(clause.Associations).Save(product).Error; err != nil {
 			return err
 		}

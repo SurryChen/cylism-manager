@@ -78,6 +78,11 @@ func (s *QueryService) ApplicationRuntimeInfos(ctx context.Context, reader Runti
 		} else {
 			runtime.Status = "not_released"
 		}
+		if app.UninstalledAt != nil {
+			runtime.Status = model.RuntimeStatusUninstalled
+			result[app.ID] = runtime
+			continue
+		}
 		result[app.ID] = runtime
 		byNamespace[app.Environment.Namespace] = append(byNamespace[app.Environment.Namespace], app)
 	}

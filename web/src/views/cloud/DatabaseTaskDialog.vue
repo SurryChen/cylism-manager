@@ -10,10 +10,20 @@
   </BaseModal>
   <BaseModal :open="open && Boolean(selected)" :title="`任务 #${selected || ''} · ${detail ? detailKindLabel : '详情'}`" size="large" teleport @close="$emit('close')">
     <div class="tasks-layout">
-      <div class="task-buttons detail-navigation"><button class="btn btn-sm" @click="backFromDetails"><ArrowLeft :size="15" />{{ returnToProvision ? '返回数据库绑定' : returnToBindings ? '返回数据库连接' : '返回任务列表' }}</button><button class="icon-button" title="刷新任务详情" aria-label="刷新任务详情" @click="select(selected)"><RefreshCw :size="15" /></button></div>
+      <div class="detail-toolbar">
+        <button class="btn btn-sm" @click="backFromDetails"><ArrowLeft :size="15" />{{ returnToProvision ? '返回数据库绑定' : returnToBindings ? '返回数据库连接' : '返回任务列表' }}</button>
+        <div class="detail-actions">
+          <button class="icon-button" title="刷新任务详情" aria-label="刷新任务详情" :disabled="!selected" @click="select(selected)"><RefreshCw :size="15" /></button>
+          <template v-if="detail">
+            <button v-if="['queued', 'running'].includes(detail.task.status)" class="btn btn-sm" :disabled="acting || detail.task.pause_requested" @click="control('pause')">{{ detail.task.pause_requested ? '等待检查点暂停' : '暂停' }}</button>
+            <button v-if="detail.task.status === 'paused'" class="btn btn-sm" :disabled="acting" @click="control('resume')">继续</button>
+            <button v-if="detail.task.kind === 'provision' && !detail.check_only && detail.task.status === 'failed'" class="btn btn-sm" :disabled="acting" @click="control('resume')">安全重试</button>
+            <button v-if="!['succeeded', 'cancelled', 'cancelling'].includes(detail.task.status) && !(detail.task.kind === 'provision' && (detail.check_only ? detail.task.status === 'failed' : detail.task.status === 'running'))" class="btn btn-sm" :disabled="acting" @click="confirmCancel = true">终止</button>
+          </template>
+        </div>
+      </div>
       <EmptyState v-if="!detail" variant="loading" message="正在读取任务详情..." />
       <template v-else-if="detail">
-        <div class="detail-heading"><strong>#{{ detail.task.id }} · {{ detailKindLabel }}</strong><div class="task-buttons"><button v-if="['queued', 'running'].includes(detail.task.status)" class="btn btn-sm" :disabled="acting || detail.task.pause_requested" @click="control('pause')">{{ detail.task.pause_requested ? '等待检查点暂停' : '暂停' }}</button><button v-if="detail.task.status === 'paused'" class="btn btn-sm" :disabled="acting" @click="control('resume')">继续</button><button v-if="detail.task.kind === 'provision' && !detail.check_only && detail.task.status === 'failed'" class="btn btn-sm" :disabled="acting" @click="control('resume')">安全重试</button><button v-if="!['succeeded', 'cancelled', 'cancelling'].includes(detail.task.status) && !(detail.task.kind === 'provision' && (detail.check_only ? detail.task.status === 'failed' : detail.task.status === 'running'))" class="btn btn-sm" :disabled="acting" @click="confirmCancel = true">终止</button></div></div>
         <ol class="phase-list"><li v-for="(phase, index) in detail.phases" :key="phase" :class="{ completed: index < detail.task.phase, current: index === detail.task.phase }"><span>{{ index < detail.task.phase ? '✓' : index + 1 }}</span>{{ phase }}</li></ol>
         <p v-if="detail.task.status !== 'succeeded' && detail.task.progress" class="form-hint">{{ detail.task.progress }}</p>
         <p v-if="detail.task.last_error" class="task-error">{{ detail.task.last_error }}</p>
@@ -97,9 +107,10 @@ watch(() => [props.open, props.resource, props.taskID], ([open]) => {
 
 <style scoped>
 .tasks-layout { display: grid; gap: var(--space-16); }
-.task-toolbar, .detail-heading, .task-buttons { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.task-table { min-width: 660px; }.task-table th:first-child { width: 155px; }.task-table th:nth-last-child(2) { width: 100px; }.task-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.task-toolbar, .task-pagination { padding: 14px 20px; }.task-table-wrap { padding: 0 20px; }.task-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--border-muted); }.task-pagination > .task-buttons { margin-left: auto; }.detail-navigation { justify-content: space-between; }.task-pagination :deep(.select-menu) { width: 125px; }
-.detail-heading { padding-top: 16px; border-top: 1px solid var(--border-muted); font-size: 13px; }
+.task-toolbar, .task-buttons { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.task-table { min-width: 660px; }.task-table th:first-child { width: 155px; }.task-table th:nth-last-child(2) { width: 100px; }.task-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.task-toolbar, .task-pagination { padding: 14px 20px; }.task-table-wrap { padding: 0 20px; }.task-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--border-muted); }.task-pagination > .task-buttons { margin-left: auto; }.task-pagination :deep(.select-menu) { width: 125px; }
+.detail-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border-muted); }
+.detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .phase-list { list-style: none; display: grid; gap: 10px; padding: 0; margin: 0; color: var(--text-secondary); font-size: 12px; }
 .phase-list li { display: flex; gap: 10px; align-items: center; }
 .phase-list li span { width: 22px; height: 22px; border: 1px solid var(--border-muted); border-radius: 50%; display: grid; place-items: center; }

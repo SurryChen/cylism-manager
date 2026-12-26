@@ -282,6 +282,7 @@ type ApplicationView struct {
 	Capabilities                []string                  `json:"capabilities"`
 	DefaultDeploymentTemplateID *uint                     `json:"default_deployment_template_id,omitempty"`
 	CreatedBy                   uint                      `json:"created_by"`
+	UninstalledAt               *time.Time                `json:"uninstalled_at,omitempty"`
 	CreatedAt                   time.Time                 `json:"created_at"`
 	UpdatedAt                   time.Time                 `json:"updated_at"`
 	Project                     *ProjectView              `json:"project,omitempty"`
@@ -327,7 +328,7 @@ func ApplicationDTO(a *model.Application) *ApplicationView {
 	if a == nil {
 		return nil
 	}
-	v := &ApplicationView{ID: a.ID, ProjectID: a.ProjectID, EnvironmentID: a.EnvironmentID, IngressEnvironmentID: a.IngressEnvironmentID, IngressNamespace: a.IngressNamespace, Name: a.Name, WorkloadKind: a.WorkloadKind, Capabilities: a.Capabilities, DefaultDeploymentTemplateID: a.DefaultDeploymentTemplateID, CreatedBy: a.CreatedBy, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
+	v := &ApplicationView{ID: a.ID, ProjectID: a.ProjectID, EnvironmentID: a.EnvironmentID, IngressEnvironmentID: a.IngressEnvironmentID, IngressNamespace: a.IngressNamespace, Name: a.Name, WorkloadKind: a.WorkloadKind, Capabilities: a.Capabilities, DefaultDeploymentTemplateID: a.DefaultDeploymentTemplateID, CreatedBy: a.CreatedBy, UninstalledAt: a.UninstalledAt, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
 	if a.Project.ID != 0 {
 		v.Project = ProjectDTO(&a.Project)
 	}

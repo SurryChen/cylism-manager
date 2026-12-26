@@ -234,6 +234,22 @@ export function deleteApplication(applicationID, options) {
   return deleteRequest(`/applications/${segment(applicationID)}`, options)
 }
 
+export function getApplicationUninstallPreview(applicationID, options) {
+  return api.get(`/applications/${segment(applicationID)}/uninstall-preview`, options)
+}
+
+export function uninstallApplication(applicationID, payload, options) {
+  return postRequest(`/applications/${segment(applicationID)}/uninstall`, payload, options)
+}
+
+export function getProjectArchivePreview(projectID, options) {
+  return api.get(`/projects/${segment(projectID)}/archive-preview`, options)
+}
+
+export function archiveProject(projectID, payload, options) {
+  return postRequest(`/projects/${segment(projectID)}/archive`, payload, options)
+}
+
 export function createProject(payload, options) {
   return postRequest('/projects', payload, options)
 }

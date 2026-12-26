@@ -25,7 +25,7 @@
             <details v-if="projectMode" ref="projectActions" class="project-actions" @focusout="onProjectActionsFocusOut" @keydown.esc.stop="closeProjectActions(true)">
               <summary class="icon-button" title="更多项目操作" aria-label="更多项目操作"><Ellipsis :size="16" aria-hidden="true" /></summary>
               <div class="project-actions-menu">
-                <button v-if="product.stage !== 'archived'" type="button" class="btn btn-sm" :disabled="busy" @click="closeProjectActions(); archiveOpen = true"><Archive :size="15" aria-hidden="true" />归档项目</button>
+                <button v-if="product.stage !== 'archived'" type="button" class="btn btn-sm" :disabled="busy" @click="closeProjectActions(); projectArchiveOpen = true"><Archive :size="15" aria-hidden="true" />归档项目</button>
                 <button type="button" class="btn btn-sm btn-danger" :disabled="busy" @click="closeProjectActions(); deleteTarget = product"><Trash2 :size="15" aria-hidden="true" />删除项目</button>
               </div>
             </details>
@@ -47,7 +47,8 @@
     <ProjectEnvironments v-else-if="tab === 'environments' && product.project_id" :project-i-d="String(product.project_id)" :return-to="route.fullPath" embedded @changed="refreshProduct" />
     <ProductLifecycle v-else-if="['tasks', 'versions', 'distributions'].includes(tab)" :key="product.id + '-' + tab" :product="product" :kind="tab" :initial-version-id="lifecycleVersionID" :return-to="projectMode ? route.fullPath : undefined" @changed="refreshProduct" @select-version="id => showVersionRecords('tasks', id)" @select-distributions="id => showVersionRecords('distributions', id)" @show-channels="openEditor('channels')" @update-release-units="updateReleaseUnits" />
     <ProductEditor :project-mode="projectMode" :open="editorOpen && Boolean(product)" :initial-tab="editorTab" :product="product" :busy="busy" @close="editorOpen = false" @save="save" />
-    <ConfirmDialog teleport :open="archiveOpen" :title="projectMode ? '归档项目' : '归档产品'" :message="projectMode ? '归档后项目将移入已归档列表，并退出活跃项目和行动汇总。已有部署资源不会被修改。可通过编辑基本信息恢复阶段。' : '归档后产品将移入已归档列表，并退出活跃产品和行动汇总。已有部署资源不会被修改。可通过编辑产品恢复阶段。'" confirm-text="归档" :busy="busy" @cancel="archiveOpen = false" @confirm="archive" />
+    <ConfirmDialog v-if="!projectMode" teleport :open="archiveOpen" title="归档产品" message="归档后产品将移入已归档列表，并退出活跃产品和行动汇总。已有部署资源不会被修改。可通过编辑产品恢复阶段。" confirm-text="归档" :busy="busy" @cancel="archiveOpen = false" @confirm="archive" />
+    <ProjectArchiveDialog v-if="projectMode" :open="projectArchiveOpen" :project-id="product?.project_id || routeID" :project-name="product?.name || ''" @close="projectArchiveOpen = false" @archived="finishProjectArchive" />
     <ProductDeleteDialog :project-mode="projectMode" :open="Boolean(deleteTarget)" :product="deleteTarget" :busy="busy" @cancel="deleteTarget = null" @confirm="remove" />
     <ErrorNoticeModal :open="Boolean(error)" :message="error" teleport @close="error = ''" />
   </div>
@@ -72,6 +73,7 @@ import ProductEditor from './ProductEditor.vue'
 import ProductMark from './ProductMark.vue'
 import ProductLifecycle from './ProductLifecycle.vue'
 import ProductDeleteDialog from './ProductDeleteDialog.vue'
+import ProjectArchiveDialog from './ProjectArchiveDialog.vue'
 import { stages, linkKinds, labelFor, stageClass, editableProduct } from './product-utils.js'
 import { formatShortDateTime as formatTime } from '../../utils/formatters.js'
 import '../../styles/products.css'
@@ -84,7 +86,7 @@ const router = useRouter()
 const resource = useAsyncResource(({ signal }, id) => props.projectMode ? getProjectWorkspace(id, { signal }) : getProduct(id, { signal }))
 const product = computed(() => resource.data.value)
 const tabs = computed(() => [{ id: 'overview', label: '总览' }, { id: 'tasks', label: props.projectMode ? '待办' : '事项' }, { id: 'versions', label: '版本' }, ...(props.projectMode ? [{ id: 'environments', label: '环境' }] : []), { id: 'distributions', label: '发行' }])
-const tab = ref('overview'), editorTab = ref('basics'), editorOpen = ref(false), archiveOpen = ref(false), busy = ref(false), error = ref('')
+const tab = ref('overview'), editorTab = ref('basics'), editorOpen = ref(false), archiveOpen = ref(false), projectArchiveOpen = ref(false), busy = ref(false), error = ref('')
 const lifecycleVersionID = ref('')
 const deleteTarget = ref(null)
 const projectActions = ref(null)
@@ -122,6 +124,7 @@ function onProjectActionsFocusOut(event) {
 }
 async function save(payload) { if (busy.value) return; busy.value = true; try { await updateProduct(product.value.id, payload); editorOpen.value = false; archiveOpen.value = false; await load() } catch (e) { error.value = e.message } finally { busy.value = false } }
 async function archive() { await save({ ...editableProduct(product.value), stage: 'archived' }) }
+async function finishProjectArchive() { projectArchiveOpen.value = false; await load() }
 async function remove() {
   if (busy.value || !deleteTarget.value) return
   const id = deleteTarget.value.id
@@ -129,7 +132,7 @@ async function remove() {
   try { if (props.projectMode) await deleteProjectWorkspace(product.value.project_id); else await deleteProduct(id); deleteTarget.value = null; await router.push(props.projectMode ? '/projects' : '/products') }
   catch (cause) { error.value = cause.message } finally { busy.value = false }
 }
-watch(() => [props.projectMode, routeID.value], () => { resource.data.value = null; editorOpen.value = false; archiveOpen.value = false; deleteTarget.value = null; lifecycleVersionID.value = ''; applyRouteTab(route.query?.tab); void load() }, { immediate: true })
+watch(() => [props.projectMode, routeID.value], () => { resource.data.value = null; editorOpen.value = false; archiveOpen.value = false; projectArchiveOpen.value = false; deleteTarget.value = null; lifecycleVersionID.value = ''; applyRouteTab(route.query?.tab); void load() }, { immediate: true })
 watch(() => route.query?.tab, applyRouteTab)
 </script>
 

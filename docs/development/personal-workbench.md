@@ -8,7 +8,7 @@
 - Environment 的 kind 保存 unclassified / development / testing / staging / production；旧环境默认待分类。
 - Application、Release 继续承载部署组件和真实发布。ProductVersion 组织迭代，可关联多次部署。
 - ProductDistribution、ProductDistributionEvent 保存 audience：unclassified / testing / production；正式渠道汇总只查询正式记录及正式发布快照。
-- 历史 product_projects / product_applications 引用继续保留，归档不会卸载或修改部署资源。
+- 历史 product_projects / product_applications 引用继续保留。归档前必须先卸载项目内的已部署应用；归档弹窗默认保留数据卷，也可显式确认清理平台托管 PVC。外置数据库、数据库账号及手动创建的存储不会自动删除。
 
 ## API
 

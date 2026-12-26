@@ -87,6 +87,13 @@ func (h *ApplicationHandler) CreateRelease(c *gin.Context) {
 		apiShared.NotFound(c, "应用不存在")
 		return
 	}
+	if archived, archivedErr := h.applications.IsProjectArchived(app.ProjectID); archivedErr != nil {
+		apiShared.DBError(c, "读取项目归档状态失败")
+		return
+	} else if archived {
+		apiShared.Conflict(c, model.ErrProjectArchived.Error())
+		return
+	}
 	template, err := h.resources.GetApplicationDeploymentTemplate(applicationID, req.TemplateID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		apiShared.ValidationError(c, "上线模板不存在或已停用")
@@ -109,6 +116,10 @@ func (h *ApplicationHandler) CreateRelease(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
 			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
+		if errors.Is(err, model.ErrProjectArchived) {
+			apiShared.Conflict(c, err.Error())
 			return
 		}
 		if errors.Is(err, applicationservice.ErrReleaseTemplateRead) {
@@ -152,11 +163,22 @@ func (h *ApplicationHandler) RestartApplication(c *gin.Context) {
 		apiShared.DBError(c, err.Error())
 		return
 	}
+	if archived, archivedErr := h.applications.IsProjectArchived(app.ProjectID); archivedErr != nil {
+		apiShared.DBError(c, "读取项目归档状态失败")
+		return
+	} else if archived {
+		apiShared.Conflict(c, model.ErrProjectArchived.Error())
+		return
+	}
 	workflow := h.releaseWorkflow()
 	prepared, err := workflow.Restart(c.Request.Context(), app, apiShared.UserID(c))
 	if err != nil {
 		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
 			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
+		if errors.Is(err, model.ErrProjectArchived) {
+			apiShared.Conflict(c, err.Error())
 			return
 		}
 		apiShared.ValidationError(c, err.Error())
@@ -191,6 +213,10 @@ func (h *ApplicationHandler) RetryRelease(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
 			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
+		if errors.Is(err, model.ErrProjectArchived) {
+			apiShared.Conflict(c, err.Error())
 			return
 		}
 		apiShared.BadRequest(c, "无法重试该发布")
@@ -230,6 +256,10 @@ func (h *ApplicationHandler) RollbackRelease(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, model.ErrApplicationNamespaceMaintenanceActive) {
 			apiShared.ApplicationMigrationActive(c, err.Error())
+			return
+		}
+		if errors.Is(err, model.ErrProjectArchived) {
+			apiShared.Conflict(c, err.Error())
 			return
 		}
 		apiShared.BadRequest(c, "无法回滚该发布")

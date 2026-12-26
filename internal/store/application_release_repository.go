@@ -47,17 +47,28 @@ func (s *Store) CreateRelease(release *model.Release) error {
 		if err := ensureNoNamespaceMaintenance(tx, release.ApplicationID); err != nil {
 			return err
 		}
-		if release.ExpectedEnvironmentID != 0 {
-			var app model.Application
-			if err := tx.Select("environment_id").First(&app, release.ApplicationID).Error; err != nil {
+		var app model.Application
+		appErr := tx.Select("id", "project_id", "environment_id").First(&app, release.ApplicationID).Error
+		if appErr != nil && !errors.Is(appErr, gorm.ErrRecordNotFound) {
+			return appErr
+		}
+		if appErr == nil {
+			if err := ensureProjectNotArchived(tx, app.ProjectID); err != nil {
 				return err
 			}
-			if app.EnvironmentID != release.ExpectedEnvironmentID {
-				return model.ErrApplicationNamespaceMoveChanged
+			if release.ExpectedEnvironmentID != 0 {
+				if app.EnvironmentID != release.ExpectedEnvironmentID {
+					return model.ErrApplicationNamespaceMoveChanged
+				}
 			}
 		}
 		if err := tx.Create(release).Error; err != nil {
 			return err
+		}
+		if appErr == nil {
+			if err := tx.Model(&model.Application{}).Where("id = ?", release.ApplicationID).Update("uninstalled_at", nil).Error; err != nil {
+				return err
+			}
 		}
 		if release.ProductVersionID == 0 {
 			return nil

@@ -10,7 +10,12 @@ import (
 	"time"
 )
 
-var ErrApplicationRequiresUninstall = errors.New("已有发布记录或访问入口，请先卸载集群资源")
+var (
+	ErrApplicationRequiresUninstall = errors.New("已有发布记录或访问入口，请先卸载集群资源")
+	ErrApplicationUninstallActive   = errors.New("应用有正在进行的发布、迁移或数据库任务，请先处理")
+	ErrProjectArchived              = errors.New("项目已归档，请先恢复项目后再操作")
+	ErrProjectArchiveBlocked        = errors.New("项目仍有未卸载的应用，请先卸载后再归档")
+)
 
 // Project is the business and authorization boundary for applications.
 type Project struct {
@@ -90,6 +95,7 @@ type Application struct {
 	Capabilities                []string              `gorm:"-" json:"capabilities"`
 	DefaultDeploymentTemplateID *uint                 `gorm:"index" json:"default_deployment_template_id,omitempty"`
 	CreatedBy                   uint                  `gorm:"index;not null" json:"created_by"`
+	UninstalledAt               *time.Time            `gorm:"index" json:"uninstalled_at,omitempty"`
 	CreatedAt                   time.Time             `json:"created_at"`
 	UpdatedAt                   time.Time             `json:"updated_at"`
 	Project                     Project               `gorm:"foreignKey:ProjectID" json:"project,omitempty"`

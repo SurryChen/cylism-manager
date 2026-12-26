@@ -38,6 +38,8 @@ type KubernetesAdapter interface {
 	InspectReleasePods(context.Context, applicationservice.ApplicationContext) (*model.ReleaseRuntime, error)
 	ValidatePersistentVolumeClaims(context.Context, applicationservice.ApplicationContext, applicationservice.ReleaseSpec) error
 	MigrateWorkloadKind(context.Context, applicationservice.ApplicationContext, applicationservice.ReleaseSpec, string) error
+	PlanApplicationUninstall(context.Context, k8sclient.ApplicationUninstallScope) (*k8sclient.ApplicationUninstallPlan, error)
+	UninstallApplication(context.Context, k8sclient.ApplicationUninstallScope, bool) (*k8sclient.ApplicationUninstallResult, error)
 	KubernetesAvailable() bool
 }
 
@@ -135,6 +137,20 @@ func (d *kubernetesDependencies) MigrateWorkloadKind(ctx context.Context, app ap
 	return d.migrator.MigrateWorkloadKind(ctx, app, spec, target)
 }
 func (d *kubernetesDependencies) KubernetesAvailable() bool { return d.available }
+
+func (d *kubernetesDependencies) PlanApplicationUninstall(ctx context.Context, scope k8sclient.ApplicationUninstallScope) (*k8sclient.ApplicationUninstallPlan, error) {
+	if d.namespaceMover == nil {
+		return nil, fmt.Errorf("Kubernetes 客户端未初始化")
+	}
+	return d.namespaceMover.PlanApplicationUninstallContext(ctx, scope)
+}
+
+func (d *kubernetesDependencies) UninstallApplication(ctx context.Context, scope k8sclient.ApplicationUninstallScope, cleanupData bool) (*k8sclient.ApplicationUninstallResult, error) {
+	if d.namespaceMover == nil {
+		return nil, fmt.Errorf("Kubernetes 客户端未初始化")
+	}
+	return d.namespaceMover.UninstallApplicationContext(ctx, scope, cleanupData)
+}
 
 func (d *kubernetesDependencies) StageApplicationNamespace(ctx context.Context, move k8sclient.ApplicationNamespaceMove, prepare bool) (k8sclient.ApplicationNamespaceMoveStatus, error) {
 	return d.namespaceMover.StageApplicationNamespace(ctx, move, prepare)

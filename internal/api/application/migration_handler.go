@@ -1099,6 +1099,14 @@ func (h *ApplicationHandler) buildMigrationPreflight(c *gin.Context, app *model.
 	if app.IngressEnvironmentID != 0 || app.IngressNamespace != "" {
 		addBlocker("legacy_ingress_anchor", "source", "应用仍保留旧版跨环境入口，请先单独迁移入口")
 	}
+	if app.UninstalledAt != nil {
+		addBlocker("application_uninstalled", "source", "应用已卸载，请先重新发布后再迁移")
+	}
+	if archived, archivedErr := h.applications.IsProjectArchived(app.ProjectID); archivedErr != nil {
+		addBlocker("project_state_unavailable", "source", "读取项目归档状态失败")
+	} else if archived {
+		addBlocker("project_archived", "source", model.ErrProjectArchived.Error())
+	}
 	if active, err := h.applications.GetActiveApplicationMigration(app.ID); err != nil {
 		addBlocker("migration_state_unavailable", "source", "读取迁移状态失败")
 	} else if active != nil {

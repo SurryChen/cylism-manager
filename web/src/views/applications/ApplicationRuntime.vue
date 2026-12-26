@@ -12,7 +12,7 @@
       </div>
       <FeedbackBanner v-if="error" tone="warning" :message="error" />
       <EmptyState v-if="!loaded && !error" variant="loading" message="正在读取运行状态" />
-      <EmptyState v-else-if="loaded && !pods.length" :message="runtime?.status === 'not_released' ? '尚未发布，当前没有 Pod' : '当前没有关联的 Pod'" />
+      <EmptyState v-else-if="loaded && !pods.length" :message="runtime?.status === 'not_released' ? '尚未发布，当前没有 Pod' : runtime?.status === 'uninstalled' ? '应用已卸载，集群资源已清理；重新发布后会重新部署' : '当前没有关联的 Pod'" />
       <div v-else-if="loaded" class="table-wrap runtime-table-wrap">
         <DataTable class="runtime-pods-table data-table--nowrap">
           <thead><tr><th>Pod</th><th>状态</th><th>版本</th><th>节点</th><th>重启</th><th>CPU</th><th>内存</th><TableActionCell header /></tr></thead>
@@ -79,8 +79,8 @@ let runtimeTimer
 let logTimer
 let logRequest = 0
 
-const statusLabel = computed(() => ({ running: '运行中', degraded: '异常', unavailable: '不可用', not_released: '未发布', deploying: '发布中' })[runtime.value?.status] || '未知')
-const statusClass = computed(() => runtime.value?.status === 'running' ? 'badge-online' : runtime.value?.status === 'not_released' ? 'badge-offline' : 'badge-danger')
+const statusLabel = computed(() => ({ running: '运行中', degraded: '异常', unavailable: '不可用', not_released: '未发布', uninstalled: '已卸载', deploying: '发布中' })[runtime.value?.status] || '未知')
+const statusClass = computed(() => runtime.value?.status === 'running' ? 'badge-online' : ['not_released', 'uninstalled'].includes(runtime.value?.status) ? 'badge-offline' : 'badge-danger')
 const activeVersion = computed(() => [...props.releases].filter(release => release.status === 'succeeded').sort((a, b) => b.sequence - a.sequence)[0]?.version || '-')
 
 function formatCPU(value) { return value == null ? '-' : `${value} m` }

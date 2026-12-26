@@ -45,6 +45,9 @@ type ApplicationManagementRepository interface {
 	CreateProject(*model.Project) error
 	UpdateProject(*model.Project) error
 	DeleteProject(uint) error
+	GetProjectWorkspace(uint, uint) (*model.Product, error)
+	ArchiveProjectWorkspace(uint, uint) (*model.Product, error)
+	IsProjectArchived(uint) (bool, error)
 	CountProjectEnvironments(uint) (int64, error)
 	CountProjectApplications(uint) (int64, error)
 
@@ -72,6 +75,8 @@ type ApplicationManagementRepository interface {
 	AddApplicationMigrationEvent(uint, string, string, string) error
 	ListApplicationMigrationEvents(uint) ([]model.ApplicationMigrationEvent, error)
 	DeleteUnreleasedApplication(uint) error
+	MarkApplicationUninstalled(uint, time.Time) error
+	HasPendingDatabaseOperationForApplication(uint) (bool, error)
 	UpdateApplication(*model.Application) error
 	ReplaceApplicationCapabilities(uint, []string) (*model.Application, error)
 	GetLatestSuccessfulRelease(uint) (*model.Release, error)

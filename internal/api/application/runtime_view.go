@@ -286,6 +286,9 @@ func (h *ApplicationHandler) workspaceApplicationInfos(ctx context.Context, name
 				runtime.Status = "unavailable"
 			}
 		}
+		if app.UninstalledAt != nil {
+			runtime = workspaceRuntimeSummary{Status: model.RuntimeStatusUninstalled}
+		}
 		infos = append(infos, workspaceApplicationInfo{ApplicationView: *apiShared.ApplicationDTO(&app), ActiveRelease: apiShared.ReleaseDTO(active), LatestRelease: apiShared.ReleaseDTO(latest), Runtime: runtime, EndpointURL: applicationEndpointURL(app), EndpointAccessMode: applicationEndpointAccessMode(app), EndpointCount: len(app.Endpoints)})
 	}
 	return infos
