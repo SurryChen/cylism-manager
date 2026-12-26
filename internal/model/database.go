@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 // DatabaseInstance describes either a MySQL service deployed by the platform
 // or an existing MySQL endpoint. External endpoints may be registered before
@@ -52,6 +56,141 @@ const (
 	DatabaseBindingAdditional = "additional"
 )
 
+const (
+	DatabasePrivilegeSelect = "SELECT"
+	DatabasePrivilegeInsert = "INSERT"
+	DatabasePrivilegeUpdate = "UPDATE"
+	DatabasePrivilegeDelete = "DELETE"
+)
+
+const (
+	DatabaseAccessScopeDatabase = "database"
+	DatabaseAccessScopeTables   = "tables"
+)
+
+var databaseRuntimePrivilegeOrder = []string{
+	DatabasePrivilegeSelect,
+	DatabasePrivilegeInsert,
+	DatabasePrivilegeUpdate,
+	DatabasePrivilegeDelete,
+}
+
+// NormalizeDatabasePrivileges validates the runtime DML privilege set and
+// returns it in stable order. DDL privileges belong to the migration account.
+func NormalizeDatabasePrivileges(values []string) ([]string, error) {
+	if len(values) == 0 {
+		return nil, fmt.Errorf("请至少选择一项数据库操作权限")
+	}
+	selected := make(map[string]bool, len(values))
+	for _, raw := range values {
+		value := strings.ToUpper(strings.TrimSpace(raw))
+		valid := false
+		for _, candidate := range databaseRuntimePrivilegeOrder {
+			if value == candidate {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return nil, fmt.Errorf("数据库操作权限无效；仅支持查询、新增、更新和删除")
+		}
+		selected[value] = true
+	}
+	normalized := make([]string, 0, len(selected))
+	for _, privilege := range databaseRuntimePrivilegeOrder {
+		if selected[privilege] {
+			normalized = append(normalized, privilege)
+		}
+	}
+	return normalized, nil
+}
+
+// RuntimePrivilegesFromLegacy maps the previous access_mode + allow_delete
+// representation to an explicit privilege set.
+func RuntimePrivilegesFromLegacy(accessMode string, allowDelete bool) ([]string, error) {
+	switch accessMode {
+	case "read_only":
+		if allowDelete {
+			return nil, fmt.Errorf("只读连接不能授予删除权限")
+		}
+		return []string{DatabasePrivilegeSelect}, nil
+	case "read_write":
+		privileges := []string{DatabasePrivilegeSelect, DatabasePrivilegeInsert, DatabasePrivilegeUpdate}
+		if allowDelete {
+			privileges = append(privileges, DatabasePrivilegeDelete)
+		}
+		return privileges, nil
+	case "":
+		if allowDelete {
+			return nil, fmt.Errorf("请明确选择运行权限")
+		}
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("数据库权限模式无效")
+	}
+}
+
+// AccessModeForDatabasePrivileges keeps legacy fields and older clients
+// meaningful while privileges remain the source of truth.
+func AccessModeForDatabasePrivileges(privileges []string) (string, bool) {
+	normalized, err := NormalizeDatabasePrivileges(privileges)
+	if err != nil {
+		return "", false
+	}
+	contains := func(target string) bool {
+		for _, privilege := range normalized {
+			if privilege == target {
+				return true
+			}
+		}
+		return false
+	}
+	if len(normalized) == 1 && normalized[0] == DatabasePrivilegeSelect {
+		return "read_only", false
+	}
+	allowDelete := contains(DatabasePrivilegeDelete)
+	if len(normalized) == 3 && contains(DatabasePrivilegeSelect) && contains(DatabasePrivilegeInsert) && contains(DatabasePrivilegeUpdate) {
+		return "read_write", false
+	}
+	if len(normalized) == 4 {
+		return "read_write", true
+	}
+	return "custom", allowDelete
+}
+
+// DatabaseBindingPrivileges returns the effective runtime privilege set.
+func DatabaseBindingPrivileges(binding DatabaseBinding) []string {
+	if len(binding.Privileges) > 0 {
+		if normalized, err := NormalizeDatabasePrivileges(binding.Privileges); err == nil {
+			return normalized
+		}
+		return nil
+	}
+	privileges, err := RuntimePrivilegesFromLegacy(binding.AccessMode, binding.AllowDelete)
+	if err != nil {
+		return nil
+	}
+	return privileges
+}
+
+// DatabaseBindingAccessScope returns the explicit or inferred grant scope.
+func DatabaseBindingAccessScope(binding DatabaseBinding) string {
+	if binding.AccessScope == DatabaseAccessScopeDatabase || binding.AccessScope == DatabaseAccessScopeTables {
+		return binding.AccessScope
+	}
+	if len(binding.Tables) > 0 {
+		return DatabaseAccessScopeTables
+	}
+	if len(DatabaseBindingPrivileges(binding)) > 0 {
+		return DatabaseAccessScopeDatabase
+	}
+	return ""
+}
+
+func HasDatabaseRuntimePrivileges(binding DatabaseBinding) bool {
+	return len(DatabaseBindingPrivileges(binding)) > 0
+}
+
 type DatabaseBinding struct {
 	Role                       string     `gorm:"size:16;not null;default:''" json:"role"`
 	ID                         uint       `gorm:"primaryKey" json:"id"`
@@ -62,6 +201,8 @@ type DatabaseBinding struct {
 	Username                   string     `gorm:"size:64" json:"username,omitempty"`
 	Prefix                     string     `gorm:"size:32;uniqueIndex:idx_database_bindings_template_prefix;not null" json:"prefix"`
 	AccessMode                 string     `gorm:"size:16;not null;default:legacy" json:"access_mode"`
+	AccessScope                string     `gorm:"size:16;not null;default:''" json:"access_scope,omitempty"`
+	Privileges                 []string   `gorm:"type:text;serializer:json" json:"privileges,omitempty"`
 	Tables                     []string   `gorm:"type:text;serializer:json" json:"tables,omitempty"`
 	TLS                        bool       `json:"tls,omitempty"`
 	AllowDelete                bool       `json:"allow_delete,omitempty"`

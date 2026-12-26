@@ -32,27 +32,19 @@ func validateProvisionRequest(req *Request) error {
 	if req.BindingRole != "" && (req.Name == "" || len([]rune(req.Name)) > 128) {
 		return fmt.Errorf("请填写连接名称，最多 128 个字符")
 	}
-	if req.BindingRole == model.DatabaseBindingPrimary && req.AccessMode != "" {
-		return fmt.Errorf("主数据库权限由已有账号或新建主库账号决定")
+	if req.BindingRole == model.DatabaseBindingAdditional && req.MigrationUsername != "" {
+		return fmt.Errorf("附加数据库不配置独立迁移账号")
 	}
-	if req.BindingRole == model.DatabaseBindingAdditional && (req.AccessMode == "" || req.MigrationUsername != "") {
-		return fmt.Errorf("附加数据库只支持只读或运行读写权限")
+	if err := normalizeProvisionPermissions(req); err != nil {
+		return err
 	}
 	req.Prefix = strings.ToUpper(strings.TrimSpace(req.Prefix))
-	if req.AccessMode == "" {
-		if req.Prefix == "" && req.BindingRole != model.DatabaseBindingAdditional {
-			req.Prefix = "DATABASE"
-		}
-		if len(req.Tables) != 0 || req.AllowDelete {
-			return fmt.Errorf("请明确选择运行权限")
-		}
-	} else {
-		if req.AccessMode != "read_only" && req.AccessMode != "read_write" {
-			return fmt.Errorf("数据库权限模式无效")
-		}
+	if len(req.Privileges) > 0 {
 		if req.Name == "" || len([]rune(req.Name)) > 128 {
 			return fmt.Errorf("请填写连接名称，最多 128 个字符")
 		}
+	} else if req.Prefix == "" && req.BindingRole != model.DatabaseBindingAdditional {
+		req.Prefix = "DATABASE"
 	}
 	if !validProvisionPrefix(req.Prefix) {
 		return fmt.Errorf("变量前缀必须以大写字母开头，最多 26 个字符，可包含大写字母、数字和下划线")
@@ -66,11 +58,8 @@ func validateProvisionRequest(req *Request) error {
 	if (req.UseExistingAccount && (!req.UseExistingDatabase || req.DatabaseUser == "")) || (!req.UseExistingAccount && req.DatabasePassword != "") {
 		return fmt.Errorf("使用已有账号时，请填写已存在的数据库及账号")
 	}
-	if req.GrantMissingPrivileges && (!req.UseExistingAccount || req.AccessMode == "") {
-		return fmt.Errorf("仅支持为已指定权限范围的已有运行账号补授权限")
-	}
-	if req.AccessMode == "read_only" && req.AllowDelete {
-		return fmt.Errorf("只读连接不能授予删除权限")
+	if (req.SyncPermissions || req.GrantMissingPrivileges) && (!req.UseExistingAccount || len(req.Privileges) == 0) {
+		return fmt.Errorf("仅支持为已指定权限范围的已有运行账号同步或补授权限")
 	}
 	if len(req.Tables) > 100 || len(req.Tables) > 0 && !req.UseExistingDatabase {
 		return fmt.Errorf("可为已有数据库指定最多 100 张表")
@@ -97,6 +86,73 @@ func validateProvisionRequest(req *Request) error {
 	return nil
 }
 
+func normalizeProvisionPermissions(req *Request) error {
+	hasNewPermissions := len(req.Privileges) > 0 || req.AccessScope != ""
+	hasLegacyPermissions := req.AccessMode != "" || req.AllowDelete
+	if req.BindingRole == model.DatabaseBindingPrimary && (hasNewPermissions || hasLegacyPermissions) {
+		return fmt.Errorf("主数据库权限由已有账号或新建主库账号决定")
+	}
+	if !hasNewPermissions && !hasLegacyPermissions {
+		if req.BindingRole == model.DatabaseBindingAdditional {
+			return fmt.Errorf("请至少选择一项附加数据库操作权限")
+		}
+		if len(req.Tables) > 0 || req.AccessScope != "" {
+			return fmt.Errorf("请明确定义数据库操作权限")
+		}
+		return nil
+	}
+	var privileges []string
+	if len(req.Privileges) > 0 {
+		normalized, err := model.NormalizeDatabasePrivileges(req.Privileges)
+		if err != nil {
+			return err
+		}
+		privileges = normalized
+		if req.AccessMode != "" || req.AllowDelete {
+			legacy, err := model.RuntimePrivilegesFromLegacy(req.AccessMode, req.AllowDelete)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(privileges, legacy) {
+				return fmt.Errorf("数据库权限参数不一致，请刷新后重试")
+			}
+		}
+	} else {
+		legacy, err := model.RuntimePrivilegesFromLegacy(req.AccessMode, req.AllowDelete)
+		if err != nil {
+			return err
+		}
+		privileges = legacy
+	}
+	if len(privileges) == 0 {
+		return fmt.Errorf("请至少选择一项数据库操作权限")
+	}
+	req.Privileges = privileges
+	req.AccessMode, req.AllowDelete = model.AccessModeForDatabasePrivileges(privileges)
+	scope := req.AccessScope
+	if scope == "" {
+		if len(req.Tables) > 0 {
+			scope = model.DatabaseAccessScopeTables
+		} else {
+			scope = model.DatabaseAccessScopeDatabase
+		}
+	}
+	switch scope {
+	case model.DatabaseAccessScopeDatabase:
+		if len(req.Tables) > 0 {
+			return fmt.Errorf("整库授权不能同时指定数据表")
+		}
+	case model.DatabaseAccessScopeTables:
+		if len(req.Tables) == 0 {
+			return fmt.Errorf("指定表授权至少需要填写一张数据表")
+		}
+	default:
+		return fmt.Errorf("数据库授权范围无效")
+	}
+	req.AccessScope = scope
+	return nil
+}
+
 func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Request, target *model.DatabaseInstance) (*provisionInput, *endpoint, uint, uint, error) {
 	var app model.Application
 	if err := tx.Preload("Environment").First(&app, req.ApplicationID).Error; err != nil || app.EnvironmentID != req.EnvironmentID || app.Environment.ClusterID != req.ClusterID {
@@ -116,7 +172,7 @@ func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Reques
 			return nil, nil, 0, 0, fmt.Errorf("连接的变量前缀已固定，请使用新增绑定")
 		}
 	} else if err := query.Where("prefix = ?", req.Prefix).First(&existing).Error; err == nil {
-		if req.BindingRole != "" || req.AccessMode != "" {
+		if req.BindingRole != "" || req.AccessMode != "" || len(req.Privileges) > 0 {
 			return nil, nil, 0, 0, fmt.Errorf("变量前缀 %s 已绑定", req.Prefix)
 		}
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -150,17 +206,26 @@ func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Reques
 			existing.AccessMode != "" && existing.AccessMode != "legacy" && req.UseExistingAccount &&
 			req.DatabaseName == existing.DatabaseName && req.DatabaseUser == existing.Username && target.ID == existing.InstanceID {
 			req.AccessMode, req.Tables, req.AllowDelete = existing.AccessMode, existing.Tables, existing.AllowDelete
+			req.Privileges = model.DatabaseBindingPrivileges(existing)
+			req.AccessScope = model.DatabaseBindingAccessScope(existing)
 		}
 		if role == model.DatabaseBindingPrimary && req.AccessMode == "" && req.MigrationUsername != "" &&
 			!(existing.ID != 0 && req.UseExistingAccount && req.DatabaseName == existing.DatabaseName &&
 				req.DatabaseUser == existing.Username && target.ID == existing.InstanceID) {
 			req.AccessMode, req.AllowDelete = "read_write", true
+			req.Privileges = []string{model.DatabasePrivilegeSelect, model.DatabasePrivilegeInsert, model.DatabasePrivilegeUpdate, model.DatabasePrivilegeDelete}
+			req.AccessScope = model.DatabaseAccessScopeDatabase
 		}
-		if role == model.DatabaseBindingAdditional && req.AccessMode == "" {
+		if role == model.DatabaseBindingAdditional && req.AccessMode == "" && len(req.Privileges) == 0 {
 			if req.Name != "" {
-				return nil, nil, 0, 0, fmt.Errorf("请选择附加数据库的只读或运行读写权限")
+				return nil, nil, 0, 0, fmt.Errorf("请选择附加数据库的操作权限")
 			}
-			req.AccessMode = "read_write"
+			req.Privileges = []string{model.DatabasePrivilegeSelect, model.DatabasePrivilegeInsert, model.DatabasePrivilegeUpdate}
+			req.AccessMode, req.AllowDelete = model.AccessModeForDatabasePrivileges(req.Privileges)
+			req.AccessScope = model.DatabaseAccessScopeDatabase
+		}
+		if len(req.Privileges) > 0 && req.AccessScope == "" {
+			req.AccessScope = model.DatabaseAccessScopeDatabase
 		}
 		if err := validateMigrationBindingChange(template, existing, req.Prefix, req.MigrationUsername); err != nil {
 			return nil, nil, 0, 0, err
@@ -189,7 +254,7 @@ func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Reques
 	if !req.CheckOnly {
 		needsAdmin := !req.UseExistingAccount || provision.MigrationUsername != "" && !provision.UseExistingMigrationAccount
 		hasAdmin := target.EncryptedRoot != "" || target.AdminUsername != "" && target.EncryptedAdmin != ""
-		if needsAdmin || provision.GrantMissingPrivileges && hasAdmin {
+		if needsAdmin || (provision.GrantMissingPrivileges || provision.SyncPermissions) && hasAdmin {
 			ep, err = s.resolve(ctx, tx, req.Target, req.ClusterID)
 		}
 	}
@@ -198,15 +263,21 @@ func (s *Service) prepareProvision(ctx context.Context, tx *gorm.DB, req *Reques
 
 func (s *Service) provisionCredentials(tx *gorm.DB, req *Request, appName string, template model.ApplicationDeploymentTemplate, existing model.DatabaseBinding, instanceID uint) (*provisionInput, error) {
 	p := &provisionInput{BindingRole: req.BindingRole, BindingID: existing.ID, ApplicationID: req.ApplicationID, TemplateID: template.ID, Prefix: req.Prefix, Name: req.Name, AccessMode: req.AccessMode,
-		Tables: req.Tables, AllowDelete: req.AllowDelete, TLS: req.TLS, DatabaseName: req.DatabaseName, Username: req.DatabaseUser, Password: req.DatabasePassword,
-		UseExistingDatabase: req.UseExistingDatabase, RequireExistingDatabase: req.UseExistingDatabase, UseExistingAccount: req.UseExistingAccount, GrantMissingPrivileges: req.GrantMissingPrivileges,
+		AccessScope: req.AccessScope, Privileges: append([]string(nil), req.Privileges...), Tables: req.Tables, AllowDelete: req.AllowDelete, TLS: req.TLS, DatabaseName: req.DatabaseName, Username: req.DatabaseUser, Password: req.DatabasePassword,
+		UseExistingDatabase: req.UseExistingDatabase, RequireExistingDatabase: req.UseExistingDatabase, UseExistingAccount: req.UseExistingAccount, GrantMissingPrivileges: req.GrantMissingPrivileges, SyncPermissions: req.SyncPermissions,
 		MigrationUsername: req.MigrationUsername, MigrationPassword: req.MigrationPassword, UseExistingMigrationAccount: req.UseExistingMigrationAccount, CheckOnly: req.CheckOnly}
 	if req.CheckOnly {
 		p.Prefix, p.AccessMode, p.Tables, p.AllowDelete, p.TLS = existing.Prefix, existing.AccessMode, existing.Tables, existing.AllowDelete, existing.TLS
+		p.AccessScope = model.DatabaseBindingAccessScope(existing)
+		p.Privileges = model.DatabaseBindingPrivileges(existing)
 		if p.AccessMode == "legacy" {
 			p.AccessMode = ""
 		}
+		if len(p.Privileges) > 0 {
+			p.AccessMode, p.AllowDelete = model.AccessModeForDatabasePrivileges(p.Privileges)
+		}
 		p.GrantMissingPrivileges = false
+		p.SyncPermissions = false
 		p.DatabaseName, p.Username, p.Password, p.UseExistingAccount = existing.DatabaseName, existing.Username, "", true
 		if p.BindingRole == model.DatabaseBindingPrimary {
 			p.MigrationUsername, p.MigrationPassword, p.UseExistingMigrationAccount = existing.MigrationUsername, "", true
@@ -264,7 +335,9 @@ func (s *Service) provisionCredentials(tx *gorm.DB, req *Request, appName string
 			}
 		}
 		if !req.UseExistingAccount && sameRuntime && p.AccessMode != "" &&
-			(existing.AccessMode != p.AccessMode || existing.AllowDelete != p.AllowDelete || !slices.Equal(existing.Tables, p.Tables)) {
+			(!slices.Equal(model.DatabaseBindingPrivileges(existing), p.Privileges) ||
+				model.DatabaseBindingAccessScope(existing) != p.AccessScope ||
+				!slices.Equal(existing.Tables, p.Tables)) {
 			return nil, fmt.Errorf("变更权限范围时，请指定新的应用账号，现有服务可在下次发布时切换")
 		}
 	}

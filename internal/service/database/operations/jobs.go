@@ -394,6 +394,12 @@ func errorMessage(code string) string {
 	if code == "provision_account_host_mismatch" {
 		return "当前登录匹配到另一条同名 MySQL 账号记录，请核对账号主机范围后重新绑定"
 	}
+	if code == "provision_privileges_invalid" {
+		return "运行账号权限参数无效，请重新选择查询、新增、更新或删除权限"
+	}
+	if code == "provision_scope_invalid" {
+		return "数据库授权范围无效，请重新选择整库或指定表"
+	}
 	if code == "provision_unverified_roles" {
 		return "无法读取应用账号当前启用的角色权限，请核对数据库角色配置"
 	}
@@ -420,6 +426,7 @@ func errorMessage(code string) string {
 			"provision_admin_connect": "连接数据库管理账号", "provision_check_existing": "检查数据库和账号",
 			"provision_create_database": "创建业务数据库", "provision_create_user": "创建应用账号",
 			"provision_verify_account": "验证已有应用账号", "provision_grant": "授权应用账号",
+			"provision_revoke":         "回收应用账号多余权限",
 			"provision_check_writable": "检查目标实例只读状态", "provision_check_privileges": "读取应用账号权限",
 			"provision_select_database": "验证应用账号能使用指定数据库",
 			"provision_check_tables":    "检查目标数据库表",

@@ -215,7 +215,30 @@ func (s *Service) finalizeProvisionTemplate(tx *gorm.DB, task *model.DatabaseOpe
 	if err = tx.Save(&template).Error; err != nil {
 		return err
 	}
-	binding := model.DatabaseBinding{Role: role, ID: existing.ID, InstanceID: taskTargetID(task), TemplateID: template.ID, ApplicationID: provision.ApplicationID, DatabaseName: provision.DatabaseName, Username: provision.Username, Prefix: provision.Prefix, AccessMode: provision.AccessMode, Tables: provision.Tables, AllowDelete: provision.AllowDelete, TLS: provision.TLS, Name: provision.Name, MigrationUsername: provision.MigrationUsername, CheckedAt: &now, CheckResult: "连接与权限检查通过", CreatedAt: existing.CreatedAt}
+	privileges := append([]string(nil), provision.Privileges...)
+	if len(privileges) == 0 && provision.AccessMode != "" && provision.AccessMode != "legacy" {
+		if legacy, legacyErr := model.RuntimePrivilegesFromLegacy(provision.AccessMode, provision.AllowDelete); legacyErr == nil {
+			privileges = legacy
+		}
+	}
+	accessMode, allowDelete := provision.AccessMode, provision.AllowDelete
+	if len(privileges) > 0 {
+		normalized, normalizeErr := model.NormalizeDatabasePrivileges(privileges)
+		if normalizeErr != nil {
+			return normalizeErr
+		}
+		privileges = normalized
+		accessMode, allowDelete = model.AccessModeForDatabasePrivileges(privileges)
+	}
+	accessScope := provision.AccessScope
+	if accessScope == "" && len(privileges) > 0 {
+		if len(provision.Tables) > 0 {
+			accessScope = model.DatabaseAccessScopeTables
+		} else {
+			accessScope = model.DatabaseAccessScopeDatabase
+		}
+	}
+	binding := model.DatabaseBinding{Role: role, ID: existing.ID, InstanceID: taskTargetID(task), TemplateID: template.ID, ApplicationID: provision.ApplicationID, DatabaseName: provision.DatabaseName, Username: provision.Username, Prefix: provision.Prefix, AccessMode: accessMode, AccessScope: accessScope, Privileges: privileges, Tables: provision.Tables, AllowDelete: allowDelete, TLS: provision.TLS, Name: provision.Name, MigrationUsername: provision.MigrationUsername, CheckedAt: &now, CheckResult: "连接与权限检查通过", CreatedAt: existing.CreatedAt}
 	if provision.MigrationPassword != "" {
 		binding.EncryptedMigrationPassword, err = security.Encrypt(s.key, provision.MigrationPassword)
 		if err != nil {
@@ -285,7 +308,8 @@ func RecordBindingAudit(tx *gorm.DB, action string, actorID, environmentID uint,
 	details, err := json.Marshal(map[string]any{
 		"environment_id": environmentID, "template_id": binding.TemplateID, "binding_id": binding.ID,
 		"role": binding.Role, "instance_id": binding.InstanceID, "database_name": binding.DatabaseName, "prefix": binding.Prefix,
-		"username": binding.Username, "access_mode": binding.AccessMode, "tables": binding.Tables,
+		"username": binding.Username, "access_mode": binding.AccessMode, "access_scope": model.DatabaseBindingAccessScope(binding),
+		"privileges": model.DatabaseBindingPrivileges(binding), "tables": binding.Tables,
 		"allow_delete": binding.AllowDelete, "tls": binding.TLS, "migration_username": binding.MigrationUsername,
 	})
 	if err != nil {
@@ -304,7 +328,7 @@ func (req Request) recordProvisionAudit(tx *gorm.DB, outcome, summary string) er
 	}
 	binding := model.DatabaseBinding{Role: req.BindingRole, ID: req.BindingID, TemplateID: req.TemplateID, ApplicationID: req.ApplicationID,
 		InstanceID: req.DatabaseInstanceID, Prefix: req.Prefix, DatabaseName: req.DatabaseName, Username: req.DatabaseUser,
-		AccessMode: req.AccessMode, Tables: req.Tables, AllowDelete: req.AllowDelete, TLS: req.TLS, MigrationUsername: req.MigrationUsername}
+		AccessMode: req.AccessMode, AccessScope: req.AccessScope, Privileges: req.Privileges, Tables: req.Tables, AllowDelete: req.AllowDelete, TLS: req.TLS, MigrationUsername: req.MigrationUsername}
 	action := "bind"
 	if req.CheckOnly {
 		action = "check"

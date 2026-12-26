@@ -46,7 +46,7 @@ func (s *Service) switchConnections(task *model.DatabaseOperation) error {
 			if e := tx.First(&binding, conn.BindingID).Error; e != nil {
 				return fmt.Errorf("绑定已变化，请重新创建切换任务")
 			}
-			if binding.Role == model.DatabaseBindingAdditional || binding.MigrationUsername != "" || binding.AccessMode != "" && binding.AccessMode != "legacy" {
+			if binding.Role == model.DatabaseBindingAdditional || binding.MigrationUsername != "" || model.HasDatabaseRuntimePrivileges(binding) {
 				return fmt.Errorf("连接 %s 配置了独立迁移账号，请编辑此连接并重新授权目标库后再切换", binding.Prefix)
 			}
 			if e := tx.Preload("Environment").First(&app, binding.ApplicationID).Error; e != nil {

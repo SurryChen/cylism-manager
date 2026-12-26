@@ -32,6 +32,7 @@ type SwitchConnection struct {
 type Request struct {
 	BindingRole                 string             `json:"binding_role,omitempty"`
 	GrantMissingPrivileges      bool               `json:"grant_missing_privileges,omitempty"`
+	SyncPermissions             bool               `json:"sync_permissions,omitempty"`
 	BindingID                   uint               `json:"binding_id,omitempty"`
 	Name                        string             `json:"name,omitempty"`
 	CheckOnly                   bool               `json:"check_only,omitempty"`
@@ -46,6 +47,8 @@ type Request struct {
 	TemplateRevision            uint               `json:"template_revision,omitempty"`
 	Prefix                      string             `json:"prefix,omitempty"`
 	AccessMode                  string             `json:"access_mode,omitempty"`
+	AccessScope                 string             `json:"access_scope,omitempty"`
+	Privileges                  []string           `json:"privileges,omitempty"`
 	Tables                      []string           `json:"tables,omitempty"`
 	TLS                         bool               `json:"tls,omitempty"`
 	AllowDelete                 bool               `json:"allow_delete,omitempty"`
@@ -94,6 +97,7 @@ type jobInput struct {
 type provisionInput struct {
 	BindingRole                 string   `json:"binding_role,omitempty"`
 	GrantMissingPrivileges      bool     `json:"grant_missing_privileges,omitempty"`
+	SyncPermissions             bool     `json:"sync_permissions,omitempty"`
 	BindingID                   uint     `json:"binding_id,omitempty"`
 	Name                        string   `json:"name,omitempty"`
 	CheckOnly                   bool     `json:"check_only,omitempty"`
@@ -102,6 +106,8 @@ type provisionInput struct {
 	TemplateID                  uint     `json:"template_id"`
 	Prefix                      string   `json:"prefix"`
 	AccessMode                  string   `json:"access_mode"`
+	AccessScope                 string   `json:"access_scope,omitempty"`
+	Privileges                  []string `json:"privileges,omitempty"`
 	Tables                      []string `json:"tables,omitempty"`
 	TLS                         bool     `json:"tls,omitempty"`
 	AllowDelete                 bool     `json:"allow_delete,omitempty"`

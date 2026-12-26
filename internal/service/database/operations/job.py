@@ -160,12 +160,36 @@ def check_provision_writable(session):
             'provision_target_read_only')
 
 def runtime_privileges(value):
+    if value.get('privileges'):
+        selected = value.get('privileges')
+        require(isinstance(selected, list) and len(selected) > 0, 'provision_privileges_invalid')
+        require(all(isinstance(item, str) and item in RUNTIME_PRIVILEGES for item in selected),
+                'provision_privileges_invalid')
+        return tuple(item for item in RUNTIME_PRIVILEGES if item in set(selected))
     mode = value.get('access_mode') or ''
     if mode == 'read_only':
         return ('SELECT',)
     if not mode:
         return RUNTIME_PRIVILEGES
+    if mode != 'read_write':
+        raise Rejected('provision_privileges_invalid')
     return ('SELECT', 'INSERT', 'UPDATE') + (('DELETE',) if value.get('allow_delete') else ())
+
+def scoped_runtime(value):
+    return bool(value.get('access_mode') or value.get('privileges') or value.get('access_scope'))
+
+def runtime_read_only(value):
+    if value.get('access_mode') == 'read_only':
+        return True
+    credentials = value.get('privileges')
+    return bool(credentials) and set(credentials) == {'SELECT'}
+
+def runtime_tables(value):
+    tables = value.get('tables') or []
+    scope = value.get('access_scope') or ('tables' if tables else 'database')
+    require(scope in ('database', 'tables') and (scope == 'tables') == bool(tables),
+            'provision_scope_invalid')
+    return tables
 
 def validate_provision_tables(session, database, tables):
     for table in tables:
@@ -175,14 +199,14 @@ def validate_provision_tables(session, database, tables):
 DIRECT_GRANT = re.compile(r'^GRANT (.+?) ON (?:TABLE )?(\*|`(?:[^`]|``)+`)\.(\*|`(?:[^`]|``)+`) TO ')
 SAFE_IDENTIFIER = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}', re.ASCII)
 
-def missing_scoped_privileges(session, database, tables, required):
+def inspect_runtime_grants(session, database, allowed_privileges):
     variables = dict(session.run_sql(
         "SHOW VARIABLES WHERE Variable_name IN ('partial_revokes', 'lower_case_table_names', 'mandatory_roles')"
     ).fetch_all())
     require(not variables.get('mandatory_roles', '').strip(), 'provision_unverified_roles')
     literal = variables.get('partial_revokes') == 'ON'
     fold = str.lower if variables.get('lower_case_table_names', '0') != '0' else lambda value: value
-    expected = {fold(table): set() for table in tables} if tables else {'*': set()}
+    grants = {}
     for (grant,) in session.run_sql('SHOW GRANTS FOR CURRENT_USER').fetch_all():
         match = DIRECT_GRANT.match(grant)
         require(match is not None, 'provision_unverified_roles' if ' ON ' not in grant else 'provision_privileges_too_broad')
@@ -190,23 +214,85 @@ def missing_scoped_privileges(session, database, tables, required):
         if names == 'USAGE' and schema == table == '*' and ' WITH ' not in grant:
             continue
         require(' WITH GRANT OPTION' not in grant and ' WITH ADMIN OPTION' not in grant, 'provision_privileges_too_broad')
-        privileges = set(names.split(', '))
+        privileges = names.split(', ')
+        require(all(name in allowed_privileges for name in privileges), 'provision_privileges_too_broad')
         # Database-level grants treat underscores as wildcards unless escaped
         # or partial_revokes is enabled. A table qualifier is always literal.
         schema = schema[1:-1]
         if table == '*' and not literal:
             require(re.search(r'(?<!\\)[%_]', schema) is None, 'provision_privileges_too_broad')
             schema = schema.replace('\\_', '_').replace('\\%', '%')
-        table_scope = '*' if table == '*' else fold(table[1:-1])
-        require(fold(schema) == fold(database) and table_scope in expected and privileges <= set(required),
+        require(fold(schema) == fold(database), 'provision_privileges_too_broad')
+        if table == '*':
+            scope, table_name = '*', None
+        else:
+            table_name = table[1:-1].replace('``', '`')
+            scope = fold(table_name)
+        entry = grants.get(scope)
+        if entry is None:
+            grants[scope] = {'table': table_name, 'privileges': set(privileges)}
+        else:
+            entry['privileges'].update(privileges)
+    return grants, fold
+
+def desired_runtime_grants(tables, required, fold):
+    desired = {}
+    if tables:
+        for table in tables:
+            desired[fold(table)] = {'table': table, 'privileges': set(required)}
+    else:
+        desired['*'] = {'table': None, 'privileges': set(required)}
+    return desired
+
+def runtime_grant_changes(current, desired, required):
+    grants, revokes = {}, {}
+    for scope, entry in current.items():
+        target = desired.get(scope)
+        extra = entry['privileges'] - (target['privileges'] if target else set())
+        if extra:
+            revokes[scope] = {'table': entry['table'],
+                              'privileges': [name for name in RUNTIME_PRIVILEGES if name in extra]}
+    for scope, target in desired.items():
+        have = current.get(scope, {}).get('privileges', set())
+        missing = target['privileges'] - have
+        if missing:
+            grants[scope] = {'table': target['table'],
+                             'privileges': [name for name in required if name in missing]}
+    return grants, revokes
+
+def missing_scoped_privileges(session, database, tables, required):
+    current, fold = inspect_runtime_grants(session, database, set(RUNTIME_PRIVILEGES) | set(required))
+    desired = desired_runtime_grants(tables, required, fold)
+    for scope, entry in current.items():
+        require(scope in desired and entry['privileges'] <= desired[scope]['privileges'],
                 'provision_privileges_too_broad')
-        expected[table_scope].update(privileges)
     missing = {}
-    for table in tables or ['*']:
-        privileges = [name for name in required if name not in expected[fold(table)]]
+    for scope, target in desired.items():
+        privileges = [name for name in required if name not in current.get(scope, {}).get('privileges', set())]
         if privileges:
-            missing[table] = privileges
+            missing[target['table'] if target['table'] is not None else '*'] = privileges
     return missing
+
+def inspect_runtime_account_for_sync(target, value):
+    global stage
+    app_id = str(value['application_id'])
+    stage = 'provision_verify_account@' + app_id
+    required = runtime_privileges(value)
+    tables = runtime_tables(value)
+    session = connect(dict(target, user=value['username'], password=value['password']))
+    try:
+        stage = 'provision_check_writable@' + app_id
+        if not runtime_read_only(value):
+            check_provision_writable(session)
+        stage = 'provision_check_privileges@' + app_id
+        current, fold = inspect_runtime_grants(session, value['database_name'], RUNTIME_PRIVILEGES)
+        matched_user, _, account_host = str(scalar(session, 'SELECT CURRENT_USER()')).partition('@')
+        require(matched_user == value['username'] and bool(account_host), 'provision_account_host_mismatch')
+        desired = desired_runtime_grants(tables, required, fold)
+        grants, revokes = runtime_grant_changes(current, desired, required)
+        return account_host, grants, revokes
+    finally:
+        session.close()
 
 def require_complete_grants(missing):
     privileges = sorted({name for scope in missing.values() for name in scope})
@@ -220,7 +306,7 @@ def verify_provision_account(target, value, migration=False, creating=False, all
     session = connect(dict(target, user=username, password=password))
     try:
         stage = 'provision_check_writable@' + app_id
-        if migration or value.get('access_mode') != 'read_only':
+        if migration or not runtime_read_only(value):
             check_provision_writable(session)
         stage = 'provision_check_privileges@' + app_id
         database = value['database_name']
@@ -228,7 +314,7 @@ def verify_provision_account(target, value, migration=False, creating=False, all
         required = RUNTIME_PRIVILEGES + MIGRATION_PRIVILEGES if migration else runtime_privileges(value)
         missing = {}
         account_host = ''
-        if migration or value.get('access_mode'):
+        if migration or scoped_runtime(value):
             if creating:
                 require(scalar(session, 'SELECT CURRENT_USER()') == username + '@%',
                         'provision_account_host_mismatch')
@@ -262,7 +348,7 @@ def grant_provision_account(admin, target, value, migration=False):
                                         [username]).fetch_one())
     account = quote_literal(username) + "@'%'"
     if account_exists:
-        if migration or value.get('access_mode'):
+        if migration or scoped_runtime(value):
             verify_provision_account(target, value, migration=migration, creating=True)
         else:
             stage = 'provision_verify_account@' + app_id
@@ -273,14 +359,14 @@ def grant_provision_account(admin, target, value, migration=False):
     stage = 'provision_grant@' + app_id
     if migration:
         privileges = RUNTIME_PRIVILEGES + MIGRATION_PRIVILEGES
-    elif value.get('access_mode'):
+    elif scoped_runtime(value):
         privileges = runtime_privileges(value)
     else:
         privileges = RUNTIME_PRIVILEGES + MIGRATION_PRIVILEGES + ('CREATE TEMPORARY TABLES', 'LOCK TABLES', 'EXECUTE', 'CREATE VIEW', 'SHOW VIEW', 'TRIGGER', 'EVENT', 'CREATE ROUTINE', 'ALTER ROUTINE')
     tables = [] if migration else value.get('tables') or []
     grant_scopes(admin, database, account, dict.fromkeys(tables or ['*'], privileges),
-                 exact=bool(migration or value.get('access_mode') or value.get('binding_role') == 'primary'))
-    if migration or value.get('access_mode') or value.get('binding_role') == 'primary':
+                 exact=bool(migration or scoped_runtime(value) or value.get('binding_role') == 'primary'))
+    if migration or scoped_runtime(value) or value.get('binding_role') == 'primary':
         verify_provision_account(target, value, migration=migration)
 
 def grant_scopes(admin, database, account, grants, exact=True):
@@ -293,6 +379,19 @@ def grant_scopes(admin, database, account, grants, exact=True):
         scope = '`' + schema + '`.*' if table == '*' else '`' + database + '`.`' + table + '`'
         admin.run_sql('GRANT ' + ', '.join(privileges) + ' ON ' + scope + ' TO ' + account)
 
+def revoke_scopes(admin, database, account, revokes):
+    schema = database
+    if '*' in revokes:
+        partial_revokes = dict(admin.run_sql("SHOW VARIABLES LIKE 'partial_revokes'").fetch_all()).get('partial_revokes')
+        if partial_revokes != 'ON':
+            schema = database.replace('_', chr(92) + '_')
+    for entry in revokes.values():
+        if entry['table'] is None:
+            scope = '`' + schema + '`.*'
+        else:
+            scope = '`' + database + '`.`' + entry['table'].replace('`', '``') + '`'
+        admin.run_sql('REVOKE ' + ', '.join(entry['privileges']) + ' ON ' + scope + ' FROM ' + account)
+
 def provision_database(target, value):
     global stage
     app_id = str(value['application_id'])
@@ -300,18 +399,21 @@ def provision_database(target, value):
     require(SAFE_IDENTIFIER.fullmatch(database) and database.lower() not in SYSTEM, 'database_name_invalid')
     for username in (value['username'], value.get('migration_username') or value['username']):
         require(SAFE_IDENTIFIER.fullmatch(username) and len(username) <= 32, 'database_user_invalid')
-    tables = value.get('tables') or []
+    tables = runtime_tables(value)
     require(all(SAFE_IDENTIFIER.fullmatch(table) for table in tables), 'provision_table_missing')
     has_migration = bool(value.get('migration_username'))
-    account_host, missing = '', {}
+    account_host, missing, grant_diff, revoke_diff = '', {}, {}, {}
     if value.get('use_existing_account'):
-        can_grant = not value.get('check_only') and value.get('grant_missing_privileges') and bool(target.get('user'))
-        account_host, missing = verify_provision_account(target, value, allow_missing=can_grant)
+        if value.get('sync_permissions') and not value.get('check_only') and bool(target.get('user')):
+            account_host, grant_diff, revoke_diff = inspect_runtime_account_for_sync(target, value)
+        else:
+            can_grant = not value.get('check_only') and value.get('grant_missing_privileges') and bool(target.get('user'))
+            account_host, missing = verify_provision_account(target, value, allow_missing=can_grant)
     if has_migration and value.get('use_existing_migration_account'):
         verify_provision_account(target, value, migration=True)
-    if value.get('check_only') or (value.get('use_existing_account') and not missing and
+    if value.get('check_only') or (value.get('use_existing_account') and not missing and not grant_diff and not revoke_diff and
             (not has_migration or value.get('use_existing_migration_account'))):
-        return 0
+        return 0, 0
     stage = 'provision_admin_connect@' + app_id
     admin = connect(target)
     try:
@@ -320,12 +422,12 @@ def provision_database(target, value):
         stage = 'provision_check_existing@' + app_id
         schema_exists = bool(admin.run_sql('SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?', [database]).fetch_one())
         require(schema_exists or not value.get('require_existing_database'), 'database_missing')
-        if value.get('access_mode') and schema_exists and not value.get('require_existing_database'):
+        if scoped_runtime(value) and schema_exists and not value.get('require_existing_database'):
             require(value.get('resume_partial'), 'database_exists_confirm_existing')
         if tables:
             stage = 'provision_check_tables@' + app_id
             validate_provision_tables(admin, database, tables)
-        if value.get('access_mode') or has_migration or value.get('binding_role') == 'primary':
+        if scoped_runtime(value) or has_migration or value.get('binding_role') == 'primary':
             admin.run_sql("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'")
         if not schema_exists:
             stage = 'provision_create_database@' + app_id
@@ -334,12 +436,25 @@ def provision_database(target, value):
             grant_provision_account(admin, target, value)
         if has_migration and not value.get('use_existing_migration_account'):
             grant_provision_account(admin, target, value, migration=True)
+        added, removed = 0, 0
+        account = quote_literal(value['username']) + '@' + quote_literal(account_host)
+        if revoke_diff:
+            stage = 'provision_revoke@' + app_id
+            revoke_scopes(admin, database, account, revoke_diff)
+            removed = sum(len(entry['privileges']) for entry in revoke_diff.values())
         if missing:
             stage = 'provision_grant@' + app_id
-            account = quote_literal(value['username']) + '@' + quote_literal(account_host)
             grant_scopes(admin, database, account, missing)
+            added += sum(len(privileges) for privileges in missing.values())
+        if grant_diff:
+            stage = 'provision_grant@' + app_id
+            grant_map = {('*' if entry['table'] is None else entry['table']): entry['privileges']
+                         for entry in grant_diff.values()}
+            grant_scopes(admin, database, account, grant_map)
+            added += sum(len(entry['privileges']) for entry in grant_diff.values())
+        if missing or grant_diff or revoke_diff:
             verify_provision_account(target, value)
-        return sum(len(privileges) for privileges in missing.values())
+        return added, removed
     finally:
         admin.close()
 
@@ -374,9 +489,10 @@ try:
         values = req.get('provisions') or [req['provision']]
         results = []
         for value in values:
-            added = provision_database(req['target'], value)
+            added, revoked = provision_database(req['target'], value)
             results.append({'application_id': value['application_id'], 'database_name': value['database_name'],
-                            'username': value['username'], 'runtime_grants_added': added})
+                            'username': value['username'], 'runtime_grants_added': added,
+                            'runtime_grants_revoked': revoked})
         emit({'result': {'applications': results}})
     elif kind == 'replication_discover':
         stage = 'source_connect'

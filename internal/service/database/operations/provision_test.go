@@ -134,6 +134,8 @@ script=json.loads(sys.stdin.readline()); request=json.loads(sys.stdin.readline()
 queries=[]; selected_schemas=[]
 request['provision']['check_migration_privileges']=test['Migration']
 request['provision']['access_mode']=test['AccessMode']
+request['provision']['privileges']=test['Privileges']
+request['provision']['access_scope']=test['AccessScope']
 request['provision']['tables']=test['Tables']
 request['provision']['check_only']=bool(test['AccessMode'])
 class Result:
@@ -176,12 +178,16 @@ assert all(query.startswith(('SELECT ', 'SHOW ', 'USE ')) for query in queries)
 os.write(_event_fd,b'account-verified')
 `
 	for _, test := range []struct {
-		Name, Failure, Roles, AccessMode                     string
+		Name, Failure, Roles, AccessMode, AccessScope        string
 		Migration, ReadOnly, PartialRevokes, DatabaseMissing bool
-		Grants, Tables                                       []string
+		Grants, Tables, Privileges                           []string
 	}{
 		{Name: "read-only table on replica", AccessMode: "read_only", ReadOnly: true, Tables: []string{"players"}, Grants: []string{"GRANT USAGE ON *.* TO user", "GRANT SELECT ON `legacy_ai`.`players` TO user"}},
 		{Name: "write scope on one table", AccessMode: "read_write", Tables: []string{"notes"}, Grants: []string{"GRANT SELECT, INSERT, UPDATE ON `legacy_ai`.`notes` TO user"}},
+		{Name: "custom select and delete on one table", AccessMode: "custom", AccessScope: "tables", Privileges: []string{"SELECT", "DELETE"}, Tables: []string{"players"}, Grants: []string{"GRANT SELECT, DELETE ON `legacy_ai`.`players` TO user"}},
+		{Name: "custom missing delete privilege", AccessMode: "custom", AccessScope: "tables", Privileges: []string{"SELECT", "DELETE"}, Tables: []string{"players"}, Failure: "provision_missing_privileges:DELETE", Grants: []string{"GRANT SELECT ON `legacy_ai`.`players` TO user"}},
+		{Name: "whole database select and insert", AccessMode: "custom", AccessScope: "database", Privileges: []string{"SELECT", "INSERT"}, Grants: []string{"GRANT SELECT, INSERT ON `legacy\\_ai`.* TO user"}},
+		{Name: "inconsistent scope rejected", AccessMode: "custom", AccessScope: "database", Privileges: []string{"SELECT"}, Tables: []string{"players"}, Failure: "provision_scope_invalid", Grants: []string{"GRANT SELECT ON `legacy_ai`.`players` TO user"}},
 		{Name: "extra table rejected", AccessMode: "read_only", Tables: []string{"players"}, Failure: "provision_privileges_too_broad", Grants: []string{"GRANT SELECT ON `legacy_ai`.`players` TO user", "GRANT SELECT ON `legacy_ai`.`notes` TO user"}},
 		{Name: "extra privilege rejected", AccessMode: "read_only", Tables: []string{"players"}, Failure: "provision_privileges_too_broad", Grants: []string{"GRANT SELECT, UPDATE ON `legacy_ai`.`players` TO user"}},
 		{Name: "wildcard schema rejected", AccessMode: "read_only", Failure: "provision_privileges_too_broad", Grants: []string{"GRANT SELECT ON `legacy_ai`.* TO user"}},
@@ -558,9 +564,10 @@ target = {'user': 'admin'}
 value = {'application_id': 1, 'username': 'reader', 'password': 'password', 'database_name': database,
          'tables': ['one', 'two'], 'access_mode': 'read_write',
          'use_existing_account': True, 'require_existing_database': True, 'grant_missing_privileges': True}
-assert provision_database(target, value) == 1
+added, revoked = provision_database(target, value)
+assert added == 1 and revoked == 0
 assert len(admins) == len(mutations) == 1
-assert provision_database(target, value) == 0
+assert provision_database(target, value) == (0, 0)
 assert len(admins) == len(mutations) == 1
 grants['two'].remove('UPDATE')
 for check_only in (False, True):
@@ -581,5 +588,113 @@ assert len(admins) == len(mutations) == 1
 	cmd.Stdin = strings.NewReader(string(script))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("verification and additive grants: %v\n%s", err, output)
+	}
+}
+
+func TestExistingAccountSyncsRuntimePermissionsByDiff(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, _ := json.Marshal(jobScript)
+	program := `import json, re, sys
+source = json.loads(sys.stdin.readline())
+exec(source[source.index('SYSTEM ='):source.index("kind = ''")])
+class Rejected(Exception):
+    pass
+def require(condition, code):
+    if not condition: raise Rejected(code)
+database = 'game_data'
+bt = chr(96)
+tables = {'players', 'orders'}
+grants = {'*': {'SELECT', 'INSERT', 'DELETE'}}
+mutations = []
+admin_connections = []
+class Result:
+    def __init__(self, rows): self.rows = rows
+    def fetch_one(self): return self.rows[0] if self.rows else None
+    def fetch_all(self): return self.rows
+    def get_column_names(self): return []
+class Session:
+    def __init__(self, user): self.user = user
+    def close(self): pass
+    def run_sql(self, sql, args=None):
+        if sql.startswith('SELECT @@global.read_only'): return Result([(False,)])
+        if sql.startswith('SHOW VARIABLES WHERE'):
+            return Result([('partial_revokes', 'ON'), ('lower_case_table_names', '0'), ('mandatory_roles', '')])
+        if sql == "SHOW VARIABLES LIKE 'partial_revokes'": return Result([('partial_revokes', 'ON')])
+        if sql == 'SELECT CURRENT_USER()': return Result([(self.user + '@10.%',)])
+        if sql == 'SHOW GRANTS FOR CURRENT_USER':
+            rows = [('GRANT USAGE ON *.* TO ' + self.user,)]
+            order = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE']
+            for scope, perms in grants.items():
+                names = [name for name in order if name in perms]
+                target = bt + database + bt + '.*' if scope == '*' else bt + database + bt + '.' + bt + scope + bt
+                rows.append(('GRANT ' + ', '.join(names) + ' ON ' + target + ' TO ' + self.user,))
+            return Result(rows)
+        if sql.startswith('SELECT TABLE_NAME'):
+            return Result([(args[1],)] if args[1] in tables else [])
+        if sql.startswith('USE '): return Result([])
+        if sql.startswith('SELECT SCHEMA_NAME'): return Result([(database,)])
+        if sql.startswith('SET SESSION'): return Result([])
+        if sql.startswith('REVOKE '):
+            assert self.user == 'admin'
+            mutations.append(sql)
+            match = re.fullmatch(r"REVOKE (.+) ON (?:\x60game_data\x60\.\x60([^\x60]+)\x60|\x60game_data\x60\.\*) FROM 'reader'@'10\.%'", sql)
+            assert match, sql
+            privileges = set(match.group(1).split(', '))
+            scope = match.group(2) or '*'
+            grants[scope] -= privileges
+            if not grants[scope]: del grants[scope]
+            return Result([])
+        if sql.startswith('GRANT '):
+            assert self.user == 'admin'
+            mutations.append(sql)
+            match = re.fullmatch(r"GRANT (.+) ON (?:\x60game_data\x60\.\x60([^\x60]+)\x60|\x60game_data\x60\.\*) TO 'reader'@'10\.%'", sql)
+            assert match, sql
+            privileges = set(match.group(1).split(', '))
+            scope = match.group(2) or '*'
+            grants.setdefault(scope, set()).update(privileges)
+            return Result([])
+        raise AssertionError(sql)
+def connect(ep):
+    if ep['user'] == 'admin':
+        admin_connections.append(True)
+        assert ep.get('password') == 'admin-password'
+    else:
+        assert ep['user'] == 'reader' and ep['password'] == 'reader-password'
+    return Session(ep['user'])
+target = {'user': 'admin', 'password': 'admin-password'}
+value = {'application_id': 1, 'username': 'reader', 'password': 'reader-password', 'database_name': database,
+         'tables': ['players', 'orders'], 'access_scope': 'tables', 'privileges': ['SELECT', 'DELETE'],
+         'use_existing_account': True, 'use_existing_database': True, 'require_existing_database': True,
+         'sync_permissions': True}
+added, revoked = provision_database(target, value)
+assert (added, revoked) == (4, 3), (added, revoked, grants)
+assert len(admin_connections) == 1
+assert set(grants) == {'players', 'orders'}
+assert grants['players'] == {'SELECT', 'DELETE'} and grants['orders'] == {'SELECT', 'DELETE'}
+assert "REVOKE SELECT, INSERT, DELETE ON " + bt + "game_data" + bt + ".* FROM 'reader'@'10.%'" in mutations
+assert "GRANT SELECT, DELETE ON " + bt + "game_data" + bt + "." + bt + "players" + bt + " TO 'reader'@'10.%'" in mutations
+assert "GRANT SELECT, DELETE ON " + bt + "game_data" + bt + "." + bt + "orders" + bt + " TO 'reader'@'10.%'" in mutations
+assert len(mutations) == 3
+assert provision_database(target, value) == (0, 0)
+assert len(admin_connections) == 1
+value = dict(value, tables=[], access_scope='database', privileges=['SELECT', 'UPDATE'])
+added, revoked = provision_database(target, value)
+assert (added, revoked) == (2, 4), (added, revoked, grants)
+assert set(grants) == {'*'} and grants['*'] == {'SELECT', 'UPDATE'}
+grants.clear()
+grants['*'] = {'SELECT', 'CREATE'}
+try:
+    provision_database(target, value)
+    raise AssertionError('DDL grant was accepted during sync')
+except Rejected as err:
+    assert str(err) == 'provision_privileges_too_broad'
+`
+	cmd := exec.Command(python, "-c", program)
+	cmd.Stdin = strings.NewReader(string(script))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("permission diff sync: %v\n%s", err, output)
 	}
 }

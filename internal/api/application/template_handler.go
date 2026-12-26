@@ -91,6 +91,12 @@ func (h *ApplicationHandler) loadTemplateDatabaseBindings(info *deploymentTempla
 		return err
 	}
 	for _, binding := range bindings {
+		if len(binding.Privileges) == 0 {
+			binding.Privileges = model.DatabaseBindingPrivileges(binding)
+		}
+		if binding.AccessScope == "" {
+			binding.AccessScope = model.DatabaseBindingAccessScope(binding)
+		}
 		entry := databaseBindingInfo{DatabaseBinding: binding, UsedForMigration: binding.Role == model.DatabaseBindingPrimary && info.Spec.Migration != nil && info.Spec.Migration.Enabled && info.Spec.Migration.DatabasePrefix == binding.Prefix}
 		instance, err := h.applications.GetDatabaseInstance(binding.InstanceID)
 		if err == nil {
@@ -354,7 +360,7 @@ func validateBoundDatabaseTemplates(current *model.ApplicationDeploymentTemplate
 		if next.Migration.DatabasePrefix != "" && next.Migration.DatabasePrefix != primary.Prefix {
 			return fmt.Errorf("发布前迁移只能使用主数据库 %s", primary.Prefix)
 		}
-		if primary.MigrationUsername == "" && primary.AccessMode != "" && primary.AccessMode != "legacy" {
+		if primary.MigrationUsername == "" && model.HasDatabaseRuntimePrivileges(*primary) {
 			return fmt.Errorf("请先为主数据库 %s 配置独立迁移账号", primary.Prefix)
 		}
 		next.Migration.DatabasePrefix = primary.Prefix

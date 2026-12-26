@@ -347,7 +347,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
                 <span>{{ binding.instance_name || `实例 ${binding.instance_id}` }} · {{ binding.database_name }} · {{ binding.username }}</span>
               </div>
               <div class="template-database-scope">
-                <span v-if="group.role === 'additional'">{{ binding.access_mode === 'read_only' ? '只读' : binding.access_mode === 'read_write' ? '运行读写' : '沿用现有权限' }} · {{ binding.tables?.length ? binding.tables.join('、') : '整库' }}<template v-if="binding.allow_delete"> · 可删除</template></span>
+                <span v-if="group.role === 'additional'">{{ databaseBindingPermissionSummary(binding) }}</span>
                 <span v-if="group.role === 'primary' && binding.migration_username">独立迁移账号 · {{ binding.migration_username }}</span>
                 <span v-if="binding.checked_at" :title="binding.check_result">{{ formatTime(binding.checked_at) }} · {{ binding.check_result }}</span>
               </div>
@@ -464,7 +464,7 @@ X-Cylism-Signature: HMAC-SHA256(应用密钥, timestamp + "." + nonce + "." + �
 <script setup>
 import DataTable from '../../components/DataTable.vue'
 import TableActionCell from '../../components/TableActionCell.vue'
-import { databaseBindingKeys } from './databaseBindings.js'
+import { databaseBindingKeys, databaseBindingPermissionSummary } from './databaseBindings.js'
 import MigrationConfigurationEditor from './MigrationConfigurationEditor.vue'
 import { migrationForm, migrationPayload } from './migration.js'
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'

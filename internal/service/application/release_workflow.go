@@ -138,7 +138,7 @@ func (w *ReleaseWorkflow) prepareMigrationBinding(templateID uint, spec *Release
 		return fmt.Errorf("发布前迁移只能使用主数据库 %s", primary.Prefix)
 	}
 	if primary.EncryptedMigrationPassword == "" {
-		if primary.MigrationUsername != "" || primary.AccessMode != "" && primary.AccessMode != "legacy" {
+		if primary.MigrationUsername != "" || model.HasDatabaseRuntimePrivileges(*primary) {
 			return fmt.Errorf("主数据库 %s 缺少独立迁移账号", prefix)
 		}
 		return nil

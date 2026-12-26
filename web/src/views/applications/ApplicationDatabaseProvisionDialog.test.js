@@ -68,7 +68,8 @@ describe('application database provisioning', () => {
     expect(api.createDatabaseOperation).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'provision', environment_id: 7, node_name: 'worker-a',
       database_instance_id: 1, application_id: 19, template_id: 3, prefix: 'DATABASE', name: '应用数据库',
-      access_mode: 'read_write', database_user: '', use_existing_database: false, use_existing_account: false,
+      access_scope: 'database', privileges: ['SELECT', 'INSERT', 'UPDATE'], tables: [],
+      database_user: '', use_existing_database: false, use_existing_account: false,
     }))
     expect(wrapper.emitted('created')).toEqual([[42]])
   })
@@ -77,7 +78,10 @@ describe('application database provisioning', () => {
     const wrapper = render({ bindingRole: 'additional' })
     await flushPromises()
     expect(wrapper.text()).not.toContain('配置独立迁移账号')
-    expect(wrapper.get('select[aria-label="运行账号权限"]').findAll('option').map(option => option.element.value)).toEqual(['read_only', 'read_write'])
+    const checkboxes = wrapper.findAll('.provision-privileges input[type="checkbox"]')
+    expect(checkboxes.map(checkbox => checkbox.element.value)).toEqual(['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
+    expect(checkboxes.filter(checkbox => checkbox.element.checked).map(checkbox => checkbox.element.value)).toEqual(['SELECT', 'INSERT', 'UPDATE'])
+    expect(wrapper.text()).toContain('授权结果整库 · 查询、新增、更新')
   })
 
   it('uses the primary database path without an additional database permission selector', async () => {
@@ -85,6 +89,7 @@ describe('application database provisioning', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('配置独立迁移账号')
     expect(wrapper.find('select[aria-label="运行账号权限"]').exists()).toBe(false)
+    expect(wrapper.find('.provision-privileges').exists()).toBe(false)
     await wrapper.get('[placeholder="例如 应用自有库"]').setValue('应用库')
     await wrapper.get('[placeholder="例如 DATABASE"]').setValue('APP_MAIN')
     await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
@@ -92,6 +97,76 @@ describe('application database provisioning', () => {
     const [payload] = api.createDatabaseOperation.mock.calls[0]
     expect(payload).toMatchObject({ binding_role: 'primary', prefix: 'APP_MAIN' })
     expect(payload).not.toHaveProperty('access_mode')
+    expect(payload).not.toHaveProperty('access_scope')
+    expect(payload).not.toHaveProperty('privileges')
+  })
+
+  it('supports whole-database or table scope with freely combined privileges', async () => {
+    const wrapper = render({ bindingRole: 'additional' })
+    await flushPromises()
+    await enterConnectionIdentity(wrapper, '游戏数据', 'GAME_DB')
+    await wrapper.get('input[maxlength="64"]').setValue('game_db')
+    await wrapper.get('input[name$="-database"][value="true"]').setValue()
+    const scope = value => wrapper.get(`input[type="checkbox"][value="${value}"]`)
+    await wrapper.findAll('.provision-presets button').find(button => button.text() === '只读').trigger('click')
+    expect(wrapper.findAll('.provision-privileges input:checked').map(input => input.element.value)).toEqual(['SELECT'])
+    expect(wrapper.text()).toContain('授权结果整库 · 查询')
+    await wrapper.get('input[name$="-scope"][value="tables"]').setValue()
+    await wrapper.get('input[placeholder^="填写逗号分隔表名"]').setValue('players, audit，orders')
+    await scope('DELETE').setValue(true)
+    expect(wrapper.text()).toContain('删除权限允许删除所选范围内的数据记录')
+    expect(wrapper.text()).toContain('授权结果指定表 players、audit、orders · 查询、删除')
+    await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
+    await flushPromises()
+    const [payload] = api.createDatabaseOperation.mock.calls[0]
+    expect(payload).toMatchObject({
+      binding_role: 'additional', prefix: 'GAME_DB', name: '游戏数据',
+      use_existing_database: true, database_name: 'game_db',
+      access_scope: 'tables', privileges: ['SELECT', 'DELETE'], tables: ['players', 'audit', 'orders'],
+    })
+    expect(payload).not.toHaveProperty('access_mode')
+    expect(payload).not.toHaveProperty('allow_delete')
+  })
+
+  it('requires at least one privilege and table names for table scope', async () => {
+    const wrapper = render({ bindingRole: 'additional' })
+    await flushPromises()
+    await enterConnectionIdentity(wrapper)
+    for (const value of ['SELECT', 'INSERT', 'UPDATE', 'DELETE']) {
+      const checkbox = wrapper.get(`.provision-privileges input[value="${value}"]`)
+      if (checkbox.element.checked) {
+        await checkbox.setValue(false)
+        await flushPromises()
+      }
+    }
+    await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
+    await flushPromises()
+    expect(api.createDatabaseOperation).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('请至少选择一项操作权限')
+    await wrapper.get('[data-testid="dismiss-error-notice"]').trigger('click')
+    await wrapper.get('input[name$="-database"][value="true"]').setValue()
+    await wrapper.get('input[maxlength="64"]').setValue('game_db')
+    await wrapper.get('input[name$="-scope"][value="tables"]').setValue()
+    await wrapper.get('.provision-privileges input[value="SELECT"]').setValue(true)
+    await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
+    await flushPromises()
+    expect(api.createDatabaseOperation).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('请填写要授权的数据表')
+  })
+
+  it('restores saved privileges and table scope when editing a binding', async () => {
+    const wrapper = render({
+      bindingRole: 'additional',
+      binding: {
+        id: 9, role: 'additional', instance_id: 1, database_name: 'game_db', username: 'game_reader',
+        prefix: 'GAME_DB', name: '游戏数据', access_scope: 'tables', privileges: ['SELECT', 'DELETE'], tables: ['players'],
+      },
+    })
+    await flushPromises()
+    expect(wrapper.get('input[name$="-scope"][value="tables"]').element.checked).toBe(true)
+    expect(wrapper.get('input[placeholder^="填写逗号分隔表名"]').element.value).toBe('players')
+    expect(wrapper.findAll('.provision-privileges input:checked').map(input => input.element.value)).toEqual(['SELECT', 'DELETE'])
+    expect(wrapper.text()).toContain('授权结果指定表 players · 查询、删除')
   })
 
   it('uses an existing migrated schema without renaming or dropping its data', async () => {
@@ -114,8 +189,30 @@ describe('application database provisioning', () => {
 
     expect(api.createDatabaseOperation).toHaveBeenCalledWith(expect.objectContaining({
       environment_id: 7, database_instance_id: 2, use_existing_database: true, database_name: 'account_service',
-      use_existing_account: true, database_user: 'account_app', database_password: 'account-password', grant_missing_privileges: true,
+      use_existing_account: true, database_user: 'account_app', database_password: 'account-password', sync_permissions: true,
     }))
+  })
+
+  it('allows disabling automatic permission sync for an existing account', async () => {
+    const wrapper = render({ bindingRole: 'additional' })
+    await flushPromises()
+    await enterConnectionIdentity(wrapper, '已有用户库', 'ACCOUNT_DB')
+    await wrapper.get('input[maxlength="64"]').setValue('account_service')
+    await wrapper.get('input[name$="-database"][value="true"]').setValue()
+    await wrapper.get('input[name$="-account"][value="true"]').setValue()
+    await wrapper.get('input[maxlength="32"]').setValue('account_app')
+    await wrapper.get('input[type="password"]').setValue('account-password')
+    const sync = wrapper.get('.provision-account-foot input[type="checkbox"]')
+    expect(sync.element.checked).toBe(true)
+    expect(wrapper.text()).toContain('按所选权限自动同步')
+    await sync.setValue(false)
+    expect(wrapper.text()).toContain('仅校验已有账号权限，不会自动调整')
+    await wrapper.get('.base-modal-actions .btn-primary').trigger('click')
+    await flushPromises()
+    const [payload] = api.createDatabaseOperation.mock.calls[0]
+    expect(payload).toMatchObject({ use_existing_account: true, database_user: 'account_app' })
+    expect(payload).not.toHaveProperty('sync_permissions')
+    expect(payload).not.toHaveProperty('grant_missing_privileges')
   })
 
   it('keeps database rebinding independent from replication bookkeeping', async () => {

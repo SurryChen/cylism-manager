@@ -263,7 +263,7 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 					if e = tx.First(&binding, conn.BindingID).Error; e != nil {
 						return fmt.Errorf("应用绑定不存在")
 					}
-					if binding.Role == model.DatabaseBindingAdditional || binding.MigrationUsername != "" || binding.AccessMode != "" && binding.AccessMode != "legacy" {
+					if binding.Role == model.DatabaseBindingAdditional || binding.MigrationUsername != "" || model.HasDatabaseRuntimePrivileges(binding) {
 						return fmt.Errorf("请通过上线模板编辑 %s，以校验目标连接的权限和迁移账号", binding.Prefix)
 					}
 					if e = tx.First(&template, binding.TemplateID).Error; e != nil {
@@ -301,7 +301,7 @@ func (s *Service) Queue(ctx context.Context, req Request) (*model.DatabaseOperat
 				}
 				input.Target, input.Provision = endpoint, provision
 				req.DatabaseName, req.DatabaseUser, req.TemplateRevision = provision.DatabaseName, provision.Username, revision
-				req.Prefix, req.AccessMode, req.Tables, req.AllowDelete = provision.Prefix, provision.AccessMode, provision.Tables, provision.AllowDelete
+				req.Prefix, req.AccessMode, req.AccessScope, req.Privileges, req.Tables, req.AllowDelete = provision.Prefix, provision.AccessMode, provision.AccessScope, provision.Privileges, provision.Tables, provision.AllowDelete
 				req.MigrationUsername, req.TLS = provision.MigrationUsername, provision.TLS
 				refs = append(refs, fmt.Sprintf("template:%d", req.TemplateID))
 				if oldInstance != 0 {
@@ -648,16 +648,25 @@ func (s *Service) reconcile(ctx context.Context, task *model.DatabaseOperation) 
 		if latest.Kind == "provision" && latest.Phase == 0 {
 			var observed struct {
 				Applications []struct {
-					RuntimeGrantsAdded int `json:"runtime_grants_added"`
+					RuntimeGrantsAdded   int `json:"runtime_grants_added"`
+					RuntimeGrantsRevoked int `json:"runtime_grants_revoked"`
 				} `json:"applications"`
 			}
 			if json.Unmarshal([]byte(result), &observed) == nil {
-				count := 0
+				added, revoked := 0, 0
 				for _, app := range observed.Applications {
-					count += app.RuntimeGrantsAdded
+					added += app.RuntimeGrantsAdded
+					revoked += app.RuntimeGrantsRevoked
 				}
-				if count > 0 {
-					summary := fmt.Sprintf("已为已有运行账号补齐 %d 项库表权限", count)
+				if added > 0 || revoked > 0 {
+					parts := []string{}
+					if added > 0 {
+						parts = append(parts, fmt.Sprintf("补齐 %d 项", added))
+					}
+					if revoked > 0 {
+						parts = append(parts, fmt.Sprintf("回收 %d 项", revoked))
+					}
+					summary := "已同步已有运行账号权限：" + strings.Join(parts, "，")
 					if err := tx.Create(&model.DatabaseOperationLog{TaskID: latest.ID, Message: summary}).Error; err != nil {
 						return err
 					}

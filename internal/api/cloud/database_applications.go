@@ -27,6 +27,8 @@ type databaseApplicationView struct {
 	Role            string   `json:"role,omitempty"`
 	Prefix          string   `json:"prefix"`
 	AccessMode      string   `json:"access_mode,omitempty"`
+	AccessScope     string   `json:"access_scope,omitempty"`
+	Privileges      []string `json:"privileges,omitempty"`
 	Tables          []string `json:"tables,omitempty"`
 	AllowDelete     bool     `json:"allow_delete,omitempty"`
 	BindingID       uint     `json:"binding_id,omitempty"`
@@ -122,7 +124,7 @@ func (h *DatabaseHandler) ListApplications(c *gin.Context) {
 		for _, binding := range byTemplate[template.ID] {
 			key := binding.DatabaseName + "\x00" + binding.Username
 			rows[key] = len(items)
-			items = append(items, databaseApplicationView{ApplicationID: app.ID, ApplicationName: app.Name, TemplateID: template.ID, TemplateName: template.Name, DatabaseName: binding.DatabaseName, Username: binding.Username, Role: binding.Role, Prefix: binding.Prefix, AccessMode: binding.AccessMode, Tables: binding.Tables, AllowDelete: binding.AllowDelete, BindingID: binding.ID, Sources: []string{"平台绑定"}})
+			items = append(items, databaseApplicationView{ApplicationID: app.ID, ApplicationName: app.Name, TemplateID: template.ID, TemplateName: template.Name, DatabaseName: binding.DatabaseName, Username: binding.Username, Role: binding.Role, Prefix: binding.Prefix, AccessMode: binding.AccessMode, AccessScope: model.DatabaseBindingAccessScope(binding), Privileges: model.DatabaseBindingPrivileges(binding), Tables: binding.Tables, AllowDelete: binding.AllowDelete, BindingID: binding.ID, Sources: []string{"平台绑定"}})
 		}
 		var spec application.ReleaseSpec
 		if json.Unmarshal([]byte(template.Spec), &spec) != nil {
