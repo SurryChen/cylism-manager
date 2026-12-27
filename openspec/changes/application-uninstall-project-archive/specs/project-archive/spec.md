@@ -38,3 +38,9 @@ The platform SHALL keep data volumes by default and require explicit confirmatio
 
 - **WHEN** a project is archived
 - **THEN** release creation, retries, rollbacks, restarts, migrations and auto-deploy webhooks are rejected until the project stage is restored
+
+#### Scenario: Hide archived projects from deployment selectors
+
+- **WHEN** the owner opens the application deployment project selector
+- **THEN** archived projects are not returned by the default project list
+- **AND** project environment management can explicitly request archived projects when needed

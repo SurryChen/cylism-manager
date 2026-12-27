@@ -22,8 +22,23 @@ func (s *Store) CreateProject(project *model.Project) error {
 }
 
 func (s *Store) ListProjects() ([]model.Project, error) {
+	return s.listProjects(false)
+}
+
+// ListProjectsWithArchived returns every owned project, including projects
+// whose product lifecycle stage is archived. Deployment selectors use
+// ListProjects so archived projects cannot be chosen as deploy targets.
+func (s *Store) ListProjectsWithArchived() ([]model.Project, error) {
+	return s.listProjects(true)
+}
+
+func (s *Store) listProjects(includeArchived bool) ([]model.Project, error) {
 	var projects []model.Project
-	err := s.db.Preload("Environments").Preload("DefaultImageRegistry").Order("created_at desc, id desc").Find(&projects).Error
+	query := s.db.Preload("Environments").Preload("DefaultImageRegistry").Order("created_at desc, id desc")
+	if !includeArchived {
+		query = query.Where("NOT EXISTS (SELECT 1 FROM products WHERE products.project_id = projects.id AND products.stage = ?)", model.ProductStageArchived)
+	}
+	err := query.Find(&projects).Error
 	return projects, err
 }
 

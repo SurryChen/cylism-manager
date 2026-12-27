@@ -134,7 +134,7 @@ const submitting = ref(false)
 const environmentForm = ref({ kind: 'testing', cluster_id: 0 })
 const environmentKindOptions = environmentKinds.map(({ id, label }) => ({ value: id, label }))
 const syncingEnvironmentID = ref(null)
-const projectEnvironmentResource = useAsyncResource(({ signal }) => Promise.all([getProjectEnvironmentResources({ signal }), getClusters({ signal })]), null)
+const projectEnvironmentResource = useAsyncResource(({ signal }) => Promise.all([getProjectEnvironmentResources({ includeArchived: true, signal }), getClusters({ signal })]), null)
 const project = computed(() => projects.value.find(item => String(item.id) === props.projectID))
 const showEnvironmentList = computed(() => loadedProjectID.value === props.projectID && !!project.value && environments.value.length > 0)
 const namespacePreview = computed(() => editingEnvironment.value

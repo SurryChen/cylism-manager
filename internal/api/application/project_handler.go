@@ -16,7 +16,15 @@ type projectRequest struct {
 }
 
 func (h *ApplicationHandler) ListProjects(c *gin.Context) {
-	projects, err := h.applications.ListProjects()
+	var (
+		projects []model.Project
+		err      error
+	)
+	if c.Query("include_archived") == "true" || c.Query("include_archived") == "1" {
+		projects, err = h.applications.ListProjectsWithArchived()
+	} else {
+		projects, err = h.applications.ListProjects()
+	}
 	if err != nil {
 		apiShared.DBError(c, err.Error())
 		return

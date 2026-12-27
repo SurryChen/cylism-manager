@@ -40,6 +40,33 @@ func TestProjectAndEnvironmentCRUD(t *testing.T) {
 	}
 }
 
+func TestListProjectsExcludesArchivedByDefault(t *testing.T) {
+	st := setupTestDB(t)
+	active := &model.Project{Name: "active", OwnerID: 1}
+	archived := &model.Project{Name: "archived", OwnerID: 1}
+	for _, project := range []*model.Project{active, archived} {
+		if err := st.CreateProject(project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	product, err := st.GetProjectWorkspace(1, archived.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	product.Stage = model.ProductStageArchived
+	if err := st.SaveProduct(product, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	projects, err := st.ListProjects()
+	if err != nil || len(projects) != 1 || projects[0].ID != active.ID {
+		t.Fatalf("ListProjects should exclude archived projects, got %#v err=%v", projects, err)
+	}
+	projects, err = st.ListProjectsWithArchived()
+	if err != nil || len(projects) != 2 {
+		t.Fatalf("ListProjectsWithArchived should include archived projects, got %#v err=%v", projects, err)
+	}
+}
+
 func TestEnvironmentNamespaceIsGloballyUnique(t *testing.T) {
 	st := setupTestDB(t)
 	first := &model.Environment{ProjectID: 1, Name: "production", Namespace: "commerce"}

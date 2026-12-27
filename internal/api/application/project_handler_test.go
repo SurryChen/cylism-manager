@@ -26,6 +26,33 @@ func TestApplicationHandlerProjectSlugValidationAndUniqueness(t *testing.T) {
 	}
 }
 
+func TestProjectListExcludesArchivedByDefault(t *testing.T) {
+	r, s := setupApplicationRouter()
+	active := &model.Project{Name: "active-project", OwnerID: 1}
+	archived := &model.Project{Name: "archived-project", OwnerID: 1}
+	for _, project := range []*model.Project{active, archived} {
+		if err := s.CreateProject(project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	product, err := s.GetProjectWorkspace(1, archived.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	product.Stage = model.ProductStageArchived
+	if err := s.SaveProduct(product, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	activeList := serve(r, newJSONRequest(http.MethodGet, "/api/projects", nil))
+	if activeList.Code != http.StatusOK || !strings.Contains(activeList.Body.String(), "active-project") || strings.Contains(activeList.Body.String(), "archived-project") {
+		t.Fatalf("active project list leaked archived project: %d %s", activeList.Code, activeList.Body.String())
+	}
+	allList := serve(r, newJSONRequest(http.MethodGet, "/api/projects?include_archived=true", nil))
+	if allList.Code != http.StatusOK || !strings.Contains(allList.Body.String(), "archived-project") {
+		t.Fatalf("include_archived project list missed archived project: %d %s", allList.Code, allList.Body.String())
+	}
+}
+
 func TestApplicationHandlerLegacyProjectCanSetSlug(t *testing.T) {
 	r, s := setupApplicationRouter()
 	project := &model.Project{Name: "旧项目", OwnerID: 1}

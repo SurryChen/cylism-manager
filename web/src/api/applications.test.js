@@ -15,6 +15,7 @@ import {
   getApplicationEndpoints,
   getApplicationRelease,
   getApplications,
+  getProjectsIncludingArchived,
   getProjectEnvironmentResources,
   getWorkspace,
   restartApplication,
@@ -127,5 +128,15 @@ describe('applications API', () => {
     expect(api.put).toHaveBeenCalledWith('/projects/project%2F1/environments/environment%2F2', body, options)
     expect(api.post).toHaveBeenNthCalledWith(2, '/projects/project%2F1/environments/environment%2F2/sync-namespace', undefined, options)
     expect(api.delete).toHaveBeenCalledWith('/projects/project%2F1/environments/environment%2F2', undefined, options)
+  })
+
+  it('requests archived projects only for explicit include-archived callers', () => {
+    const options = { signal: new AbortController().signal }
+    getProjectsIncludingArchived(options)
+    getProjectEnvironmentResources({ ...options, includeArchived: true })
+    expect(api.get).toHaveBeenNthCalledWith(1, '/projects?include_archived=true', options)
+    expect(api.get).toHaveBeenNthCalledWith(2, '/projects?include_archived=true', options)
+    expect(api.get).toHaveBeenNthCalledWith(3, '/applications', options)
+    expect(api.get).toHaveBeenNthCalledWith(4, '/projects/environments/namespace-conflicts', options)
   })
 })

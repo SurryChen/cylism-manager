@@ -5,7 +5,7 @@ import ProjectEnvironments from './ProjectEnvironments.vue'
 vi.mock('../../api/index.js', () => ({
   api: {
     get: vi.fn().mockImplementation((path) => {
-      if (path === '/projects') return Promise.resolve([{ id: 1, name: 'commerce', description: '订单服务' }])
+      if (path === '/projects?include_archived=true') return Promise.resolve([{ id: 1, name: 'commerce', description: '订单服务' }])
       if (path === '/clusters') return Promise.resolve([{ id: 1, name: '生产集群' }])
       if (path === '/projects/1/environments') return Promise.resolve([{ id: 2, name: 'production', cluster_id: 1, namespace: 'commerce-prod', namespace_status: 'active' }])
       if (path === '/applications') return Promise.resolve([{ id: 3, environment_id: 2, name: 'order-api' }])
@@ -61,7 +61,7 @@ describe('ProjectEnvironments view', () => {
   it('does not render an empty list frame when a project has no environments', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation((path) => {
-      if (path === '/projects') return Promise.resolve([{ id: 1, name: 'commerce' }])
+      if (path === '/projects?include_archived=true') return Promise.resolve([{ id: 1, name: 'commerce' }])
       return Promise.resolve([])
     })
     const wrapper = mount(ProjectEnvironments, {
@@ -79,7 +79,7 @@ describe('ProjectEnvironments view', () => {
   it('synchronizes a missing environment namespace', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation((path) => {
-      if (path === '/projects') return Promise.resolve([{ id: 1, name: 'commerce' }])
+      if (path === '/projects?include_archived=true') return Promise.resolve([{ id: 1, name: 'commerce' }])
       if (path === '/projects/1/environments') return Promise.resolve([{ id: 2, name: 'development', kind: 'testing', cluster_id: 1, namespace: 'dev', namespace_status: 'missing' }])
       return Promise.resolve([])
     })
@@ -97,7 +97,7 @@ describe('ProjectEnvironments view', () => {
   it('generates the namespace from the classification and submits the classification and cluster', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation((path) => {
-      if (path === '/projects') return Promise.resolve([{ id: 1, name: '电商', slug: 'commerce' }])
+      if (path === '/projects?include_archived=true') return Promise.resolve([{ id: 1, name: '电商', slug: 'commerce' }])
       if (path === '/clusters') return Promise.resolve([{ id: 1, name: '生产集群' }])
       if (path === '/projects/1/environments') return Promise.resolve([])
       return Promise.resolve([])
@@ -121,7 +121,7 @@ describe('ProjectEnvironments view', () => {
   it('changes the classification while showing the existing namespace for a legacy environment', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation(path => {
-      if (path === '/projects') return Promise.resolve([{ id: 1, name: '旧项目' }])
+      if (path === '/projects?include_archived=true') return Promise.resolve([{ id: 1, name: '旧项目' }])
       if (path === '/clusters') return Promise.resolve([{ id: 1, name: '生产集群' }])
       if (path === '/projects/1/environments') return Promise.resolve([{ id: 2, name: '生产环境', cluster_id: 1, namespace: 'legacy-prod' }])
       return Promise.resolve([])
@@ -159,7 +159,7 @@ describe('ProjectEnvironments view', () => {
     let resolveFirstEnvironments
     let projectReadCount = 0
     api.get.mockImplementation((path) => {
-      if (path === '/projects') {
+      if (path === '/projects?include_archived=true') {
         projectReadCount += 1
         return Promise.resolve(projectReadCount === 1 ? [{ id: 1, name: 'commerce' }] : [{ id: 2, name: 'billing' }])
       }
@@ -183,7 +183,7 @@ describe('ProjectEnvironments view', () => {
   it('keeps an environment form open when saving fails', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation((path) => {
-      if (path === '/projects') return Promise.resolve([{ id: 1, name: 'commerce', slug: 'commerce' }])
+      if (path === '/projects?include_archived=true') return Promise.resolve([{ id: 1, name: 'commerce', slug: 'commerce' }])
       if (path === '/clusters') return Promise.resolve([{ id: 1, name: '生产集群' }])
       if (path === '/projects/1/environments') return Promise.resolve([])
       return Promise.resolve([])
@@ -202,7 +202,7 @@ describe('ProjectEnvironments view', () => {
   it('keeps environment routes and shows pagination for multiple pages', async () => {
     const { api } = await import('../../api/index.js')
     api.get.mockImplementation(path => {
-      if (path === '/projects') return Promise.resolve([{ id: 1, name: 'commerce' }])
+      if (path === '/projects?include_archived=true') return Promise.resolve([{ id: 1, name: 'commerce' }])
       if (path === '/projects/1/environments') return Promise.resolve(Array.from({ length: 11 }, (_, index) => ({ id: index + 2, name: 'testing-' + index, namespace: 'ns-' + index })))
       return Promise.resolve([])
     })
@@ -232,7 +232,7 @@ describe('ProjectEnvironments view', () => {
     const { api } = await import('../../api/index.js')
     api.delete.mockClear()
     api.get.mockImplementation(path => {
-      if (path === '/projects') return Promise.resolve([{ id: 1, name: 'commerce' }])
+      if (path === '/projects?include_archived=true') return Promise.resolve([{ id: 1, name: 'commerce' }])
       if (path === '/projects/1/environments') return Promise.resolve([{ id: 2, name: 'testing', namespace: 'test' }])
       return Promise.resolve([])
     })

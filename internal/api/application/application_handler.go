@@ -49,6 +49,7 @@ type applicationManagementRepository interface {
 	repository.ApplicationQueryRepository
 	repository.ApplicationWebhookRepository
 	ListProjects() ([]model.Project, error)
+	ListProjectsWithArchived() ([]model.Project, error)
 	CreateProject(*model.Project) error
 	UpdateProject(*model.Project) error
 	DeleteProject(uint) error

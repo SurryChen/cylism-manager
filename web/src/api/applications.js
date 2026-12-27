@@ -37,6 +37,10 @@ export function getProjects(options) {
   return api.get('/projects', options)
 }
 
+export function getProjectsIncludingArchived(options) {
+  return api.get('/projects?include_archived=true', options)
+}
+
 export function getApplicationMigrationOptions(applicationID, options) {
   return api.get(`/applications/${segment(applicationID)}/migration-options`, options)
 }
@@ -98,6 +102,14 @@ export function getProjectEnvironmentNamespaceConflicts(options) {
 }
 
 export function getProjectEnvironmentResources(options) {
+  if (options?.includeArchived) {
+    const { includeArchived, ...requestOptions } = options
+    return Promise.all([
+      getProjectsIncludingArchived(requestOptions),
+      getApplications({}, requestOptions),
+      getProjectEnvironmentNamespaceConflicts(requestOptions),
+    ])
+  }
   return Promise.all([
     getProjects(options),
     getApplications({}, options),
